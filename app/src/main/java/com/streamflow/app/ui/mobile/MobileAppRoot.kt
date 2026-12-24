@@ -1,8 +1,7 @@
 package com.streamflow.app.ui.mobile
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import android.webkit.CookieManager
+import android.webkit.WebStorage
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -12,44 +11,125 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import coil.Coil
+import coil.annotation.ExperimentalCoilApi
+import com.streamflow.app.StreamFlowApp
+import com.streamflow.app.browser.BrowserLaunchRequest
+import com.streamflow.app.browser.BrowserScreen
 import com.streamflow.app.core.navigation.StreamFlowDestination
+import com.streamflow.app.data.model.WebsiteItem
+import com.streamflow.app.feature.home.StreamFlowViewModel
 import com.streamflow.app.ui.theme.StreamFlowColors
 
+private sealed class MobilePendingConfirmation {
+    data class DeleteWebsite(val website: WebsiteItem) : MobilePendingConfirmation()
+    data object ClearHistory : MobilePendingConfirmation()
+    data object ClearCache : MobilePendingConfirmation()
+    data object ClearCookies : MobilePendingConfirmation()
+}
+
+@OptIn(ExperimentalCoilApi::class)
 @Composable
 fun MobileAppRoot() {
+    val context = LocalContext.current
+    val appContainer = remember(context) {
+        (context.applicationContext as StreamFlowApp).appContainer
+    }
+    val viewModel: StreamFlowViewModel = viewModel(
+        factory = StreamFlowViewModel.Factory(appContainer),
+    )
+    val uiState by viewModel.uiState.collectAsState()
+
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: StreamFlowDestination.HOME.route
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var activeBrowserRequest by remember { mutableStateOf<BrowserLaunchRequest?>(null) }
+    var showAddEditDialog by remember { mutableStateOf(false) }
+    var editingWebsite by remember { mutableStateOf<WebsiteItem?>(null) }
+    var pendingConfirmation by remember { mutableStateOf<MobilePendingConfirmation?>(null) }
+
+    LaunchedEffect(uiState.statusMessage) {
+        val message = uiState.statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        viewModel.clearStatusMessage()
+    }
+
+    val currentBrowser = activeBrowserRequest
+    if (currentBrowser != null) {
+        val linkedWebsite = currentBrowser.websiteId?.let { id ->
+            uiState.websites.find { it.id == id }
+        }
+        BrowserScreen(
+            request = currentBrowser,
+            preferences = uiState.preferences,
+            isFavorite = linkedWebsite?.isFavorite == true,
+            canToggleFavorite = linkedWebsite != null,
+            onToggleFavorite = {
+                linkedWebsite?.let { viewModel.toggleFavorite(it) }
+            },
+            onPageVisited = { title, url ->
+                viewModel.recordPageVisit(
+                    websiteId = currentBrowser.websiteId,
+                    title = title,
+                    url = url,
+                )
+            },
+            onExitBrowser = {
+                activeBrowserRequest = null
+            },
+        )
+        return
+    }
+
+    val openWebsite: (WebsiteItem) -> Unit = { website ->
+        viewModel.recordVisit(website)
+        activeBrowserRequest = BrowserLaunchRequest(
+            websiteId = website.id,
+            title = website.name,
+            url = website.url,
+        )
+    }
+
+    val navigateTo: (StreamFlowDestination) -> Unit = { destination ->
+        navController.navigate(destination.route) {
+            popUpTo(StreamFlowDestination.HOME.route) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
 
     Scaffold(
         containerColor = StreamFlowColors.Background,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             NavigationBar(containerColor = StreamFlowColors.Surface) {
                 StreamFlowDestination.entries.forEach { destination ->
                     NavigationBarItem(
                         selected = currentRoute == destination.route,
-                        onClick = {
-                            navController.navigate(destination.route) {
-                                popUpTo(StreamFlowDestination.HOME.route) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
+                        onClick = { navigateTo(destination) },
                         icon = {
                             Icon(
                                 imageVector = destination.icon(),
@@ -67,36 +147,190 @@ fun MobileAppRoot() {
             startDestination = StreamFlowDestination.HOME.route,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(20.dp),
+                .padding(innerPadding),
         ) {
-            StreamFlowDestination.entries.forEach { destination ->
-                composable(destination.route) {
-                    MobilePlaceholderScreen(destination = destination)
-                }
+            composable(StreamFlowDestination.HOME.route) {
+                MobileHomeScreen(
+                    uiState = uiState,
+                    onOpenWebsite = openWebsite,
+                    onToggleFavorite = { viewModel.toggleFavorite(it) },
+                    onEditWebsite = {
+                        editingWebsite = it
+                        showAddEditDialog = true
+                    },
+                    onDeleteWebsite = {
+                        pendingConfirmation = MobilePendingConfirmation.DeleteWebsite(it)
+                    },
+                    onAddWebsiteClick = {
+                        editingWebsite = null
+                        showAddEditDialog = true
+                    },
+                )
+            }
+            composable(StreamFlowDestination.LIBRARY.route) {
+                MobileWebsitesScreen(
+                    websites = uiState.websites,
+                    onOpenWebsite = openWebsite,
+                    onToggleFavorite = { viewModel.toggleFavorite(it) },
+                    onEditWebsite = {
+                        editingWebsite = it
+                        showAddEditDialog = true
+                    },
+                    onDeleteWebsite = {
+                        pendingConfirmation = MobilePendingConfirmation.DeleteWebsite(it)
+                    },
+                    onAddWebsiteClick = {
+                        editingWebsite = null
+                        showAddEditDialog = true
+                    },
+                )
+            }
+            composable(StreamFlowDestination.FAVORITES.route) {
+                MobileFavoritesScreen(
+                    favorites = uiState.favorites,
+                    onOpenWebsite = openWebsite,
+                    onToggleFavorite = { viewModel.toggleFavorite(it) },
+                    onEditWebsite = {
+                        editingWebsite = it
+                        showAddEditDialog = true
+                    },
+                    onDeleteWebsite = {
+                        pendingConfirmation = MobilePendingConfirmation.DeleteWebsite(it)
+                    },
+                    onBrowseWebsites = { navigateTo(StreamFlowDestination.LIBRARY) },
+                )
+            }
+            composable(StreamFlowDestination.HISTORY.route) {
+                MobileHistoryScreen(
+                    history = uiState.history,
+                    onOpenHistoryEntry = { entry ->
+                        activeBrowserRequest = BrowserLaunchRequest(
+                            websiteId = entry.websiteId,
+                            title = entry.title,
+                            url = entry.url,
+                        )
+                    },
+                    onRequestClearHistory = {
+                        pendingConfirmation = MobilePendingConfirmation.ClearHistory
+                    },
+                )
+            }
+            composable(StreamFlowDestination.SETTINGS.route) {
+                MobileSettingsScreen(
+                    preferences = uiState.preferences,
+                    websiteCount = uiState.websites.size,
+                    historyCount = uiState.history.size,
+                    onManageWebsites = { navigateTo(StreamFlowDestination.LIBRARY) },
+                    onAddWebsite = {
+                        editingWebsite = null
+                        showAddEditDialog = true
+                    },
+                    onToggleUserAgent = { viewModel.toggleUserAgentMode() },
+                    onToggleBlockPopups = { viewModel.toggleBlockPopups() },
+                    onToggleClearCacheOnExit = { viewModel.toggleClearCacheOnExit() },
+                    onRequestClearHistory = {
+                        pendingConfirmation = MobilePendingConfirmation.ClearHistory
+                    },
+                    onRequestClearCache = {
+                        pendingConfirmation = MobilePendingConfirmation.ClearCache
+                    },
+                    onRequestClearCookies = {
+                        pendingConfirmation = MobilePendingConfirmation.ClearCookies
+                    },
+                )
             }
         }
     }
-}
 
-@Composable
-private fun MobilePlaceholderScreen(destination: StreamFlowDestination) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopStart,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = destination.label,
-                style = MaterialTheme.typography.headlineMedium,
-                color = StreamFlowColors.OnBackground,
-            )
-            Text(
-                text = "Smartphone Mode • Phase 1 Foundation Ready",
-                style = MaterialTheme.typography.bodyMedium,
-                color = StreamFlowColors.Muted,
+    if (showAddEditDialog) {
+        MobileAddEditWebsiteDialog(
+            editingWebsite = editingWebsite,
+            onDismiss = {
+                showAddEditDialog = false
+                editingWebsite = null
+            },
+            onSave = { name, normalizedUrl, category, isFavorite ->
+                val target = editingWebsite
+                if (target == null) {
+                    viewModel.addWebsite(
+                        name = name,
+                        rawUrl = normalizedUrl,
+                        category = category,
+                        isFavorite = isFavorite,
+                    )
+                } else {
+                    viewModel.updateWebsite(
+                        id = target.id,
+                        name = name,
+                        rawUrl = normalizedUrl,
+                        category = category,
+                        isFavorite = isFavorite,
+                    )
+                }
+                showAddEditDialog = false
+                editingWebsite = null
+            },
+        )
+    }
+
+    when (val confirm = pendingConfirmation) {
+        is MobilePendingConfirmation.DeleteWebsite -> {
+            MobileConfirmDialog(
+                title = "Remove Website?",
+                message = "Remove ${confirm.website.name} (${confirm.website.displayHost}) from StreamFlow?",
+                confirmLabel = "Remove",
+                onConfirm = {
+                    viewModel.deleteWebsite(confirm.website)
+                    pendingConfirmation = null
+                },
+                onDismiss = { pendingConfirmation = null },
             )
         }
+        MobilePendingConfirmation.ClearHistory -> {
+            MobileConfirmDialog(
+                title = "Clear Browsing History?",
+                message = "This removes all locally recorded browsing history and Recently Visited entries.",
+                confirmLabel = "Clear",
+                onConfirm = {
+                    viewModel.clearHistory()
+                    pendingConfirmation = null
+                },
+                onDismiss = { pendingConfirmation = null },
+            )
+        }
+        MobilePendingConfirmation.ClearCache -> {
+            MobileConfirmDialog(
+                title = "Clear Cache?",
+                message = "Removes cached favicons and temporary browser files.",
+                confirmLabel = "Clear",
+                onConfirm = {
+                    val loader = Coil.imageLoader(context)
+                    loader.memoryCache?.clear()
+                    loader.diskCache?.clear()
+                    viewModel.postStatusMessage("Favicon and browser cache cleared")
+                    pendingConfirmation = null
+                },
+                onDismiss = { pendingConfirmation = null },
+            )
+        }
+        MobilePendingConfirmation.ClearCookies -> {
+            MobileConfirmDialog(
+                title = "Clear Website Data & Cookies?",
+                message = "You will be signed out of streaming websites on this device.",
+                confirmLabel = "Clear",
+                onConfirm = {
+                    CookieManager.getInstance().apply {
+                        removeAllCookies(null)
+                        flush()
+                    }
+                    WebStorage.getInstance().deleteAllData()
+                    viewModel.postStatusMessage("Website cookies & storage cleared")
+                    pendingConfirmation = null
+                },
+                onDismiss = { pendingConfirmation = null },
+            )
+        }
+        null -> Unit
     }
 }
 

@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -22,7 +24,10 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text as MobileText
+import androidx.compose.material3.Icon as MobileIcon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -222,20 +227,56 @@ fun BrowserScreen(
             },
     ) {
         if (!browserState.renderProcessCrashed) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .focusRequester(pageSurfaceFocusRequester)
-                    .focusable(),
-            ) {
-                AndroidView(
-                    factory = { engine.webView },
-                    modifier = Modifier.fillMaxSize(),
-                )
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (formFactor == DeviceFormFactor.MOBILE && !browserState.isFullscreenVideo) {
+                    MobileBrowserToolbar(
+                        title = browserState.pageTitle.ifBlank { request.title },
+                        host = UrlValidator.extractDisplayHost(browserState.currentUrl.ifBlank { request.url }),
+                        canGoBack = browserState.canGoBack,
+                        canGoForward = browserState.canGoForward,
+                        isFavorite = isFavorite,
+                        canToggleFavorite = canToggleFavorite,
+                        onBack = { engine.goBack() },
+                        onForward = { engine.goForward() },
+                        onReload = { engine.reload() },
+                        onToggleFavorite = onToggleFavorite,
+                        onHome = onExitBrowser,
+                    )
+                    if (browserState.isLoading) {
+                        LinearProgressIndicator(
+                            progress = { (browserState.progress / 100f).coerceIn(0.05f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp),
+                            color = StreamFlowColors.Primary,
+                            trackColor = StreamFlowColors.Surface,
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .then(
+                            if (formFactor == DeviceFormFactor.MOBILE && !browserState.isFullscreenVideo) {
+                                Modifier.navigationBarsPadding()
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .focusRequester(pageSurfaceFocusRequester)
+                        .focusable(),
+                ) {
+                    AndroidView(
+                        factory = { engine.webView },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
 
-        if (browserState.isLoading && !browserState.renderProcessCrashed) {
+        if (formFactor == DeviceFormFactor.TV && browserState.isLoading && !browserState.renderProcessCrashed) {
             LinearProgressIndicator(
                 progress = { (browserState.progress / 100f).coerceIn(0.05f, 1f) },
                 modifier = Modifier
@@ -247,7 +288,7 @@ fun BrowserScreen(
             )
         }
 
-        if (isToolbarVisible && !browserState.isFullscreenVideo) {
+        if (formFactor == DeviceFormFactor.TV && isToolbarVisible && !browserState.isFullscreenVideo) {
             TvBrowserOverlayToolbar(
                 title = browserState.pageTitle.ifBlank { request.title },
                 host = UrlValidator.extractDisplayHost(browserState.currentUrl.ifBlank { request.url }),
@@ -291,6 +332,89 @@ fun BrowserScreen(
                 onPrimaryClick = { engine.reload() },
                 onHomeClick = onExitBrowser,
                 primaryFocusRequester = recoveryFocusRequester,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MobileBrowserToolbar(
+    title: String,
+    host: String,
+    canGoBack: Boolean,
+    canGoForward: Boolean,
+    isFavorite: Boolean,
+    canToggleFavorite: Boolean,
+    onBack: () -> Unit,
+    onForward: () -> Unit,
+    onReload: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onHome: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(StreamFlowColors.Surface)
+            .statusBarsPadding()
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack, enabled = canGoBack) {
+            MobileIcon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                tint = if (canGoBack) StreamFlowColors.OnSurface else StreamFlowColors.Muted.copy(alpha = 0.4f),
+            )
+        }
+        IconButton(onClick = onForward, enabled = canGoForward) {
+            MobileIcon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = "Forward",
+                tint = if (canGoForward) StreamFlowColors.OnSurface else StreamFlowColors.Muted.copy(alpha = 0.4f),
+            )
+        }
+        IconButton(onClick = onReload) {
+            MobileIcon(
+                imageVector = Icons.Filled.Refresh,
+                contentDescription = "Reload",
+                tint = StreamFlowColors.OnSurface,
+            )
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 6.dp),
+        ) {
+            MobileText(
+                text = title,
+                color = StreamFlowColors.OnBackground,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            MobileText(
+                text = host,
+                color = StreamFlowColors.Muted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (canToggleFavorite) {
+            IconButton(onClick = onToggleFavorite) {
+                MobileIcon(
+                    imageVector = if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                    contentDescription = if (isFavorite) "Remove Favorite" else "Add Favorite",
+                    tint = if (isFavorite) StreamFlowColors.FavoriteGold else StreamFlowColors.OnSurface,
+                )
+            }
+        }
+        IconButton(onClick = onHome) {
+            MobileIcon(
+                imageVector = Icons.Filled.Home,
+                contentDescription = "Home",
+                tint = StreamFlowColors.Primary,
             )
         }
     }

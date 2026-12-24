@@ -72,10 +72,10 @@ class MainActivity : ComponentActivity() {
         setContentView(rootContainer)
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val controller = fullscreenController
-        if (controller != null && controller.isFullscreen && event.action == KeyEvent.ACTION_DOWN) {
-            val mediaAction = when (event.keyCode) {
+        if (controller != null && controller.isFullscreen) {
+            val mediaAction = when (keyCode) {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> MediaKeyAction.PLAY_PAUSE
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> MediaKeyAction.FAST_FORWARD
                 KeyEvent.KEYCODE_MEDIA_REWIND -> MediaKeyAction.REWIND
@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
                 return true
             }
         }
-        return super.dispatchKeyEvent(event)
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onDestroy() {

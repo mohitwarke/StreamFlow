@@ -94,6 +94,7 @@ StreamFlow/
 6. **No secrets**: Never commit credentials or secrets into source code.
 7. **Testing**: Build and verify after each implementation milestone. Add focused tests for new behavior.
 8. **Git commits**: Never include `Co-authored-by` or AI attribution trailers in commit messages.
+9. **Proactive bug audit & APK version**: Before finishing any milestone, proactively audit new and affected code (plus Android Lint) for layout, focus, lifecycle, memory, and edge-case bugs, fix them, rebuild `app-debug.apk`, and always report the current `versionName` and `versionCode`.
 
 ## Files to Keep Updated
 
@@ -103,7 +104,7 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Current Phase**: **Phase 4 — Browser Integration / TV-Hardened WebView Core (Complete & Verified — `v0.1-tv`)**; ready for **Phase 5 — Smartphone UI Adaptation (Universal APK Completion)**.
+- **Current Phase**: **Phase 5 — Smartphone UI Adaptation / Universal APK Completion (Complete & Verified — `v0.2.0`, `versionCode = 2`)**; ready for **Phase 6 — Testing, Optimization & Hisense A71F Validation**.
 - **Locked Product & Architecture Decisions**:
   - **Single Universal APK**: One APK supports both Android TV and smartphones via runtime `DeviceFormFactor` detection (`UiModeManager` + `FEATURE_LEANBACK`).
   - **Cursor-Free TV Navigation**: Netflix/Prime-style D-pad navigation on native screens and JS Spatial Navigation (focus ring + `MutationObserver` for SPAs, **no visible mouse cursor**) inside WebView pages, plus TV remote media-key forwarding.
@@ -111,13 +112,11 @@ StreamFlow/
   - **Representative Test Site**: `https://cinejoy.pk/` (inspected and confirmed to be a SvelteKit SPA using ES modules, client-side routing, and `/service-worker.js` — tracked via `doUpdateVisitedHistory` and `MutationObserver`).
   - **Build Toolchain**: Requires **JDK 17+** (verified with OpenJDK 21); APK targets `minSdk = 28` (Android 9) and `compileSdk = 35`.
 - **Completed**:
-  - **Phase 1 — Foundation**: Gradle 8.9 wrapper, version catalog, universal `AndroidManifest.xml`, `DeviceFormFactor.kt`, `StreamFlowTheme.kt`, `StreamFlowDestination.kt`, `MobileAppRoot.kt`, `MainActivity.kt`, app icon, `320x180` TV banner.
+  - **Phase 1 — Foundation**: Gradle 8.9 wrapper, version catalog, universal `AndroidManifest.xml`, `DeviceFormFactor.kt`, `StreamFlowTheme.kt`, `StreamFlowDestination.kt`, `MainActivity.kt`, app icon, `320x180` TV banner.
   - **Phase 2 — Android TV Native UI**: Coil Compose (`2.7.0`) bounded cache, `UrlValidator.kt`, models, and full Android TV UI (`TvAppRoot`, `TvHomeScreen`, `TvWebsitesScreen`, `TvFavoritesScreen`, `TvHistoryScreen`, `TvSettingsScreen`, `TvWebsiteDialog`, `WebsiteCard`) with `LazyColumn`/`LazyRow` and `focusRestorer()` D-pad navigation.
   - **Phase 3 — Website Management (Shared Data Layer)**: Room (`2.6.1` + KSP), DataStore Preferences (`1.1.1`), `PreloadedWebsites` (including `https://cinejoy.pk/`), `WebsiteRepository`, `PreferencesRepository`, `AppContainer`, `StreamFlowViewModel`, and `LocalWebsiteRepositoryTest`.
-  - **Phase 4 — Browser Integration (TV-Hardened WebView Core)**:
-    - `BrowserState.kt`, `BrowserEngine.kt`, `BrowserPolicy.kt` (HTTP/HTTPS allowlist, Desktop/Mobile UA, HTTPS-only `RESOURCE_PROTECTED_MEDIA_ID`), and `BrowserPolicyTest.kt`.
-    - `TvSpatialNavigationScript.kt`: cursor-free focus-ring spatial navigator with debounced `MutationObserver` for SPAs and HTML5 `<video>` media-key controls.
-    - `FullscreenVideoController.kt` wired into `MainActivity`'s dedicated native fullscreen `FrameLayout` slot with system bar hiding and `FLAG_KEEP_SCREEN_ON`.
-    - `WebViewEngine.kt`: single hardware-accelerated WebView, persistent cookies, pop-up/`intent://` blocking, `doUpdateVisitedHistory` SPA tracking, `onRenderProcessGone` crash recovery, and strict teardown on exit.
-    - `BrowserScreen.kt` integrated into `TvAppRoot`: collapsible TV overlay toolbar, thin progress bar, predictable Back hierarchy (`Fullscreen -> Toolbar -> WebView Back -> Home`), D-pad spatial navigation + remote media-key forwarding, and crash/error recovery UI.
-- **Next Implementation Milestone**: **Phase 5 — Smartphone UI Adaptation (Universal APK Completion)** (Material 3 smartphone Home/Websites/Favorites/History/Settings screens reusing `StreamFlowViewModel`, touch-friendly Add/Edit dialogs, compact touch browser toolbar in `BrowserScreen`, portrait/landscape support, and Mobile User-Agent default).
+  - **Phase 4 — Browser Integration (TV-Hardened WebView Core)**: `BrowserEngine`, `WebViewEngine`, `BrowserPolicy`, `TvSpatialNavigationScript`, `FullscreenVideoController`, `BrowserScreen`, fullscreen media-key forwarding, and `BrowserPolicyTest`.
+  - **Phase 5 — Smartphone UI Adaptation (`v0.2.0`, `versionCode = 2`)**:
+    - Material 3 smartphone screens reusing `StreamFlowViewModel`: `MobileAppRoot`, `MobileHomeScreen`, `MobileWebsitesScreen` (with search & category filters), `MobileFavoritesScreen`, `MobileHistoryScreen`, `MobileSettingsScreen`, and `MobileWebsiteComponents` (adaptive 2-column portrait / 3-column landscape layout, touch Add/Edit dialog with `https://` auto-prepend & quick suffix chips, confirmation dialogs).
+    - Compact touch-friendly top toolbar in `BrowserScreen` for `DeviceFormFactor.MOBILE` (hides automatically during fullscreen video).
+- **Next Implementation Milestone**: **Phase 6 — Testing, Optimization & Hisense A71F Validation** (real device/emulator testing of `cinejoy.pk` and other sites, RAM/memory profiling on Hisense A71F 2 GB RAM, bug fixes).
