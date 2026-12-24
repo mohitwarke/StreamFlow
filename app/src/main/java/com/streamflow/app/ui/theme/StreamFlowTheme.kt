@@ -18,6 +18,10 @@ object StreamFlowColors {
     val OnSurface = Color(0xFFE2E8F0)
     val Muted = Color(0xFF94A3B8)
     val FocusBorder = Color(0xFF7DD3FC)
+    val CardBorder = Color(0xFF283244)
+    val FavoriteGold = Color(0xFFFBBF24)
+    val Danger = Color(0xFFF87171)
+    val DangerSurface = Color(0xFF3B1A1E)
 }
 
 private val MobileDarkColors = mobileDarkColorScheme(

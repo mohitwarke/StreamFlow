@@ -102,18 +102,19 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Current Phase**: Phase 1 — Environment and Project Foundation (**scaffolded, pending first build**).
+- **Current Phase**: **Phase 2 — Android TV Native UI (Complete & Verified)**; ready for **Phase 3 — Website Management (Shared Data Layer)**.
 - **Locked Product & Architecture Decisions**:
   - **Single Universal APK**: One APK supports both Android TV and smartphones via runtime `DeviceFormFactor` detection (`UiModeManager` + `FEATURE_LEANBACK`).
   - **Cursor-Free TV Navigation**: Netflix/Prime-style D-pad navigation on native screens and JS Spatial Navigation (focus ring + `MutationObserver` for SPAs, **no visible mouse cursor**) inside WebView pages, plus TV remote media-key forwarding.
   - **Video Player**: Website's own HTML5 `<video>` player expanded to native fullscreen via `WebChromeClient.onShowCustomView` (no custom video extraction / no ExoPlayer in MVP).
   - **Representative Test Site**: `https://cinejoy.pk/` (inspected and confirmed to be a SvelteKit SPA using ES modules, client-side routing, and `/service-worker.js` — requires `doUpdateVisitedHistory` tracking and `MutationObserver` in Phase 4).
-  - **Build Toolchain**: Requires **JDK 17** minimum (Java 8 will **not** work with AGP 8.7.3); APK still targets `minSdk = 28` (Android 9).
-- **Already Completed**:
-  - Planning docs created: `docs/PROJECT_PLAN.md`, `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT_SETUP.md`, `docs/TESTING_STRATEGY.md`.
-  - Phase 1 single `:app` project scaffolded: Gradle Kotlin DSL + version catalog (`gradle/libs.versions.toml`), `gradle/wrapper/gradle-wrapper.properties` (Gradle 8.9), universal `AndroidManifest.xml`, `DeviceFormFactor.kt`, `StreamFlowTheme.kt`, `StreamFlowDestination.kt`, `TvAppRoot.kt`, `MobileAppRoot.kt`, `StreamFlowApp.kt`, `MainActivity.kt`, app icon, and `320x180` TV banner.
-- **Pending to Finish Phase 1 on New Machine**:
-  1. Ensure **JDK 17** and **Android SDK (API 35)** are installed and `local.properties` points to `sdk.dir`.
-  2. Generate the Gradle wrapper executables (`gradlew`, `gradlew.bat`, `gradle-wrapper.jar`) via `gradle wrapper --gradle-version 8.9` or by opening the project once in Android Studio.
-  3. Run `.\gradlew.bat assembleDebug` and verify launch on an Android TV Emulator (and Phone Emulator).
-- **Next Implementation Milestone**: **Phase 2 — Android TV Native UI** (Home carousels: Recently Visited, Favorites, Streaming, +Add Website card; branded dark cards + Coil favicons; TV Add/Edit Website dialog; Settings screen; deterministic D-pad focus restoration).
+  - **Build Toolchain**: Requires **JDK 17+** (verified with OpenJDK 21); APK targets `minSdk = 28` (Android 9) and `compileSdk = 35`.
+- **Completed**:
+  - **Phase 1 — Foundation**: Gradle 8.9 wrapper (`gradlew`, `gradlew.bat`, `gradle-wrapper.jar`), version catalog (`gradle/libs.versions.toml`), universal `AndroidManifest.xml`, `DeviceFormFactor.kt`, `StreamFlowTheme.kt`, `StreamFlowDestination.kt`, `MobileAppRoot.kt`, `MainActivity.kt`, app icon, `320x180` TV banner; verified with `./gradlew assembleDebug`.
+  - **Phase 2 — Android TV Native UI**:
+    - Coil Compose (`2.7.0`) configured with a bounded `ImageLoader` (12 MB memory / 15 MB disk cache) and `onTrimMemory` cleanup in `StreamFlowApp.kt`.
+    - `UrlValidator.kt` (auto-prepends `https://`, strict HTTP/HTTPS validation, host/favicon extraction) with unit tests in `UrlValidatorTest.kt`.
+    - Models (`WebsiteItem`, `HistoryEntry`, `BrowserPreferences`) and in-memory `TvSampleStore` preloaded with sample streaming sites including `https://cinejoy.pk/`.
+    - Full Android TV UI (`TvAppRoot`, `TvHomeScreen`, `TvWebsitesScreen`, `TvFavoritesScreen`, `TvHistoryScreen`, `TvSettingsScreen`, `TvWebsiteDialog`, `WebsiteCard`) with `LazyColumn`/`LazyRow`, dark branded letter-avatar + Coil favicon cards, `focusRestorer()` D-pad navigation, TV Add/Edit Website dialog (quick suffix chips + `https://` auto-prepend), Website Actions dialog, and Settings with confirmation dialogs.
+    - Verified with `./gradlew assembleDebug testDebugUnitTest`.
+- **Next Implementation Milestone**: **Phase 3 — Website Management (Shared Data Layer)** (Room database with preloaded websites including `https://cinejoy.pk/`, DAO & repositories for Websites/Favorites/History, DataStore Preferences replacing `TvSampleStore`, and repository/DAO unit tests).

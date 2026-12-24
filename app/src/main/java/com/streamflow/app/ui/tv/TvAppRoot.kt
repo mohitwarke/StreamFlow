@@ -21,10 +21,20 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.compose.NavHost
@@ -36,48 +46,274 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import coil.Coil
+import coil.annotation.ExperimentalCoilApi
 import com.streamflow.app.core.navigation.StreamFlowDestination
+import com.streamflow.app.data.model.WebsiteItem
+import com.streamflow.app.feature.home.TvSampleStore
 import com.streamflow.app.ui.theme.StreamFlowColors
+import kotlinx.coroutines.delay
 
+private sealed class PendingConfirmation {
+    data class DeleteWebsite(val website: WebsiteItem) : PendingConfirmation()
+    data object ClearHistory : PendingConfirmation()
+    data object ClearCache : PendingConfirmation()
+    data object ClearCookies : PendingConfirmation()
+}
+
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalCoilApi::class)
 @Composable
 fun TvAppRoot() {
+    val context = LocalContext.current
+    val store = remember { TvSampleStore() }
+    val uiState by store.uiState.collectAsState()
+
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: StreamFlowDestination.HOME.route
 
-    Row(
+    var selectedWebsiteForActions by remember { mutableStateOf<WebsiteItem?>(null) }
+    var showAddEditDialog by remember { mutableStateOf(false) }
+    var editingWebsite by remember { mutableStateOf<WebsiteItem?>(null) }
+    var pendingConfirmation by remember { mutableStateOf<PendingConfirmation?>(null) }
+
+    LaunchedEffect(uiState.statusMessage) {
+        if (uiState.statusMessage != null) {
+            delay(3_000L)
+            store.clearStatusMessage()
+        }
+    }
+
+    val navigateTo: (StreamFlowDestination) -> Unit = { destination ->
+        navController.navigate(destination.route) {
+            popUpTo(StreamFlowDestination.HOME.route) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(StreamFlowColors.Background),
     ) {
-        TvNavigationRail(
-            currentRoute = currentRoute,
-            onSelectDestination = { destination ->
-                navController.navigate(destination.route) {
-                    popUpTo(StreamFlowDestination.HOME.route) { saveState = true }
-                    launchSingleTop = true
-                    restoreState = true
-                }
-            },
-        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            TvNavigationRail(
+                currentRoute = currentRoute,
+                onSelectDestination = navigateTo,
+            )
 
-        NavHost(
-            navController = navController,
-            startDestination = StreamFlowDestination.HOME.route,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .padding(horizontal = 36.dp, vertical = 28.dp),
-        ) {
-            StreamFlowDestination.entries.forEach { destination ->
-                composable(destination.route) {
-                    TvPlaceholderScreen(destination = destination)
+            NavHost(
+                navController = navController,
+                startDestination = StreamFlowDestination.HOME.route,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 36.dp, vertical = 28.dp),
+            ) {
+                composable(StreamFlowDestination.HOME.route) {
+                    TvHomeScreen(
+                        uiState = uiState,
+                        onSelectWebsite = { selectedWebsiteForActions = it },
+                        onAddWebsiteClick = {
+                            editingWebsite = null
+                            showAddEditDialog = true
+                        },
+                    )
+                }
+                composable(StreamFlowDestination.LIBRARY.route) {
+                    TvWebsitesScreen(
+                        websites = uiState.websites,
+                        onSelectWebsite = { selectedWebsiteForActions = it },
+                        onAddWebsiteClick = {
+                            editingWebsite = null
+                            showAddEditDialog = true
+                        },
+                    )
+                }
+                composable(StreamFlowDestination.FAVORITES.route) {
+                    TvFavoritesScreen(
+                        favorites = uiState.favorites,
+                        onSelectWebsite = { selectedWebsiteForActions = it },
+                        onBrowseWebsites = { navigateTo(StreamFlowDestination.LIBRARY) },
+                    )
+                }
+                composable(StreamFlowDestination.HISTORY.route) {
+                    TvHistoryScreen(
+                        history = uiState.history,
+                        onSelectHistoryEntry = { entry ->
+                            val matchingWebsite = entry.websiteId?.let { id ->
+                                uiState.websites.find { it.id == id }
+                            }
+                            if (matchingWebsite != null) {
+                                selectedWebsiteForActions = matchingWebsite
+                            } else {
+                                store.postStatusMessage("Browser launches ${entry.title} in Phase 4")
+                            }
+                        },
+                        onRequestClearHistory = {
+                            pendingConfirmation = PendingConfirmation.ClearHistory
+                        },
+                    )
+                }
+                composable(StreamFlowDestination.SETTINGS.route) {
+                    TvSettingsScreen(
+                        preferences = uiState.preferences,
+                        websiteCount = uiState.websites.size,
+                        historyCount = uiState.history.size,
+                        onManageWebsites = { navigateTo(StreamFlowDestination.LIBRARY) },
+                        onAddWebsite = {
+                            editingWebsite = null
+                            showAddEditDialog = true
+                        },
+                        onToggleUserAgent = { store.toggleUserAgentMode() },
+                        onToggleBlockPopups = { store.toggleBlockPopups() },
+                        onToggleClearCacheOnExit = { store.toggleClearCacheOnExit() },
+                        onRequestClearHistory = {
+                            pendingConfirmation = PendingConfirmation.ClearHistory
+                        },
+                        onRequestClearCache = {
+                            pendingConfirmation = PendingConfirmation.ClearCache
+                        },
+                        onRequestClearCookies = {
+                            pendingConfirmation = PendingConfirmation.ClearCookies
+                        },
+                    )
                 }
             }
         }
+
+        uiState.statusMessage?.let { message ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 36.dp, bottom = 24.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StreamFlowColors.SurfaceVariant)
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = message,
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+
+    selectedWebsiteForActions?.let { website ->
+        TvWebsiteActionsDialog(
+            website = website,
+            onDismiss = { selectedWebsiteForActions = null },
+            onOpen = {
+                selectedWebsiteForActions = null
+                store.recordVisit(website)
+            },
+            onToggleFavorite = {
+                selectedWebsiteForActions = null
+                store.toggleFavorite(website.id)
+            },
+            onEdit = {
+                selectedWebsiteForActions = null
+                editingWebsite = website
+                showAddEditDialog = true
+            },
+            onDelete = {
+                selectedWebsiteForActions = null
+                pendingConfirmation = PendingConfirmation.DeleteWebsite(website)
+            },
+        )
+    }
+
+    if (showAddEditDialog) {
+        TvAddEditWebsiteDialog(
+            editingWebsite = editingWebsite,
+            onDismiss = {
+                showAddEditDialog = false
+                editingWebsite = null
+            },
+            onSave = { name, normalizedUrl, category, isFavorite ->
+                val target = editingWebsite
+                if (target == null) {
+                    store.addWebsite(
+                        name = name,
+                        normalizedUrl = normalizedUrl,
+                        category = category,
+                        isFavorite = isFavorite,
+                    )
+                } else {
+                    store.updateWebsite(
+                        id = target.id,
+                        name = name,
+                        normalizedUrl = normalizedUrl,
+                        category = category,
+                        isFavorite = isFavorite,
+                    )
+                }
+                showAddEditDialog = false
+                editingWebsite = null
+            },
+        )
+    }
+
+    when (val confirm = pendingConfirmation) {
+        is PendingConfirmation.DeleteWebsite -> {
+            TvConfirmDialog(
+                title = "Remove Website?",
+                message = "Remove ${confirm.website.name} (${confirm.website.displayHost}) from StreamFlow?",
+                confirmLabel = "Remove",
+                onConfirm = {
+                    store.deleteWebsite(confirm.website.id)
+                    pendingConfirmation = null
+                },
+                onDismiss = { pendingConfirmation = null },
+            )
+        }
+        PendingConfirmation.ClearHistory -> {
+            TvConfirmDialog(
+                title = "Clear Browsing History?",
+                message = "This will remove all locally recorded browsing history and Recently Visited entries.",
+                confirmLabel = "Clear History",
+                onConfirm = {
+                    store.clearHistory()
+                    pendingConfirmation = null
+                },
+                onDismiss = { pendingConfirmation = null },
+            )
+        }
+        PendingConfirmation.ClearCache -> {
+            TvConfirmDialog(
+                title = "Clear Cache?",
+                message = "Removes cached favicons and temporary browser files to free storage.",
+                confirmLabel = "Clear Cache",
+                onConfirm = {
+                    val loader = Coil.imageLoader(context)
+                    loader.memoryCache?.clear()
+                    loader.diskCache?.clear()
+                    store.postStatusMessage("Favicon and browser cache cleared")
+                    pendingConfirmation = null
+                },
+                onDismiss = { pendingConfirmation = null },
+            )
+        }
+        PendingConfirmation.ClearCookies -> {
+            TvConfirmDialog(
+                title = "Clear Website Data & Cookies?",
+                message = "You will be signed out of streaming websites on this TV. Continue?",
+                confirmLabel = "Clear Data",
+                onConfirm = {
+                    store.postStatusMessage("Website cookies & storage cleared")
+                    pendingConfirmation = null
+                },
+                onDismiss = { pendingConfirmation = null },
+            )
+        }
+        null -> Unit
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun TvNavigationRail(
     currentRoute: String,
@@ -88,13 +324,15 @@ private fun TvNavigationRail(
             .width(210.dp)
             .fillMaxHeight()
             .background(StreamFlowColors.Surface)
-            .padding(horizontal = 16.dp, vertical = 28.dp),
+            .padding(horizontal = 16.dp, vertical = 28.dp)
+            .focusRestorer(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
             text = "StreamFlow",
             color = StreamFlowColors.Primary,
             fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
         )
         Spacer(modifier = Modifier.height(12.dp))
@@ -108,7 +346,7 @@ private fun TvNavigationRail(
                 colors = ClickableSurfaceDefaults.colors(
                     containerColor = if (selected) StreamFlowColors.SurfaceVariant else StreamFlowColors.Surface,
                     focusedContainerColor = StreamFlowColors.Primary,
-                    contentColor = StreamFlowColors.OnSurface,
+                    contentColor = if (selected) StreamFlowColors.Primary else StreamFlowColors.OnSurface,
                     focusedContentColor = StreamFlowColors.OnPrimary,
                 ),
                 border = ClickableSurfaceDefaults.border(
@@ -130,30 +368,10 @@ private fun TvNavigationRail(
                     Text(
                         text = destination.label,
                         fontSize = 16.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun TvPlaceholderScreen(destination: StreamFlowDestination) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopStart,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-                text = destination.label,
-                color = StreamFlowColors.OnBackground,
-                fontSize = 32.sp,
-            )
-            Text(
-                text = "Android TV Mode • Phase 1 Foundation Ready",
-                color = StreamFlowColors.Muted,
-                fontSize = 18.sp,
-            )
         }
     }
 }
