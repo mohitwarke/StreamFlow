@@ -47,6 +47,16 @@ object AdBlockFilter {
         "histats.com",
         "mc.yandex.ru",
         "clarity.ms",
+        "intercom.io",
+        "crisp.chat",
+        "tawk.to",
+        "sentry.io",
+        "newrelic.com",
+        "segment.io",
+        "mixpanel.com",
+        "amplitude.com",
+        "onesignal.com",
+        "disqus.com",
     )
 
     fun shouldBlock(requestUrl: String?): Boolean {

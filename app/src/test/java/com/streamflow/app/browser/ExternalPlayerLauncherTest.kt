@@ -14,9 +14,14 @@ class ExternalPlayerLauncherTest {
         assertTrue(ExternalPlayerLauncher.isDirectMediaUrl("https://cdn.example.com/dash/stream.mpd"))
 
         assertFalse(ExternalPlayerLauncher.isDirectMediaUrl("https://cinejoy.pk/movies/123"))
+        assertFalse(ExternalPlayerLauncher.isDirectMediaUrl("https://cdn.example.com/hls/seg-42.mp4"))
+        assertFalse(ExternalPlayerLauncher.isDirectMediaUrl("https://cdn.example.com/dash/init.mp4"))
         assertFalse(ExternalPlayerLauncher.isDirectMediaUrl("blob:https://cinejoy.pk/1234-5678"))
         assertFalse(ExternalPlayerLauncher.isDirectMediaUrl("file:///sdcard/movie.mp4"))
         assertFalse(ExternalPlayerLauncher.isDirectMediaUrl(null))
+
+        assertTrue(ExternalPlayerLauncher.isMasterPlaylist("https://cdn.example.com/hls/master.m3u8"))
+        assertFalse(ExternalPlayerLauncher.isMasterPlaylist("https://cdn.example.com/video/movie.mp4"))
     }
 
     @Test

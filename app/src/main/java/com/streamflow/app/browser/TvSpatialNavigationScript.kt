@@ -50,12 +50,15 @@ object TvSpatialNavigationScript {
                   'html, body { cursor: none !important; }',
                   '#__streamflow_focus_ring {',
                   '  position: fixed !important;',
+                  '  left: 0 !important;',
+                  '  top: 0 !important;',
                   '  pointer-events: none !important;',
                   '  z-index: 2147483647 !important;',
                   '  border: 3px solid #38BDF8 !important;',
                   '  border-radius: 10px !important;',
                   '  background: rgba(56, 189, 248, 0.10) !important;',
                   '  box-sizing: border-box !important;',
+                  '  will-change: transform;',
                   '  display: none;',
                   '}'
                 ].join('\n');
@@ -117,8 +120,9 @@ object TvSpatialNavigationScript {
                   return;
                 }
                 ring.style.display = 'block';
-                ring.style.left = Math.max(0, Math.round(r.left - 3)) + 'px';
-                ring.style.top = Math.max(0, Math.round(r.top - 3)) + 'px';
+                var rx = Math.max(0, Math.round(r.left - 3));
+                var ry = Math.max(0, Math.round(r.top - 3));
+                ring.style.transform = 'translate3d(' + rx + 'px,' + ry + 'px,0)';
                 ring.style.width = Math.round(r.width + 6) + 'px';
                 ring.style.height = Math.round(r.height + 6) + 'px';
                 lastCenterX = r.left + r.width / 2;
@@ -144,39 +148,93 @@ object TvSpatialNavigationScript {
                 return r.width >= 10 && r.height >= 10;
               }
 
+              function findActiveRoot() {
+                var modals = document.querySelectorAll('dialog[open], [role="dialog"], [aria-modal="true"]');
+                for (var i = modals.length - 1; i >= 0; i--) {
+                  var m = modals[i];
+                  if (m.offsetWidth > 120 && m.offsetHeight > 80) {
+                    var cs = window.getComputedStyle(m);
+                    if (cs && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0.1) {
+                      return m;
+                    }
+                  }
+                }
+                return document;
+              }
+
               function collectCandidates() {
                 var vw = window.innerWidth || 1280;
                 var vh = window.innerHeight || 720;
                 var minY = -vh * 0.4;
                 var maxY = vh * 1.4;
+                var root = findActiveRoot();
                 var seen = new Set();
-                var list = [];
+                var rawList = [];
 
                 function addNode(el) {
                   if (!el || seen.has(el)) return;
-                  if (el.offsetWidth < 10 || el.offsetHeight < 10) return;
+                  if (el.offsetWidth < 12 || el.offsetHeight < 12) return;
                   var r = el.getBoundingClientRect();
-                  if (r.width < 10 || r.height < 10) return;
+                  if (r.width < 12 || r.height < 12) return;
                   if (r.width > vw * 0.96 && r.height > vh * 0.85 && el.tagName !== 'VIDEO') return;
                   if (r.bottom < minY || r.top > maxY || r.right < 0 || r.left > vw) return;
                   seen.add(el);
-                  list.push({ el: el, rect: r });
+                  rawList.push({ el: el, rect: r, area: r.width * r.height });
                 }
 
-                var semantic = document.querySelectorAll(SEMANTIC_SELECTOR);
+                var semantic = root.querySelectorAll(SEMANTIC_SELECTOR);
                 for (var i = 0; i < semantic.length; i++) {
                   addNode(semantic[i]);
                 }
 
-                var adaptive = document.querySelectorAll(ADAPTIVE_CARD_SELECTOR);
+                var adaptive = root.querySelectorAll(ADAPTIVE_CARD_SELECTOR);
                 for (var j = 0; j < adaptive.length; j++) {
                   var node = adaptive[j];
-                  // Only add adaptive containers if they don't already wrap a semantic link/button
                   if (!node.querySelector('a[href], button')) {
                     addNode(node);
                   }
                 }
-                return list;
+
+                // Deduplicate sibling links with identical href inside the same movie card
+                // (e.g., poster thumbnail <a> + title <a> below it) by keeping the larger visual target.
+                var byHref = {};
+                var filtered = [];
+                for (var k = 0; k < rawList.length; k++) {
+                  var item = rawList[k];
+                  var href = item.el.tagName === 'A' ? item.el.getAttribute('href') : null;
+                  if (href && href !== '#' && href.indexOf('javascript:') !== 0) {
+                    var existing = byHref[href];
+                    if (existing) {
+                      var ex = existing.rect.left + existing.rect.width / 2;
+                      var ey = existing.rect.top + existing.rect.height / 2;
+                      var ix = item.rect.left + item.rect.width / 2;
+                      var iy = item.rect.top + item.rect.height / 2;
+                      if (Math.abs(ex - ix) < 180 && Math.abs(ey - iy) < 220) {
+                        if (item.area > existing.area) {
+                          var idx = filtered.indexOf(existing);
+                          if (idx >= 0) filtered[idx] = item;
+                          byHref[href] = item;
+                        }
+                        continue;
+                      }
+                    }
+                    byHref[href] = item;
+                  }
+                  filtered.push(item);
+                }
+                return filtered;
+              }
+
+              function optimizeOffscreenImages() {
+                var imgs = document.querySelectorAll('img:not([loading])');
+                var vh = window.innerHeight || 720;
+                for (var i = 0; i < imgs.length; i++) {
+                  var r = imgs[i].getBoundingClientRect();
+                  if (r.top > vh * 1.2) {
+                    imgs[i].loading = 'lazy';
+                  }
+                  imgs[i].decoding = 'async';
+                }
               }
 
               function setFocus(el) {
@@ -357,6 +415,7 @@ object TvSpatialNavigationScript {
               };
 
               ensureRing();
+              optimizeOffscreenImages();
               recoverNearestFocus();
               return 'installed';
             })();

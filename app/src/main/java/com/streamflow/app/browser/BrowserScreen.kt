@@ -96,8 +96,6 @@ fun BrowserScreen(
     val pageSurfaceFocusRequester = remember { FocusRequester() }
     val recoveryFocusRequester = remember { FocusRequester() }
 
-    val effectiveUserAgentMode = request.preferredUserAgent ?: preferences.userAgentMode
-
     val engine = remember(request.url, sessionNonce) {
         WebViewEngine(
             context = context,
@@ -111,6 +109,13 @@ fun BrowserScreen(
 
     val browserState by engine.state.collectAsState()
     val isRecoveryVisible = browserState.renderProcessCrashed || browserState.errorMessage != null
+    var hasCompletedFirstLoad by remember(request.url, sessionNonce) { mutableStateOf(false) }
+
+    LaunchedEffect(browserState.progress, browserState.isLoading) {
+        if (!browserState.isLoading || browserState.progress >= 70) {
+            hasCompletedFirstLoad = true
+        }
+    }
 
     val launchExternalPlayer: () -> Unit = {
         engine.resolveActiveVideoUrl { mediaUrl ->
@@ -121,7 +126,6 @@ fun BrowserScreen(
                     context = context,
                     mediaUrl = mediaUrl,
                     title = browserState.pageTitle.ifBlank { request.title },
-                    userAgent = BrowserPolicy.userAgentFor(effectiveUserAgentMode),
                 )
                 if (launched) {
                     engine.onPause()
@@ -179,12 +183,12 @@ fun BrowserScreen(
         }
     }
 
-    // Predictable TV Back hierarchy: Exit Fullscreen -> Hide Toolbar -> WebView Back -> Home
+    // Predictable Back hierarchy: Exit Fullscreen -> Hide Toolbar -> Live WebView Back -> Home
     BackHandler {
         when {
             browserState.isFullscreenVideo -> engine.exitFullscreen()
             isToolbarVisible -> isToolbarVisible = false
-            browserState.canGoBack && !browserState.renderProcessCrashed -> engine.goBack()
+            !browserState.renderProcessCrashed && engine.canGoBackNow() -> engine.goBack()
             else -> onExitBrowser()
         }
     }
@@ -285,6 +289,40 @@ fun BrowserScreen(
                     factory = { engine.webView },
                     modifier = Modifier.fillMaxSize(),
                 )
+            }
+        }
+
+        if (!hasCompletedFirstLoad && browserState.isLoading && !isRecoveryVisible && !browserState.isFullscreenVideo) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(StreamFlowColors.Background),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = request.title,
+                        color = StreamFlowColors.OnBackground,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Loading ${UrlValidator.extractDisplayHost(request.url)}…",
+                        color = StreamFlowColors.Muted,
+                        fontSize = 14.sp,
+                    )
+                    LinearProgressIndicator(
+                        progress = { (browserState.progress / 100f).coerceIn(0.1f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth(0.35f)
+                            .height(4.dp),
+                        color = StreamFlowColors.Primary,
+                        trackColor = StreamFlowColors.SurfaceVariant,
+                    )
+                }
             }
         }
 

@@ -6,6 +6,7 @@ interface BrowserEngine {
     val state: StateFlow<BrowserState>
 
     fun loadUrl(url: String)
+    fun canGoBackNow(): Boolean
     fun goBack()
     fun goForward()
     fun reload()

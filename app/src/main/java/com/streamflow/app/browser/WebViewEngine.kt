@@ -102,7 +102,13 @@ class WebViewEngine(
                     }
                 }
                 if (ExternalPlayerLauncher.isDirectMediaUrl(requestUrl)) {
-                    _state.update { it.copy(detectedMediaUrl = requestUrl) }
+                    _state.update { current ->
+                        // Prefer master playlists (.m3u8/.mpd) over standalone files once detected on the page.
+                        val shouldReplace = current.detectedMediaUrl == null ||
+                            ExternalPlayerLauncher.isMasterPlaylist(requestUrl) ||
+                            !ExternalPlayerLauncher.isMasterPlaylist(current.detectedMediaUrl)
+                        if (shouldReplace) current.copy(detectedMediaUrl = requestUrl) else current
+                    }
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -121,11 +127,24 @@ class WebViewEngine(
                     current.copy(
                         currentUrl = url ?: current.currentUrl,
                         isLoading = true,
+                        progress = 10,
                         errorMessage = null,
+                        detectedMediaUrl = null,
                         canGoBack = view?.canGoBack() ?: current.canGoBack,
                         canGoForward = view?.canGoForward() ?: current.canGoForward,
                     )
                 }
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                if (isDestroyed) return
+                _state.update { current ->
+                    current.copy(
+                        canGoBack = view?.canGoBack() ?: current.canGoBack,
+                        canGoForward = view?.canGoForward() ?: current.canGoForward,
+                    )
+                }
+                injectTvNavigationIfNeeded(view)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -297,6 +316,10 @@ class WebViewEngine(
         }
         _state.update { it.copy(currentUrl = url, isLoading = true, errorMessage = null) }
         webView.loadUrl(url)
+    }
+
+    override fun canGoBackNow(): Boolean {
+        return !isDestroyed && webView.canGoBack()
     }
 
     override fun goBack() {
