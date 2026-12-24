@@ -1,0 +1,38 @@
+package com.streamflow.app.core.common
+
+import android.content.Context
+import com.streamflow.app.core.database.StreamFlowDatabase
+import com.streamflow.app.core.datastore.PreferencesDataStore
+import com.streamflow.app.data.repository.LocalPreferencesRepository
+import com.streamflow.app.data.repository.LocalWebsiteRepository
+import com.streamflow.app.data.repository.PreferencesRepository
+import com.streamflow.app.data.repository.WebsiteRepository
+
+class AppContainer(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val defaultFormFactor = detectDeviceFormFactor(appContext)
+
+    val database: StreamFlowDatabase by lazy {
+        StreamFlowDatabase.create(appContext)
+    }
+
+    val preferencesDataStore: PreferencesDataStore by lazy {
+        PreferencesDataStore(
+            context = appContext,
+            defaultFormFactor = defaultFormFactor,
+        )
+    }
+
+    val websiteRepository: WebsiteRepository by lazy {
+        LocalWebsiteRepository(
+            websiteDao = database.websiteDao(),
+            historyDao = database.historyDao(),
+            seedStateStore = preferencesDataStore,
+        )
+    }
+
+    val preferencesRepository: PreferencesRepository by lazy {
+        LocalPreferencesRepository(preferencesDataStore)
+    }
+}

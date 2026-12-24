@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import com.streamflow.app.data.model.WebsiteItem
-import com.streamflow.app.feature.home.TvUiState
+import com.streamflow.app.feature.home.StreamFlowUiState
 import com.streamflow.app.ui.components.TvAddWebsiteCard
 import com.streamflow.app.ui.components.TvWebsiteCard
 import com.streamflow.app.ui.theme.StreamFlowColors
@@ -32,7 +32,7 @@ import com.streamflow.app.ui.theme.StreamFlowColors
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvHomeScreen(
-    uiState: TvUiState,
+    uiState: StreamFlowUiState,
     onSelectWebsite: (WebsiteItem) -> Unit,
     onAddWebsiteClick: () -> Unit,
     modifier: Modifier = Modifier,

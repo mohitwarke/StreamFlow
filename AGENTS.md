@@ -93,6 +93,7 @@ StreamFlow/
 5. **Windows paths**: Use backslash (`\`) separators for Windows file paths.
 6. **No secrets**: Never commit credentials or secrets into source code.
 7. **Testing**: Build and verify after each implementation milestone. Add focused tests for new behavior.
+8. **Git commits**: Never include `Co-authored-by` or AI attribution trailers in commit messages.
 
 ## Files to Keep Updated
 
@@ -102,7 +103,7 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Current Phase**: **Phase 2 — Android TV Native UI (Complete & Verified)**; ready for **Phase 3 — Website Management (Shared Data Layer)**.
+- **Current Phase**: **Phase 3 — Website Management / Shared Data Layer (Complete & Verified)**; ready for **Phase 4 — Browser Integration (TV-Hardened WebView Core)**.
 - **Locked Product & Architecture Decisions**:
   - **Single Universal APK**: One APK supports both Android TV and smartphones via runtime `DeviceFormFactor` detection (`UiModeManager` + `FEATURE_LEANBACK`).
   - **Cursor-Free TV Navigation**: Netflix/Prime-style D-pad navigation on native screens and JS Spatial Navigation (focus ring + `MutationObserver` for SPAs, **no visible mouse cursor**) inside WebView pages, plus TV remote media-key forwarding.
@@ -110,11 +111,12 @@ StreamFlow/
   - **Representative Test Site**: `https://cinejoy.pk/` (inspected and confirmed to be a SvelteKit SPA using ES modules, client-side routing, and `/service-worker.js` — requires `doUpdateVisitedHistory` tracking and `MutationObserver` in Phase 4).
   - **Build Toolchain**: Requires **JDK 17+** (verified with OpenJDK 21); APK targets `minSdk = 28` (Android 9) and `compileSdk = 35`.
 - **Completed**:
-  - **Phase 1 — Foundation**: Gradle 8.9 wrapper (`gradlew`, `gradlew.bat`, `gradle-wrapper.jar`), version catalog (`gradle/libs.versions.toml`), universal `AndroidManifest.xml`, `DeviceFormFactor.kt`, `StreamFlowTheme.kt`, `StreamFlowDestination.kt`, `MobileAppRoot.kt`, `MainActivity.kt`, app icon, `320x180` TV banner; verified with `./gradlew assembleDebug`.
-  - **Phase 2 — Android TV Native UI**:
-    - Coil Compose (`2.7.0`) configured with a bounded `ImageLoader` (12 MB memory / 15 MB disk cache) and `onTrimMemory` cleanup in `StreamFlowApp.kt`.
-    - `UrlValidator.kt` (auto-prepends `https://`, strict HTTP/HTTPS validation, host/favicon extraction) with unit tests in `UrlValidatorTest.kt`.
-    - Models (`WebsiteItem`, `HistoryEntry`, `BrowserPreferences`) and in-memory `TvSampleStore` preloaded with sample streaming sites including `https://cinejoy.pk/`.
-    - Full Android TV UI (`TvAppRoot`, `TvHomeScreen`, `TvWebsitesScreen`, `TvFavoritesScreen`, `TvHistoryScreen`, `TvSettingsScreen`, `TvWebsiteDialog`, `WebsiteCard`) with `LazyColumn`/`LazyRow`, dark branded letter-avatar + Coil favicon cards, `focusRestorer()` D-pad navigation, TV Add/Edit Website dialog (quick suffix chips + `https://` auto-prepend), Website Actions dialog, and Settings with confirmation dialogs.
-    - Verified with `./gradlew assembleDebug testDebugUnitTest`.
-- **Next Implementation Milestone**: **Phase 3 — Website Management (Shared Data Layer)** (Room database with preloaded websites including `https://cinejoy.pk/`, DAO & repositories for Websites/Favorites/History, DataStore Preferences replacing `TvSampleStore`, and repository/DAO unit tests).
+  - **Phase 1 — Foundation**: Gradle 8.9 wrapper, version catalog, universal `AndroidManifest.xml`, `DeviceFormFactor.kt`, `StreamFlowTheme.kt`, `StreamFlowDestination.kt`, `MobileAppRoot.kt`, `MainActivity.kt`, app icon, `320x180` TV banner.
+  - **Phase 2 — Android TV Native UI**: Coil Compose (`2.7.0`) bounded cache, `UrlValidator.kt`, models, and full Android TV UI (`TvAppRoot`, `TvHomeScreen`, `TvWebsitesScreen`, `TvFavoritesScreen`, `TvHistoryScreen`, `TvSettingsScreen`, `TvWebsiteDialog`, `WebsiteCard`) with `LazyColumn`/`LazyRow` and `focusRestorer()` D-pad navigation.
+  - **Phase 3 — Website Management (Shared Data Layer)**:
+    - Room database (`2.6.1` + KSP): `WebsiteEntity`, `HistoryEntity`, `WebsiteDao`, `HistoryDao`, `StreamFlowDatabase`.
+    - DataStore Preferences (`1.1.1`): `PreferencesDataStore` persisting User-Agent mode (defaults to Desktop on TV / Mobile on smartphones), pop-up blocking, clear-cache-on-exit, and idempotent preload seeding (`PreloadedWebsites`, including `https://cinejoy.pk/`).
+    - Repositories & Manual DI: `WebsiteRepository` / `LocalWebsiteRepository`, `PreferencesRepository` / `LocalPreferencesRepository`, `AppContainer` in `StreamFlowApp`.
+    - Shared `StreamFlowViewModel` replacing `TvSampleStore` in `TvAppRoot`, plus live CookieManager/WebStorage clearing in Settings.
+    - Verified with `./gradlew assembleDebug testDebugUnitTest` (`UrlValidatorTest` + `LocalWebsiteRepositoryTest`).
+- **Next Implementation Milestone**: **Phase 4 — Browser Integration (TV-Hardened WebView Core)** (`BrowserEngine`, `WebViewEngine`, strict teardown on exit, collapsible TV overlay toolbar, Back-button hierarchy, cursor-free JS Spatial Navigation with `MutationObserver`, TV remote media-key forwarding, native fullscreen `onShowCustomView` + `configChanges`, `onRenderProcessGone` crash recovery, pop-up/`intent://` blocking).

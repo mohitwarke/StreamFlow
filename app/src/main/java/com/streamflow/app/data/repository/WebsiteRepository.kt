@@ -1,0 +1,182 @@
+package com.streamflow.app.data.repository
+
+import com.streamflow.app.core.common.UrlValidationResult
+import com.streamflow.app.core.common.UrlValidator
+import com.streamflow.app.core.database.HistoryDao
+import com.streamflow.app.core.database.HistoryEntity
+import com.streamflow.app.core.database.WebsiteDao
+import com.streamflow.app.core.database.toEntity
+import com.streamflow.app.core.database.toModel
+import com.streamflow.app.core.datastore.SeedStateStore
+import com.streamflow.app.data.local.PreloadedWebsites
+import com.streamflow.app.data.model.HistoryEntry
+import com.streamflow.app.data.model.WebsiteCategory
+import com.streamflow.app.data.model.WebsiteItem
+import java.util.UUID
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+interface WebsiteRepository {
+    fun observeWebsites(): Flow<List<WebsiteItem>>
+    fun observeHistory(limit: Int = 50): Flow<List<HistoryEntry>>
+    suspend fun ensurePreloadedWebsites()
+    suspend fun addWebsite(
+        name: String,
+        rawUrl: String,
+        category: WebsiteCategory,
+        isFavorite: Boolean,
+    ): Result<WebsiteItem>
+    suspend fun updateWebsite(
+        id: String,
+        name: String,
+        rawUrl: String,
+        category: WebsiteCategory,
+        isFavorite: Boolean,
+    ): Result<WebsiteItem>
+    suspend fun deleteWebsite(id: String)
+    suspend fun setFavorite(id: String, isFavorite: Boolean)
+    suspend fun recordVisit(websiteId: String?, title: String, url: String)
+    suspend fun clearHistory()
+}
+
+class LocalWebsiteRepository(
+    private val websiteDao: WebsiteDao,
+    private val historyDao: HistoryDao,
+    private val seedStateStore: SeedStateStore,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) : WebsiteRepository {
+
+    private val accentPalette = listOf(
+        0xFF1E3A5F,
+        0xFF3B1D5E,
+        0xFF14453D,
+        0xFF5C2D16,
+        0xFF1E3A8A,
+        0xFF4C1D3D,
+    )
+
+    override fun observeWebsites(): Flow<List<WebsiteItem>> {
+        return websiteDao.observeAll().map { entities ->
+            entities.map { it.toModel() }
+        }
+    }
+
+    override fun observeHistory(limit: Int): Flow<List<HistoryEntry>> {
+        return historyDao.observeRecent(limit).map { entities ->
+            entities.map { it.toModel() }
+        }
+    }
+
+    override suspend fun ensurePreloadedWebsites() {
+        if (seedStateStore.isPreloadedSeeded()) return
+        if (websiteDao.count() == 0) {
+            val baseTime = clock()
+            val defaults = PreloadedWebsites.defaults()
+            // Assign descending timestamps so CineJoy appears first in ORDER BY createdAt DESC
+            val entities = defaults.mapIndexed { index, item ->
+                item.toEntity(createdAt = baseTime - index * 1_000L)
+            }
+            websiteDao.insertAll(entities)
+        }
+        seedStateStore.markPreloadedSeeded()
+    }
+
+    override suspend fun addWebsite(
+        name: String,
+        rawUrl: String,
+        category: WebsiteCategory,
+        isFavorite: Boolean,
+    ): Result<WebsiteItem> {
+        val validation = UrlValidator.validateAndNormalize(rawUrl)
+        if (validation is UrlValidationResult.Invalid) {
+            return Result.failure(IllegalArgumentException(validation.reason))
+        }
+        val normalizedUrl = (validation as UrlValidationResult.Valid).normalizedUrl
+        val resolvedName = name.trim().ifEmpty { UrlValidator.extractDisplayHost(normalizedUrl) }
+        val count = websiteDao.count()
+
+        val item = WebsiteItem(
+            id = UUID.randomUUID().toString(),
+            name = resolvedName,
+            url = normalizedUrl,
+            category = category,
+            isFavorite = isFavorite,
+            accentColorHex = accentPalette[count % accentPalette.size],
+            faviconUrl = UrlValidator.buildFaviconUrl(normalizedUrl),
+            isPreloaded = false,
+        )
+        websiteDao.insert(item.toEntity(createdAt = clock()))
+        return Result.success(item)
+    }
+
+    override suspend fun updateWebsite(
+        id: String,
+        name: String,
+        rawUrl: String,
+        category: WebsiteCategory,
+        isFavorite: Boolean,
+    ): Result<WebsiteItem> {
+        val validation = UrlValidator.validateAndNormalize(rawUrl)
+        if (validation is UrlValidationResult.Invalid) {
+            return Result.failure(IllegalArgumentException(validation.reason))
+        }
+        val existing = websiteDao.getById(id)
+            ?: return Result.failure(NoSuchElementException("Website not found"))
+
+        val normalizedUrl = (validation as UrlValidationResult.Valid).normalizedUrl
+        val resolvedName = name.trim().ifEmpty { UrlValidator.extractDisplayHost(normalizedUrl) }
+        val faviconUrl = UrlValidator.buildFaviconUrl(normalizedUrl)
+
+        websiteDao.updateMetadata(
+            id = id,
+            name = resolvedName,
+            url = normalizedUrl,
+            category = category.name,
+            isFavorite = isFavorite,
+            faviconUrl = faviconUrl,
+        )
+
+        val updated = existing.toModel().copy(
+            name = resolvedName,
+            url = normalizedUrl,
+            category = category,
+            isFavorite = isFavorite,
+            faviconUrl = faviconUrl,
+        )
+        return Result.success(updated)
+    }
+
+    override suspend fun deleteWebsite(id: String) {
+        websiteDao.deleteById(id)
+    }
+
+    override suspend fun setFavorite(id: String, isFavorite: Boolean) {
+        websiteDao.setFavorite(id, isFavorite)
+    }
+
+    override suspend fun recordVisit(websiteId: String?, title: String, url: String) {
+        val now = clock()
+        if (websiteId != null) {
+            websiteDao.updateLastVisited(websiteId, now)
+        }
+        historyDao.insert(
+            HistoryEntity(
+                id = UUID.randomUUID().toString(),
+                websiteId = websiteId,
+                title = title.trim().ifEmpty { UrlValidator.extractDisplayHost(url) },
+                url = url,
+                visitedAt = now,
+            ),
+        )
+        historyDao.pruneOld(keepCount = MAX_HISTORY_ENTRIES)
+    }
+
+    override suspend fun clearHistory() {
+        historyDao.clearAll()
+        websiteDao.clearAllLastVisited()
+    }
+
+    companion object {
+        const val MAX_HISTORY_ENTRIES = 100
+    }
+}

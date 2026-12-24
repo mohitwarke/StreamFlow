@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -48,9 +49,10 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.Coil
 import coil.annotation.ExperimentalCoilApi
+import com.streamflow.app.StreamFlowApp
 import com.streamflow.app.core.navigation.StreamFlowDestination
 import com.streamflow.app.data.model.WebsiteItem
-import com.streamflow.app.feature.home.TvSampleStore
+import com.streamflow.app.feature.home.StreamFlowViewModel
 import com.streamflow.app.ui.theme.StreamFlowColors
 import kotlinx.coroutines.delay
 
@@ -65,8 +67,13 @@ private sealed class PendingConfirmation {
 @Composable
 fun TvAppRoot() {
     val context = LocalContext.current
-    val store = remember { TvSampleStore() }
-    val uiState by store.uiState.collectAsState()
+    val appContainer = remember(context) {
+        (context.applicationContext as StreamFlowApp).appContainer
+    }
+    val viewModel: StreamFlowViewModel = viewModel(
+        factory = StreamFlowViewModel.Factory(appContainer),
+    )
+    val uiState by viewModel.uiState.collectAsState()
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -80,7 +87,7 @@ fun TvAppRoot() {
     LaunchedEffect(uiState.statusMessage) {
         if (uiState.statusMessage != null) {
             delay(3_000L)
-            store.clearStatusMessage()
+            viewModel.clearStatusMessage()
         }
     }
 
@@ -148,7 +155,7 @@ fun TvAppRoot() {
                             if (matchingWebsite != null) {
                                 selectedWebsiteForActions = matchingWebsite
                             } else {
-                                store.postStatusMessage("Browser launches ${entry.title} in Phase 4")
+                                viewModel.postStatusMessage("Browser launches ${entry.title} in Phase 4")
                             }
                         },
                         onRequestClearHistory = {
@@ -166,9 +173,9 @@ fun TvAppRoot() {
                             editingWebsite = null
                             showAddEditDialog = true
                         },
-                        onToggleUserAgent = { store.toggleUserAgentMode() },
-                        onToggleBlockPopups = { store.toggleBlockPopups() },
-                        onToggleClearCacheOnExit = { store.toggleClearCacheOnExit() },
+                        onToggleUserAgent = { viewModel.toggleUserAgentMode() },
+                        onToggleBlockPopups = { viewModel.toggleBlockPopups() },
+                        onToggleClearCacheOnExit = { viewModel.toggleClearCacheOnExit() },
                         onRequestClearHistory = {
                             pendingConfirmation = PendingConfirmation.ClearHistory
                         },
@@ -208,11 +215,11 @@ fun TvAppRoot() {
             onDismiss = { selectedWebsiteForActions = null },
             onOpen = {
                 selectedWebsiteForActions = null
-                store.recordVisit(website)
+                viewModel.recordVisit(website)
             },
             onToggleFavorite = {
                 selectedWebsiteForActions = null
-                store.toggleFavorite(website.id)
+                viewModel.toggleFavorite(website)
             },
             onEdit = {
                 selectedWebsiteForActions = null
@@ -236,17 +243,17 @@ fun TvAppRoot() {
             onSave = { name, normalizedUrl, category, isFavorite ->
                 val target = editingWebsite
                 if (target == null) {
-                    store.addWebsite(
+                    viewModel.addWebsite(
                         name = name,
-                        normalizedUrl = normalizedUrl,
+                        rawUrl = normalizedUrl,
                         category = category,
                         isFavorite = isFavorite,
                     )
                 } else {
-                    store.updateWebsite(
+                    viewModel.updateWebsite(
                         id = target.id,
                         name = name,
-                        normalizedUrl = normalizedUrl,
+                        rawUrl = normalizedUrl,
                         category = category,
                         isFavorite = isFavorite,
                     )
@@ -264,7 +271,7 @@ fun TvAppRoot() {
                 message = "Remove ${confirm.website.name} (${confirm.website.displayHost}) from StreamFlow?",
                 confirmLabel = "Remove",
                 onConfirm = {
-                    store.deleteWebsite(confirm.website.id)
+                    viewModel.deleteWebsite(confirm.website)
                     pendingConfirmation = null
                 },
                 onDismiss = { pendingConfirmation = null },
@@ -276,7 +283,7 @@ fun TvAppRoot() {
                 message = "This will remove all locally recorded browsing history and Recently Visited entries.",
                 confirmLabel = "Clear History",
                 onConfirm = {
-                    store.clearHistory()
+                    viewModel.clearHistory()
                     pendingConfirmation = null
                 },
                 onDismiss = { pendingConfirmation = null },
@@ -291,7 +298,7 @@ fun TvAppRoot() {
                     val loader = Coil.imageLoader(context)
                     loader.memoryCache?.clear()
                     loader.diskCache?.clear()
-                    store.postStatusMessage("Favicon and browser cache cleared")
+                    viewModel.postStatusMessage("Favicon and browser cache cleared")
                     pendingConfirmation = null
                 },
                 onDismiss = { pendingConfirmation = null },
@@ -303,7 +310,12 @@ fun TvAppRoot() {
                 message = "You will be signed out of streaming websites on this TV. Continue?",
                 confirmLabel = "Clear Data",
                 onConfirm = {
-                    store.postStatusMessage("Website cookies & storage cleared")
+                    android.webkit.CookieManager.getInstance().apply {
+                        removeAllCookies(null)
+                        flush()
+                    }
+                    android.webkit.WebStorage.getInstance().deleteAllData()
+                    viewModel.postStatusMessage("Website cookies & storage cleared")
                     pendingConfirmation = null
                 },
                 onDismiss = { pendingConfirmation = null },

@@ -7,8 +7,11 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.streamflow.app.core.common.AppContainer
 
 class StreamFlowApp : Application(), ImageLoaderFactory {
+
+    val appContainer: AppContainer by lazy { AppContainer(this) }
 
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
