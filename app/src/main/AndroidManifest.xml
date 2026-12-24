@@ -12,6 +12,15 @@
         android:name="android.software.leanback"
         android:required="false" />
 
+    <!-- Required on Android 11+ (API 30+) so external video players like VLC are visible -->
+    <queries>
+        <package android:name="org.videolan.vlc" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="video/*" />
+        </intent>
+    </queries>
+
     <application
         android:name=".StreamFlowApp"
         android:allowBackup="true"

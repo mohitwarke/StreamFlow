@@ -22,11 +22,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text as MobileText
 import androidx.compose.material3.Icon as MobileIcon
 import androidx.compose.runtime.Composable
@@ -264,66 +266,83 @@ fun BrowserScreen(
             },
     ) {
         if (!browserState.renderProcessCrashed) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                if (formFactor == DeviceFormFactor.MOBILE && !browserState.isFullscreenVideo) {
-                    MobileBrowserToolbar(
-                        title = browserState.pageTitle.ifBlank { request.title },
-                        host = UrlValidator.extractDisplayHost(browserState.currentUrl.ifBlank { request.url }),
-                        canGoBack = browserState.canGoBack,
-                        canGoForward = browserState.canGoForward,
-                        isFavorite = isFavorite,
-                        canToggleFavorite = canToggleFavorite,
-                        onBack = { engine.goBack() },
-                        onForward = { engine.goForward() },
-                        onReload = { engine.reload() },
-                        onOpenExternalPlayer = launchExternalPlayer,
-                        onToggleFavorite = onToggleFavorite,
-                        onHome = onExitBrowser,
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (formFactor == DeviceFormFactor.MOBILE && !browserState.isFullscreenVideo) {
+                            Modifier
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                        } else {
+                            Modifier
+                        },
                     )
-                    if (browserState.isLoading) {
-                        LinearProgressIndicator(
-                            progress = { (browserState.progress / 100f).coerceIn(0.05f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp),
-                            color = StreamFlowColors.Primary,
-                            trackColor = StreamFlowColors.Surface,
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .then(
-                            if (formFactor == DeviceFormFactor.MOBILE && !browserState.isFullscreenVideo) {
-                                Modifier.navigationBarsPadding()
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .focusRequester(pageSurfaceFocusRequester)
-                        .focusable(),
-                ) {
-                    AndroidView(
-                        factory = { engine.webView },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                    .focusRequester(pageSurfaceFocusRequester)
+                    .focusable(),
+            ) {
+                AndroidView(
+                    factory = { engine.webView },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
 
-        if (formFactor == DeviceFormFactor.TV && browserState.isLoading && !browserState.renderProcessCrashed) {
+        if (browserState.isLoading && !browserState.renderProcessCrashed && !browserState.isFullscreenVideo) {
             LinearProgressIndicator(
                 progress = { (browserState.progress / 100f).coerceIn(0.05f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(if (formFactor == DeviceFormFactor.MOBILE) Modifier.statusBarsPadding() else Modifier)
                     .height(3.dp)
                     .align(Alignment.TopCenter),
                 color = StreamFlowColors.Primary,
                 trackColor = StreamFlowColors.Surface,
             )
+        }
+
+        if (formFactor == DeviceFormFactor.MOBILE && isToolbarVisible && !browserState.isFullscreenVideo) {
+            MobileBrowserToolbar(
+                title = browserState.pageTitle.ifBlank { request.title },
+                host = UrlValidator.extractDisplayHost(browserState.currentUrl.ifBlank { request.url }),
+                canGoBack = browserState.canGoBack,
+                canGoForward = browserState.canGoForward,
+                isFavorite = isFavorite,
+                canToggleFavorite = canToggleFavorite,
+                onBack = {
+                    engine.goBack()
+                    isToolbarVisible = false
+                },
+                onForward = {
+                    engine.goForward()
+                    isToolbarVisible = false
+                },
+                onReload = {
+                    engine.reload()
+                    isToolbarVisible = false
+                },
+                onOpenExternalPlayer = launchExternalPlayer,
+                onToggleFavorite = onToggleFavorite,
+                onHome = onExitBrowser,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
+
+        if (formFactor == DeviceFormFactor.MOBILE && !browserState.isFullscreenVideo && !isRecoveryVisible) {
+            SmallFloatingActionButton(
+                onClick = { isToolbarVisible = !isToolbarVisible },
+                containerColor = StreamFlowColors.Surface.copy(alpha = 0.78f),
+                contentColor = StreamFlowColors.OnSurface,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(14.dp),
+            ) {
+                MobileIcon(
+                    imageVector = Icons.Filled.MoreVert,
+                    contentDescription = "Toggle browser controls",
+                )
+            }
         }
 
         if (formFactor == DeviceFormFactor.TV && isToolbarVisible && !browserState.isFullscreenVideo) {
@@ -406,11 +425,12 @@ private fun MobileBrowserToolbar(
     onOpenExternalPlayer: () -> Unit,
     onToggleFavorite: () -> Unit,
     onHome: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .background(StreamFlowColors.Surface)
+            .background(StreamFlowColors.Surface.copy(alpha = 0.96f))
             .statusBarsPadding()
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

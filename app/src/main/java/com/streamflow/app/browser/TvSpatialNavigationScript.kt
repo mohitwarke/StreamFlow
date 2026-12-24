@@ -1,9 +1,11 @@
 package com.streamflow.app.browser
 
 /**
- * Lightweight, cursor-free JavaScript spatial navigation helper for Android TV WebView pages.
- * Uses zero background observers/timers (0% CPU during video playback) and scans focusable
- * elements lazily on D-pad input with viewport culling for low-end TV CPUs/GPUs.
+ * Adaptive, cursor-free JavaScript spatial navigation engine for Android TV WebView pages.
+ * - Uses a floating position:fixed overlay focus ring (z-index: 2147483647) so website
+ *   overflow:hidden or z-index rules can NEVER clip or hide the focus indicator.
+ * - Zero background MutationObserver/timers (0% idle CPU during movie playback).
+ * - Adapts to both standard semantic HTML and JS/SPA card layouts (SvelteKit, React, Vue).
  */
 object TvSpatialNavigationScript {
 
@@ -35,6 +37,7 @@ object TvSpatialNavigationScript {
         return """
             (function() {
               if (window.__streamFlowNav && window.__streamFlowNav.installed) {
+                window.__streamFlowNav.ensureRing();
                 return 'already_installed';
               }
 
@@ -43,88 +46,181 @@ object TvSpatialNavigationScript {
                 var style = document.createElement('style');
                 style.id = STYLE_ID;
                 style.textContent = [
-                  '.sf-tv-focused {',
-                  '  outline: 3px solid #7DD3FC !important;',
-                  '  outline-offset: 2px !important;',
-                  '  border-radius: 6px !important;',
-                  '}',
                   $perfCss
-                  'html, body { cursor: none !important; }'
+                  'html, body { cursor: none !important; }',
+                  '#__streamflow_focus_ring {',
+                  '  position: fixed !important;',
+                  '  pointer-events: none !important;',
+                  '  z-index: 2147483647 !important;',
+                  '  border: 3px solid #38BDF8 !important;',
+                  '  border-radius: 10px !important;',
+                  '  background: rgba(56, 189, 248, 0.10) !important;',
+                  '  box-sizing: border-box !important;',
+                  '  display: none;',
+                  '}'
                 ].join('\n');
                 (document.head || document.documentElement).appendChild(style);
               }
 
-              var SELECTOR = 'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[role="button"],[role="link"],[tabindex]:not([tabindex="-1"]),video';
+              var SEMANTIC_SELECTOR = [
+                'a[href]',
+                'button:not([disabled])',
+                'input:not([disabled]):not([type="hidden"])',
+                'select:not([disabled])',
+                'textarea:not([disabled])',
+                '[role="button"]',
+                '[role="link"]',
+                '[role="tab"]',
+                '[role="menuitem"]',
+                '[tabindex]:not([tabindex="-1"])',
+                '[onclick]',
+                'summary',
+                'video'
+              ].join(',');
+
+              var ADAPTIVE_CARD_SELECTOR = [
+                'article',
+                '[class*="card"]',
+                '[class*="movie"]',
+                '[class*="poster"]',
+                '[class*="tile"]',
+                '[class*="play"]',
+                '[class*="btn"]'
+              ].join(',');
+
               var currentEl = null;
+              var lastCenterX = (window.innerWidth || 1280) * 0.25;
+              var lastCenterY = (window.innerHeight || 720) * 0.25;
+              var ringEl = null;
+              var rafPending = false;
+
+              function ensureRing() {
+                if (ringEl && ringEl.isConnected) return ringEl;
+                ringEl = document.getElementById('__streamflow_focus_ring');
+                if (!ringEl) {
+                  ringEl = document.createElement('div');
+                  ringEl.id = '__streamflow_focus_ring';
+                  (document.documentElement || document.body).appendChild(ringEl);
+                }
+                return ringEl;
+              }
+
+              function updateRing() {
+                var ring = ensureRing();
+                if (!currentEl || !currentEl.isConnected) {
+                  ring.style.display = 'none';
+                  return;
+                }
+                var r = currentEl.getBoundingClientRect();
+                if (r.width < 6 || r.height < 6 || r.bottom < 0 || r.top > (window.innerHeight || 720)) {
+                  ring.style.display = 'none';
+                  return;
+                }
+                ring.style.display = 'block';
+                ring.style.left = Math.max(0, Math.round(r.left - 3)) + 'px';
+                ring.style.top = Math.max(0, Math.round(r.top - 3)) + 'px';
+                ring.style.width = Math.round(r.width + 6) + 'px';
+                ring.style.height = Math.round(r.height + 6) + 'px';
+                lastCenterX = r.left + r.width / 2;
+                lastCenterY = r.top + r.height / 2;
+              }
+
+              function scheduleRingSync() {
+                if (rafPending) return;
+                rafPending = true;
+                window.requestAnimationFrame(function() {
+                  rafPending = false;
+                  updateRing();
+                });
+              }
+
+              window.addEventListener('scroll', scheduleRingSync, { passive: true, capture: true });
+              window.addEventListener('resize', scheduleRingSync, { passive: true });
 
               function isVisibleQuick(el) {
                 if (!el || !el.isConnected) return false;
-                if (el.offsetWidth < 8 || el.offsetHeight < 8) return false;
-                return true;
+                if (el.offsetWidth < 10 || el.offsetHeight < 10) return false;
+                var r = el.getBoundingClientRect();
+                return r.width >= 10 && r.height >= 10;
               }
 
-              function collectNearViewportCandidates() {
-                var nodes = document.querySelectorAll(SELECTOR);
+              function collectCandidates() {
+                var vw = window.innerWidth || 1280;
                 var vh = window.innerHeight || 720;
-                var minY = -vh * 0.5;
-                var maxY = vh * 1.5;
+                var minY = -vh * 0.4;
+                var maxY = vh * 1.4;
+                var seen = new Set();
                 var list = [];
-                for (var i = 0; i < nodes.length; i++) {
-                  var el = nodes[i];
-                  if (el.offsetWidth < 8 || el.offsetHeight < 8) continue;
+
+                function addNode(el) {
+                  if (!el || seen.has(el)) return;
+                  if (el.offsetWidth < 10 || el.offsetHeight < 10) return;
                   var r = el.getBoundingClientRect();
-                  if (r.width < 8 || r.height < 8) continue;
-                  if (r.bottom < minY || r.top > maxY) continue;
+                  if (r.width < 10 || r.height < 10) return;
+                  if (r.width > vw * 0.96 && r.height > vh * 0.85 && el.tagName !== 'VIDEO') return;
+                  if (r.bottom < minY || r.top > maxY || r.right < 0 || r.left > vw) return;
+                  seen.add(el);
                   list.push({ el: el, rect: r });
+                }
+
+                var semantic = document.querySelectorAll(SEMANTIC_SELECTOR);
+                for (var i = 0; i < semantic.length; i++) {
+                  addNode(semantic[i]);
+                }
+
+                var adaptive = document.querySelectorAll(ADAPTIVE_CARD_SELECTOR);
+                for (var j = 0; j < adaptive.length; j++) {
+                  var node = adaptive[j];
+                  // Only add adaptive containers if they don't already wrap a semantic link/button
+                  if (!node.querySelector('a[href], button')) {
+                    addNode(node);
+                  }
                 }
                 return list;
               }
 
               function setFocus(el) {
-                if (currentEl && currentEl !== el) {
-                  currentEl.classList.remove('sf-tv-focused');
-                }
                 currentEl = el;
-                if (!el) return;
-                el.classList.add('sf-tv-focused');
+                if (!el) {
+                  updateRing();
+                  return;
+                }
                 try { el.focus({ preventScroll: true }); } catch (e) {}
                 try {
                   el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
                 } catch (e) {
                   try { el.scrollIntoView(false); } catch (e2) {}
                 }
+                updateRing();
               }
 
-              function ensureInitialFocus() {
-                if (isVisibleQuick(currentEl)) return currentEl;
-                var candidates = collectNearViewportCandidates();
+              function recoverNearestFocus() {
+                var candidates = collectCandidates();
+                if (candidates.length === 0) {
+                  setFocus(null);
+                  return null;
+                }
                 var vh = window.innerHeight || 720;
+                var best = null;
+                var bestDist = Infinity;
                 for (var i = 0; i < candidates.length; i++) {
                   var r = candidates[i].rect;
-                  if (r.bottom >= 0 && r.top <= vh) {
-                    setFocus(candidates[i].el);
-                    return currentEl;
+                  if (r.bottom < 0 || r.top > vh) continue;
+                  var cx = r.left + r.width / 2;
+                  var cy = r.top + r.height / 2;
+                  var dist = Math.hypot(cx - lastCenterX, cy - lastCenterY);
+                  if (dist < bestDist) {
+                    bestDist = dist;
+                    best = candidates[i].el;
                   }
                 }
-                if (candidates.length > 0) {
-                  setFocus(candidates[0].el);
-                }
+                setFocus(best || candidates[0].el);
                 return currentEl;
               }
 
-              function move(direction) {
-                if (!isVisibleQuick(currentEl)) {
-                  if (currentEl) currentEl.classList.remove('sf-tv-focused');
-                  currentEl = null;
-                  ensureInitialFocus();
-                  return currentEl ? 'focused' : (direction === 'up' ? 'at_top' : 'none');
-                }
-
-                var origin = currentEl.getBoundingClientRect();
+              function findBestInDirection(direction, candidates, origin, weight) {
                 var ox = origin.left + origin.width / 2;
                 var oy = origin.top + origin.height / 2;
-                var candidates = collectNearViewportCandidates();
-
                 var best = null;
                 var bestScore = Infinity;
 
@@ -159,12 +255,26 @@ object TvSpatialNavigationScript {
                     continue;
                   }
 
-                  var score = primary + secondary * 2.2;
+                  var score = primary + secondary * weight;
                   if (score < bestScore) {
                     bestScore = score;
                     best = el;
                   }
                 }
+                return best;
+              }
+
+              function move(direction) {
+                ensureRing();
+                if (!isVisibleQuick(currentEl)) {
+                  var recovered = recoverNearestFocus();
+                  return recovered ? 'recovered' : (direction === 'up' ? 'at_top' : 'none');
+                }
+
+                var origin = currentEl.getBoundingClientRect();
+                var candidates = collectCandidates();
+                var best = findBestInDirection(direction, candidates, origin, 2.0)
+                  || findBestInDirection(direction, candidates, origin, 0.8);
 
                 if (best) {
                   setFocus(best);
@@ -175,19 +285,24 @@ object TvSpatialNavigationScript {
                   return 'at_top';
                 }
                 if (direction === 'down') {
-                  window.scrollBy(0, Math.round((window.innerHeight || 720) * 0.45));
+                  window.scrollBy(0, Math.round((window.innerHeight || 720) * 0.55));
+                  var afterDown = findBestInDirection('down', collectCandidates(), currentEl.getBoundingClientRect(), 1.2);
+                  if (afterDown) setFocus(afterDown); else updateRing();
                   return 'scrolled';
                 }
                 if (direction === 'up') {
-                  window.scrollBy(0, -Math.round((window.innerHeight || 720) * 0.45));
+                  window.scrollBy(0, -Math.round((window.innerHeight || 720) * 0.55));
+                  var afterUp = findBestInDirection('up', collectCandidates(), currentEl.getBoundingClientRect(), 1.2);
+                  if (afterUp) setFocus(afterUp); else updateRing();
                   return 'scrolled';
                 }
+                updateRing();
                 return 'edge';
               }
 
               function activate() {
                 if (!isVisibleQuick(currentEl)) {
-                  ensureInitialFocus();
+                  recoverNearestFocus();
                 }
                 if (!currentEl) return 'none';
                 if (currentEl.tagName === 'VIDEO') {
@@ -198,7 +313,11 @@ object TvSpatialNavigationScript {
                   try { currentEl.focus(); currentEl.click(); } catch (e) {}
                   return 'input_focused';
                 }
-                try { currentEl.click(); } catch (e) {}
+                try {
+                  currentEl.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                } catch (e) {
+                  try { currentEl.click(); } catch (e2) {}
+                }
                 return 'clicked';
               }
 
@@ -231,12 +350,14 @@ object TvSpatialNavigationScript {
 
               window.__streamFlowNav = {
                 installed: true,
+                ensureRing: ensureRing,
                 move: move,
                 activate: activate,
                 mediaAction: mediaAction
               };
 
-              ensureInitialFocus();
+              ensureRing();
+              recoverNearestFocus();
               return 'installed';
             })();
         """.trimIndent()

@@ -229,6 +229,7 @@ fun MobileAppRoot() {
                     onToggleUserAgent = { viewModel.toggleUserAgentMode() },
                     onToggleBlockPopups = { viewModel.toggleBlockPopups() },
                     onToggleClearCacheOnExit = { viewModel.toggleClearCacheOnExit() },
+                    onToggleThemeMode = { viewModel.toggleThemeMode() },
                     onRequestClearHistory = {
                         pendingConfirmation = MobilePendingConfirmation.ClearHistory
                     },

@@ -1,5 +1,6 @@
 package com.streamflow.app.browser
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -12,16 +13,21 @@ object ExternalPlayerLauncher {
     private val DIRECT_MEDIA_EXTENSIONS = listOf(".m3u8", ".mpd", ".mp4", ".webm", ".mkv")
 
     /**
-     * Returns true only for direct HTTP(S) non-DRM media URLs (HLS/DASH/MP4/WebM/MKV).
+     * Returns true for direct HTTP(S) non-DRM media stream URLs (HLS/DASH/MP4/WebM/MKV).
      */
     fun isDirectMediaUrl(rawUrl: String?): Boolean {
         if (!BrowserPolicy.isNavigationAllowed(rawUrl)) return false
-        val path = try {
-            URI(rawUrl!!.trim()).path?.lowercase().orEmpty()
+        val uri = try {
+            URI(rawUrl!!.trim())
         } catch (_: Exception) {
             return false
         }
-        return DIRECT_MEDIA_EXTENSIONS.any { ext -> path.endsWith(ext) }
+        val path = uri.path?.lowercase().orEmpty()
+        val query = uri.query?.lowercase().orEmpty()
+        if (DIRECT_MEDIA_EXTENSIONS.any { ext -> path.endsWith(ext) }) return true
+        if (path.contains(".m3u8") || path.contains(".mpd") || path.contains(".mp4")) return true
+        if (query.contains("format=m3u8") || query.contains("mime=video")) return true
+        return false
     }
 
     fun mimeTypeFor(url: String): String {
@@ -37,7 +43,7 @@ object ExternalPlayerLauncher {
 
     /**
      * Hands off a direct non-DRM media stream to VLC if installed, or Android's video player chooser.
-     * Returns true if an external player Activity was started.
+     * Uses wildcard video MIME type so VLC, MX Player, Nova, and other Android video players always appear.
      */
     fun launch(
         context: Context,
@@ -47,33 +53,32 @@ object ExternalPlayerLauncher {
     ): Boolean {
         if (!BrowserPolicy.isNavigationAllowed(mediaUrl)) return false
         val uri = Uri.parse(mediaUrl)
-        val mime = mimeTypeFor(mediaUrl)
 
         val baseIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
+            setDataAndType(uri, "video/*")
             putExtra("title", title)
             putExtra("headers", arrayOf("User-Agent", userAgent))
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
         val vlcIntent = Intent(baseIntent).apply { setPackage(VLC_PACKAGE) }
-        if (vlcIntent.resolveActivity(context.packageManager) != null) {
-            return runCatching {
-                context.startActivity(vlcIntent)
-                true
-            }.getOrDefault(false)
+        try {
+            context.startActivity(vlcIntent)
+            return true
+        } catch (_: ActivityNotFoundException) {
+            // VLC not installed; fall back to system video player chooser.
+        } catch (_: Exception) {
+            // Fall back to system chooser.
         }
 
-        if (baseIntent.resolveActivity(context.packageManager) != null) {
+        return try {
             val chooser = Intent.createChooser(baseIntent, "Open video with").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            return runCatching {
-                context.startActivity(chooser)
-                true
-            }.getOrDefault(false)
+            context.startActivity(chooser)
+            true
+        } catch (_: Exception) {
+            false
         }
-
-        return false
     }
 }

@@ -47,7 +47,7 @@ class WebViewEngine(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
-        setBackgroundColor(0xFF0B0E14.toInt())
+        setBackgroundColor(0xFF000000.toInt())
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
         // Prevent Android 9 from CPU-throttling the active video renderer on 2 GB RAM TVs.
         setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)

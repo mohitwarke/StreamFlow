@@ -7,6 +7,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
 import com.streamflow.app.browser.ActivityFullscreenVideoController
 import com.streamflow.app.browser.LocalFullscreenVideoController
@@ -14,6 +16,7 @@ import com.streamflow.app.browser.MediaKeyAction
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.core.common.detectDeviceFormFactor
+import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.ui.mobile.MobileAppRoot
 import com.streamflow.app.ui.theme.StreamFlowTheme
 import com.streamflow.app.ui.tv.TvAppRoot
@@ -32,7 +35,7 @@ class MainActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            setBackgroundColor(0xFF0B0E14.toInt())
+            setBackgroundColor(0xFF000000.toInt())
         }
 
         val fullscreenContainer = FrameLayout(this).apply {
@@ -46,6 +49,7 @@ class MainActivity : ComponentActivity() {
 
         val controller = ActivityFullscreenVideoController(this, fullscreenContainer)
         fullscreenController = controller
+        val preferencesFlow = (application as StreamFlowApp).appContainer.preferencesRepository.observePreferences()
 
         val composeView = ComposeView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -53,11 +57,15 @@ class MainActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             setContent {
+                val prefs by preferencesFlow.collectAsState(initial = BrowserPreferences())
                 CompositionLocalProvider(
                     LocalDeviceFormFactor provides formFactor,
                     LocalFullscreenVideoController provides controller,
                 ) {
-                    StreamFlowTheme(formFactor = formFactor) {
+                    StreamFlowTheme(
+                        formFactor = formFactor,
+                        themeMode = prefs.themeMode,
+                    ) {
                         when (formFactor) {
                             DeviceFormFactor.TV -> TvAppRoot()
                             DeviceFormFactor.MOBILE -> MobileAppRoot()

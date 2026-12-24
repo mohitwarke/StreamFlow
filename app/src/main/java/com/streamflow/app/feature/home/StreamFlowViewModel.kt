@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.streamflow.app.core.common.AppContainer
+import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.data.model.HistoryEntry
 import com.streamflow.app.data.model.UserAgentMode
@@ -205,6 +206,17 @@ class StreamFlowViewModel(
             } else {
                 "TV Performance Mode disabled"
             }
+        }
+    }
+
+    fun toggleThemeMode() {
+        viewModelScope.launch {
+            val next = when (uiState.value.preferences.themeMode) {
+                AppThemeMode.AMOLED_BLACK -> AppThemeMode.DARK_SLATE
+                AppThemeMode.DARK_SLATE -> AppThemeMode.AMOLED_BLACK
+            }
+            preferencesRepository.setThemeMode(next)
+            statusMessage.value = "Theme set to ${next.label}"
         }
     }
 

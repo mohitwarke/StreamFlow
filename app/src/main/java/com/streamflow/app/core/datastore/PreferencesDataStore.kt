@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.streamflow.app.core.common.DeviceFormFactor
+import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.data.model.UserAgentMode
 import java.io.IOException
@@ -48,11 +49,14 @@ class PreferencesDataStore(
         .map { prefs ->
             val userAgentName = prefs[KEY_USER_AGENT_MODE]
             val userAgent = UserAgentMode.entries.find { it.name == userAgentName } ?: defaultUserAgent
+            val themeName = prefs[KEY_THEME_MODE]
+            val themeMode = AppThemeMode.entries.find { it.name == themeName } ?: AppThemeMode.AMOLED_BLACK
             BrowserPreferences(
                 userAgentMode = userAgent,
                 blockPopups = prefs[KEY_BLOCK_POPUPS] ?: true,
                 clearCacheOnExit = prefs[KEY_CLEAR_CACHE_ON_EXIT] ?: false,
                 tvPerformanceMode = prefs[KEY_TV_PERFORMANCE_MODE] ?: defaultTvPerformanceMode,
+                themeMode = themeMode,
             )
         }
 
@@ -80,6 +84,12 @@ class PreferencesDataStore(
         }
     }
 
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_THEME_MODE] = mode.name
+        }
+    }
+
     override suspend fun isPreloadedSeeded(): Boolean {
         return context.streamFlowDataStore.data
             .catch { emit(emptyPreferences()) }
@@ -98,6 +108,7 @@ class PreferencesDataStore(
         private val KEY_BLOCK_POPUPS = booleanPreferencesKey("block_popups")
         private val KEY_CLEAR_CACHE_ON_EXIT = booleanPreferencesKey("clear_cache_on_exit")
         private val KEY_TV_PERFORMANCE_MODE = booleanPreferencesKey("tv_performance_mode")
+        private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_PRELOADED_SEEDED = booleanPreferencesKey("preloaded_seeded")
     }
 }

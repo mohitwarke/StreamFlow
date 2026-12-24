@@ -42,6 +42,7 @@ fun TvSettingsScreen(
     onToggleBlockPopups: () -> Unit,
     onToggleClearCacheOnExit: () -> Unit,
     onToggleTvPerformanceMode: () -> Unit,
+    onToggleThemeMode: () -> Unit,
     onRequestClearHistory: () -> Unit,
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
@@ -92,7 +93,16 @@ fun TvSettingsScreen(
         }
 
         item(key = "section-browser") {
-            SettingsSectionHeader("Browser Preferences")
+            SettingsSectionHeader("Appearance & Browser Preferences")
+        }
+        item(key = "setting-theme") {
+            TvSettingsRow(
+                title = "App Theme",
+                subtitle = preferences.themeMode.description,
+                badgeText = preferences.themeMode.label,
+                isActiveBadge = true,
+                onClick = onToggleThemeMode,
+            )
         }
         item(key = "setting-user-agent") {
             TvSettingsRow(

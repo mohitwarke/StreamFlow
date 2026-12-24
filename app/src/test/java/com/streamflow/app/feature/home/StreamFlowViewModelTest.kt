@@ -172,4 +172,8 @@ private class FakePreferencesRepository : PreferencesRepository {
     override suspend fun setTvPerformanceMode(enabled: Boolean) {
         prefs.value = prefs.value.copy(tvPerformanceMode = enabled)
     }
+
+    override suspend fun setThemeMode(mode: com.streamflow.app.data.model.AppThemeMode) {
+        prefs.value = prefs.value.copy(themeMode = mode)
+    }
 }

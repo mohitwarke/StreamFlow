@@ -1,6 +1,7 @@
 package com.streamflow.app.data.repository
 
 import com.streamflow.app.core.datastore.PreferencesDataStore
+import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.data.model.UserAgentMode
 import kotlinx.coroutines.flow.Flow
@@ -11,6 +12,7 @@ interface PreferencesRepository {
     suspend fun setBlockPopups(enabled: Boolean)
     suspend fun setClearCacheOnExit(enabled: Boolean)
     suspend fun setTvPerformanceMode(enabled: Boolean)
+    suspend fun setThemeMode(mode: AppThemeMode)
 }
 
 class LocalPreferencesRepository(
@@ -33,5 +35,9 @@ class LocalPreferencesRepository(
 
     override suspend fun setTvPerformanceMode(enabled: Boolean) {
         dataStore.setTvPerformanceMode(enabled)
+    }
+
+    override suspend fun setThemeMode(mode: AppThemeMode) {
+        dataStore.setThemeMode(mode)
     }
 }

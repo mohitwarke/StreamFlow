@@ -37,6 +37,7 @@ fun MobileSettingsScreen(
     onToggleUserAgent: () -> Unit,
     onToggleBlockPopups: () -> Unit,
     onToggleClearCacheOnExit: () -> Unit,
+    onToggleThemeMode: () -> Unit,
     onRequestClearHistory: () -> Unit,
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
@@ -75,7 +76,15 @@ fun MobileSettingsScreen(
             )
         }
 
-        item(key = "sec-browser") { MobileSettingsHeader("Browser Preferences") }
+        item(key = "sec-browser") { MobileSettingsHeader("Appearance & Browser Preferences") }
+        item(key = "row-theme") {
+            MobileSettingsActionRow(
+                title = "App Theme",
+                subtitle = preferences.themeMode.description,
+                trailingText = preferences.themeMode.label,
+                onClick = onToggleThemeMode,
+            )
+        }
         item(key = "row-ua") {
             MobileSettingsActionRow(
                 title = "User-Agent Mode",

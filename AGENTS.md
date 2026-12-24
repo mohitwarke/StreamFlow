@@ -104,7 +104,7 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Current Phase**: **Phase 7 — Release Preparation (`v0.4.0`, `versionCode = 6`)** — 1-click TV card launch (long-press OK for options), per-website User-Agent override (Room DB migration `1 -> 2`), opt-in "Open in VLC / External Player" toolbar button for direct non-DRM media streams, gitignored `keystore.properties` release signing support, 6 unit test suites, Android Lint, and R8 release shrinking (`3.1 MB` universal APK) complete.
+- **Current Phase**: **Phase 7 — Release Preparation (`v0.5.0`, `versionCode = 7`)** — Floating unclippable TV spatial focus ring + adaptive card discovery, AMOLED Black default theme + Dark Slate option, full-screen mobile browser (hidden top bar + floating toggle), Android 11+ `<queries>` VLC/external player fix, 1-click TV card launch, per-website User-Agent override (Room DB migration `1 -> 2`), 6 unit test suites, Android Lint, and R8 release shrinking (`3.1 MB` universal APK) complete.
 - **Locked Product & Architecture Decisions**:
   - **Single Universal APK**: One APK supports both Android TV and smartphones via runtime `DeviceFormFactor` detection (`UiModeManager` + `FEATURE_LEANBACK`).
   - **Cursor-Free TV Navigation**: Netflix/Prime-style D-pad navigation on native screens and JS Spatial Navigation (focus ring + `MutationObserver` for SPAs, **no visible mouse cursor**) inside WebView pages, plus TV remote media-key forwarding.
