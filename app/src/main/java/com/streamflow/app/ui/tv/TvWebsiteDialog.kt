@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -88,10 +90,11 @@ fun TvAddEditWebsiteDialog(
     ) {
         Column(
             modifier = Modifier
-                .widthIn(min = 520.dp, max = 640.dp)
+                .widthIn(min = 500.dp, max = 620.dp)
                 .background(StreamFlowColors.Surface, RoundedCornerShape(18.dp))
-                .padding(28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
                 text = if (editingWebsite == null) "Add Website" else "Edit Website",

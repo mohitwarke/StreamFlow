@@ -1,0 +1,20 @@
+package com.streamflow.app.browser
+
+import kotlinx.coroutines.flow.StateFlow
+
+interface BrowserEngine {
+    val state: StateFlow<BrowserState>
+
+    fun loadUrl(url: String)
+    fun goBack()
+    fun goForward()
+    fun reload()
+    fun stopLoading()
+    fun onPause()
+    fun onResume()
+    fun exitFullscreen()
+    fun navigateSpatial(direction: SpatialDirection, onAtTopEdge: () -> Unit = {})
+    fun activateFocusedElement()
+    fun dispatchMediaAction(action: MediaKeyAction)
+    fun destroy()
+}

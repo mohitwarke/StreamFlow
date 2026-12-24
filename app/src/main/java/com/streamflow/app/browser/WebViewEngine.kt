@@ -1,0 +1,350 @@
+package com.streamflow.app.browser
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.Message
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.streamflow.app.core.common.DeviceFormFactor
+import com.streamflow.app.data.model.BrowserPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+class WebViewEngine(
+    context: Context,
+    private val formFactor: DeviceFormFactor,
+    private val preferences: BrowserPreferences,
+    private val fullscreenController: FullscreenVideoController?,
+    private val onPageVisited: (title: String, url: String) -> Unit,
+) : BrowserEngine {
+
+    private val _state = MutableStateFlow(BrowserState())
+    override val state: StateFlow<BrowserState> = _state.asStateFlow()
+
+    private var isDestroyed = false
+    private var lastRecordedUrl: String? = null
+
+    val webView: WebView = WebView(context).apply {
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+        setBackgroundColor(0xFF0B0E14.toInt())
+        isFocusable = true
+        isFocusableInTouchMode = true
+        configureSettings(this)
+        configureClients(this)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureSettings(view: WebView) {
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            builtInZoomControls = false
+            displayZoomControls = false
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = !preferences.blockPopups
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            userAgentString = BrowserPolicy.userAgentFor(preferences.userAgentMode)
+        }
+
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(view, true)
+        }
+    }
+
+    private fun configureClients(view: WebView) {
+        view.webViewClient = object : WebViewClient() {
+
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): Boolean {
+                val targetUrl = request?.url?.toString()
+                return !BrowserPolicy.isNavigationAllowed(targetUrl)
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (isDestroyed) return
+                _state.update { current ->
+                    current.copy(
+                        currentUrl = url ?: current.currentUrl,
+                        isLoading = true,
+                        errorMessage = null,
+                        canGoBack = view?.canGoBack() ?: current.canGoBack,
+                        canGoForward = view?.canGoForward() ?: current.canGoForward,
+                    )
+                }
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                if (isDestroyed) return
+                val resolvedUrl = url ?: view?.url.orEmpty()
+                val resolvedTitle = view?.title?.takeIf { it.isNotBlank() } ?: resolvedUrl
+                _state.update { current ->
+                    current.copy(
+                        currentUrl = resolvedUrl,
+                        pageTitle = resolvedTitle,
+                        isLoading = false,
+                        progress = 100,
+                        canGoBack = view?.canGoBack() ?: false,
+                        canGoForward = view?.canGoForward() ?: false,
+                    )
+                }
+                recordVisitIfChanged(resolvedTitle, resolvedUrl)
+                injectTvNavigationIfNeeded(view)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                if (isDestroyed) return
+                val resolvedUrl = url ?: return
+                val resolvedTitle = view?.title?.takeIf { it.isNotBlank() } ?: resolvedUrl
+                _state.update { current ->
+                    current.copy(
+                        currentUrl = resolvedUrl,
+                        pageTitle = resolvedTitle,
+                        canGoBack = view?.canGoBack() ?: current.canGoBack,
+                        canGoForward = view?.canGoForward() ?: current.canGoForward,
+                    )
+                }
+                if (!isReload) {
+                    recordVisitIfChanged(resolvedTitle, resolvedUrl)
+                }
+                injectTvNavigationIfNeeded(view)
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?,
+            ) {
+                if (isDestroyed || request?.isForMainFrame != true) return
+                val rawDescription = error?.description?.toString().orEmpty()
+                if (rawDescription.contains("ERR_ABORTED", ignoreCase = true)) {
+                    return
+                }
+                val description = rawDescription.takeIf { it.isNotBlank() }
+                    ?: "Unable to load this website."
+                _state.update { current ->
+                    current.copy(
+                        isLoading = false,
+                        errorMessage = description,
+                    )
+                }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?,
+            ): Boolean {
+                fullscreenController?.exitFullscreen()
+                _state.update { current ->
+                    current.copy(
+                        isLoading = false,
+                        isFullscreenVideo = false,
+                        renderProcessCrashed = true,
+                    )
+                }
+                destroy()
+                // Return true so the host process stays alive and shows our recovery UI.
+                return true
+            }
+        }
+
+        view.webChromeClient = object : WebChromeClient() {
+
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (isDestroyed) return
+                _state.update { current ->
+                    current.copy(
+                        progress = newProgress.coerceIn(0, 100),
+                        isLoading = newProgress < 100,
+                    )
+                }
+            }
+
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                if (isDestroyed || title.isNullOrBlank()) return
+                _state.update { current -> current.copy(pageTitle = title) }
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (isDestroyed || view == null || callback == null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                val controller = fullscreenController
+                if (controller == null) {
+                    callback.onCustomViewHidden()
+                    return
+                }
+                controller.enterFullscreen(view, callback) { active ->
+                    _state.update { it.copy(isFullscreenVideo = active) }
+                }
+            }
+
+            override fun onHideCustomView() {
+                fullscreenController?.exitFullscreen()
+                _state.update { it.copy(isFullscreenVideo = false) }
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?,
+            ): Boolean {
+                if (preferences.blockPopups) {
+                    return false
+                }
+                // Never spawn background tabs; reuse the single WebView if a link requests a new window.
+                val hitUrl = view?.hitTestResult?.extra
+                if (BrowserPolicy.isNavigationAllowed(hitUrl)) {
+                    loadUrl(hitUrl!!)
+                }
+                return false
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                if (request == null) return
+                val origin = request.origin?.toString()
+                val requestedProtectedMedia =
+                    request.resources.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)
+                if (requestedProtectedMedia && BrowserPolicy.isProtectedMediaOriginAllowed(origin)) {
+                    request.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID))
+                } else {
+                    request.deny()
+                }
+            }
+        }
+    }
+
+    private fun recordVisitIfChanged(title: String, url: String) {
+        if (!BrowserPolicy.isNavigationAllowed(url)) return
+        if (url == lastRecordedUrl) return
+        lastRecordedUrl = url
+        onPageVisited(title, url)
+    }
+
+    private fun injectTvNavigationIfNeeded(view: WebView?) {
+        if (isDestroyed || formFactor != DeviceFormFactor.TV || view == null) return
+        view.evaluateJavascript(TvSpatialNavigationScript.INJECTION_SCRIPT, null)
+    }
+
+    override fun loadUrl(url: String) {
+        if (isDestroyed) return
+        if (!BrowserPolicy.isNavigationAllowed(url)) {
+            _state.update { it.copy(errorMessage = "Only http:// and https:// URLs are supported.") }
+            return
+        }
+        _state.update { it.copy(currentUrl = url, isLoading = true, errorMessage = null) }
+        webView.loadUrl(url)
+    }
+
+    override fun goBack() {
+        if (!isDestroyed && webView.canGoBack()) {
+            webView.goBack()
+        }
+    }
+
+    override fun goForward() {
+        if (!isDestroyed && webView.canGoForward()) {
+            webView.goForward()
+        }
+    }
+
+    override fun reload() {
+        if (!isDestroyed) {
+            _state.update { it.copy(errorMessage = null, isLoading = true) }
+            webView.reload()
+        }
+    }
+
+    override fun stopLoading() {
+        if (!isDestroyed) {
+            webView.stopLoading()
+        }
+    }
+
+    override fun onPause() {
+        if (!isDestroyed) {
+            webView.onPause()
+        }
+    }
+
+    override fun onResume() {
+        if (!isDestroyed) {
+            webView.onResume()
+        }
+    }
+
+    override fun exitFullscreen() {
+        fullscreenController?.exitFullscreen()
+        _state.update { it.copy(isFullscreenVideo = false) }
+    }
+
+    override fun navigateSpatial(direction: SpatialDirection, onAtTopEdge: () -> Unit) {
+        if (isDestroyed) return
+        val script = "window.__streamFlowNav ? window.__streamFlowNav.move('${direction.jsName}') : 'uninstalled';"
+        webView.evaluateJavascript(script) { rawResult ->
+            val cleaned = rawResult?.trim('"')
+            if (direction == SpatialDirection.UP && (cleaned == "at_top" || cleaned == "uninstalled")) {
+                onAtTopEdge()
+            }
+        }
+    }
+
+    override fun activateFocusedElement() {
+        if (isDestroyed) return
+        webView.evaluateJavascript(
+            "window.__streamFlowNav && window.__streamFlowNav.activate();",
+            null,
+        )
+    }
+
+    override fun dispatchMediaAction(action: MediaKeyAction) {
+        if (isDestroyed) return
+        webView.evaluateJavascript(
+            "window.__streamFlowNav && window.__streamFlowNav.mediaAction('${action.jsName}');",
+            null,
+        )
+    }
+
+    override fun destroy() {
+        if (isDestroyed) return
+        isDestroyed = true
+
+        fullscreenController?.exitFullscreen()
+
+        runCatching {
+            webView.stopLoading()
+            if (preferences.clearCacheOnExit) {
+                webView.clearCache(true)
+            }
+            webView.loadUrl("about:blank")
+            webView.clearHistory()
+            webView.removeAllViews()
+            webView.webChromeClient = null
+            webView.webViewClient = WebViewClient()
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
+    }
+}

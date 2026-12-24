@@ -1,0 +1,32 @@
+package com.streamflow.app.browser
+
+enum class SpatialDirection(val jsName: String) {
+    UP("up"),
+    DOWN("down"),
+    LEFT("left"),
+    RIGHT("right"),
+}
+
+enum class MediaKeyAction(val jsName: String) {
+    PLAY_PAUSE("play_pause"),
+    FAST_FORWARD("fast_forward"),
+    REWIND("rewind"),
+}
+
+data class BrowserLaunchRequest(
+    val websiteId: String?,
+    val title: String,
+    val url: String,
+)
+
+data class BrowserState(
+    val currentUrl: String = "",
+    val pageTitle: String = "",
+    val isLoading: Boolean = true,
+    val progress: Int = 0,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
+    val isFullscreenVideo: Boolean = false,
+    val renderProcessCrashed: Boolean = false,
+    val errorMessage: String? = null,
+)

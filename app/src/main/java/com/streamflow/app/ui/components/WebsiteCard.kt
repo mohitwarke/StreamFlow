@@ -47,7 +47,7 @@ fun TvWebsiteCard(
 
     Surface(
         onClick = onClick,
-        modifier = modifier.size(width = 220.dp, height = 132.dp),
+        modifier = modifier.size(width = 200.dp, height = 122.dp),
         shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(14.dp)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
         colors = ClickableSurfaceDefaults.colors(
@@ -189,7 +189,7 @@ fun TvAddWebsiteCard(
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier.size(width = 220.dp, height = 132.dp),
+        modifier = modifier.size(width = 200.dp, height = 122.dp),
         shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(14.dp)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
         colors = ClickableSurfaceDefaults.colors(

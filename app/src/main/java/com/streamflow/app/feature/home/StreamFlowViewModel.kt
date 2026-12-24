@@ -137,7 +137,16 @@ class StreamFlowViewModel(
                 title = website.name,
                 url = website.url,
             )
-            statusMessage.value = "Browser launches ${website.name} in Phase 4"
+        }
+    }
+
+    fun recordPageVisit(websiteId: String?, title: String, url: String) {
+        viewModelScope.launch {
+            websiteRepository.recordVisit(
+                websiteId = websiteId,
+                title = title,
+                url = url,
+            )
         }
     }
 

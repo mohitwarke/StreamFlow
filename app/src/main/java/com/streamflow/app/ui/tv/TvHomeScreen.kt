@@ -39,10 +39,6 @@ fun TvHomeScreen(
 ) {
     val firstItemFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
-        runCatching { firstItemFocusRequester.requestFocus() }
-    }
-
     val recentlyVisited = uiState.recentlyVisited
     val favorites = uiState.favorites
     val streaming = uiState.streamingWebsites
@@ -52,6 +48,10 @@ fun TvHomeScreen(
         favorites.isNotEmpty() -> "favorites"
         streaming.isNotEmpty() -> "streaming"
         else -> "quick_add"
+    }
+
+    LaunchedEffect(firstRowKey) {
+        runCatching { firstItemFocusRequester.requestFocus() }
     }
 
     LazyColumn(

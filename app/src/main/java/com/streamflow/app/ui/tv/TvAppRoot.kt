@@ -50,6 +50,8 @@ import androidx.tv.material3.Text
 import coil.Coil
 import coil.annotation.ExperimentalCoilApi
 import com.streamflow.app.StreamFlowApp
+import com.streamflow.app.browser.BrowserLaunchRequest
+import com.streamflow.app.browser.BrowserScreen
 import com.streamflow.app.core.navigation.StreamFlowDestination
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.feature.home.StreamFlowViewModel
@@ -79,6 +81,7 @@ fun TvAppRoot() {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: StreamFlowDestination.HOME.route
 
+    var activeBrowserRequest by remember { mutableStateOf<BrowserLaunchRequest?>(null) }
     var selectedWebsiteForActions by remember { mutableStateOf<WebsiteItem?>(null) }
     var showAddEditDialog by remember { mutableStateOf(false) }
     var editingWebsite by remember { mutableStateOf<WebsiteItem?>(null) }
@@ -89,6 +92,33 @@ fun TvAppRoot() {
             delay(3_000L)
             viewModel.clearStatusMessage()
         }
+    }
+
+    val currentBrowser = activeBrowserRequest
+    if (currentBrowser != null) {
+        val linkedWebsite = currentBrowser.websiteId?.let { id ->
+            uiState.websites.find { it.id == id }
+        }
+        BrowserScreen(
+            request = currentBrowser,
+            preferences = uiState.preferences,
+            isFavorite = linkedWebsite?.isFavorite == true,
+            canToggleFavorite = linkedWebsite != null,
+            onToggleFavorite = {
+                linkedWebsite?.let { viewModel.toggleFavorite(it) }
+            },
+            onPageVisited = { title, url ->
+                viewModel.recordPageVisit(
+                    websiteId = currentBrowser.websiteId,
+                    title = title,
+                    url = url,
+                )
+            },
+            onExitBrowser = {
+                activeBrowserRequest = null
+            },
+        )
+        return
     }
 
     val navigateTo: (StreamFlowDestination) -> Unit = { destination ->
@@ -149,14 +179,11 @@ fun TvAppRoot() {
                     TvHistoryScreen(
                         history = uiState.history,
                         onSelectHistoryEntry = { entry ->
-                            val matchingWebsite = entry.websiteId?.let { id ->
-                                uiState.websites.find { it.id == id }
-                            }
-                            if (matchingWebsite != null) {
-                                selectedWebsiteForActions = matchingWebsite
-                            } else {
-                                viewModel.postStatusMessage("Browser launches ${entry.title} in Phase 4")
-                            }
+                            activeBrowserRequest = BrowserLaunchRequest(
+                                websiteId = entry.websiteId,
+                                title = entry.title,
+                                url = entry.url,
+                            )
                         },
                         onRequestClearHistory = {
                             pendingConfirmation = PendingConfirmation.ClearHistory
@@ -216,6 +243,11 @@ fun TvAppRoot() {
             onOpen = {
                 selectedWebsiteForActions = null
                 viewModel.recordVisit(website)
+                activeBrowserRequest = BrowserLaunchRequest(
+                    websiteId = website.id,
+                    title = website.name,
+                    url = website.url,
+                )
             },
             onToggleFavorite = {
                 selectedWebsiteForActions = null

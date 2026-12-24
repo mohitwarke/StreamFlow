@@ -1,0 +1,481 @@
+package com.streamflow.app.browser
+
+import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.tv.material3.Border
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.Icon
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import com.streamflow.app.core.common.DeviceFormFactor
+import com.streamflow.app.core.common.LocalDeviceFormFactor
+import com.streamflow.app.core.common.UrlValidator
+import com.streamflow.app.data.model.BrowserPreferences
+import com.streamflow.app.ui.theme.StreamFlowColors
+import com.streamflow.app.ui.tv.TvActionButton
+
+@Composable
+fun BrowserScreen(
+    request: BrowserLaunchRequest,
+    preferences: BrowserPreferences,
+    isFavorite: Boolean,
+    canToggleFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onPageVisited: (title: String, url: String) -> Unit,
+    onExitBrowser: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val formFactor = LocalDeviceFormFactor.current
+    val fullscreenController = LocalFullscreenVideoController.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Incrementing sessionNonce cleanly recreates the single WebView after a renderer crash.
+    var sessionNonce by remember(request.url) { mutableIntStateOf(0) }
+    var isToolbarVisible by remember(request.url) { mutableStateOf(false) }
+
+    val toolbarFocusRequester = remember { FocusRequester() }
+    val pageSurfaceFocusRequester = remember { FocusRequester() }
+    val recoveryFocusRequester = remember { FocusRequester() }
+
+    val engine = remember(request.url, sessionNonce) {
+        WebViewEngine(
+            context = context,
+            formFactor = formFactor,
+            preferences = preferences,
+            fullscreenController = fullscreenController,
+            onPageVisited = onPageVisited,
+        )
+    }
+
+    val browserState by engine.state.collectAsState()
+    val isRecoveryVisible = browserState.renderProcessCrashed || browserState.errorMessage != null
+
+    LaunchedEffect(engine, request.url) {
+        engine.loadUrl(request.url)
+    }
+
+    LaunchedEffect(isToolbarVisible, isRecoveryVisible) {
+        when {
+            isRecoveryVisible -> {
+                runCatching { recoveryFocusRequester.requestFocus() }
+            }
+            isToolbarVisible -> {
+                runCatching { toolbarFocusRequester.requestFocus() }
+            }
+            else -> {
+                runCatching { pageSurfaceFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, engine, fullscreenController) {
+        fullscreenController?.setMediaKeyHandler { action ->
+            engine.dispatchMediaAction(action)
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> engine.onPause()
+                Lifecycle.Event.ON_RESUME -> engine.onResume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            fullscreenController?.setMediaKeyHandler(null)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            engine.destroy()
+        }
+    }
+
+    // Predictable TV Back hierarchy: Exit Fullscreen -> Hide Toolbar -> WebView Back -> Home
+    BackHandler {
+        when {
+            browserState.isFullscreenVideo -> engine.exitFullscreen()
+            isToolbarVisible -> isToolbarVisible = false
+            browserState.canGoBack && !browserState.renderProcessCrashed -> engine.goBack()
+            else -> onExitBrowser()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(StreamFlowColors.Background)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (keyEvent.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_MENU -> {
+                        if (!browserState.isFullscreenVideo) {
+                            isToolbarVisible = !isToolbarVisible
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                        engine.dispatchMediaAction(MediaKeyAction.PLAY_PAUSE)
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        engine.dispatchMediaAction(MediaKeyAction.FAST_FORWARD)
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        engine.dispatchMediaAction(MediaKeyAction.REWIND)
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
+                            engine.navigateSpatial(SpatialDirection.UP) {
+                                isToolbarVisible = true
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (formFactor == DeviceFormFactor.TV && isToolbarVisible) {
+                            isToolbarVisible = false
+                            true
+                        } else if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
+                            engine.navigateSpatial(SpatialDirection.DOWN)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
+                            engine.navigateSpatial(SpatialDirection.LEFT)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
+                            engine.navigateSpatial(SpatialDirection.RIGHT)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
+                            engine.activateFocusedElement()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            },
+    ) {
+        if (!browserState.renderProcessCrashed) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusRequester(pageSurfaceFocusRequester)
+                    .focusable(),
+            ) {
+                AndroidView(
+                    factory = { engine.webView },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        if (browserState.isLoading && !browserState.renderProcessCrashed) {
+            LinearProgressIndicator(
+                progress = { (browserState.progress / 100f).coerceIn(0.05f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .align(Alignment.TopCenter),
+                color = StreamFlowColors.Primary,
+                trackColor = StreamFlowColors.Surface,
+            )
+        }
+
+        if (isToolbarVisible && !browserState.isFullscreenVideo) {
+            TvBrowserOverlayToolbar(
+                title = browserState.pageTitle.ifBlank { request.title },
+                host = UrlValidator.extractDisplayHost(browserState.currentUrl.ifBlank { request.url }),
+                canGoBack = browserState.canGoBack,
+                canGoForward = browserState.canGoForward,
+                isFavorite = isFavorite,
+                canToggleFavorite = canToggleFavorite,
+                onBack = {
+                    engine.goBack()
+                    isToolbarVisible = false
+                },
+                onForward = {
+                    engine.goForward()
+                    isToolbarVisible = false
+                },
+                onReload = {
+                    engine.reload()
+                    isToolbarVisible = false
+                },
+                onToggleFavorite = onToggleFavorite,
+                onHome = onExitBrowser,
+                initialFocusRequester = toolbarFocusRequester,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
+
+        if (browserState.renderProcessCrashed) {
+            BrowserRecoveryOverlay(
+                title = "Web Page Closed to Free Memory",
+                message = "Android closed the web renderer under memory pressure. Reload to continue watching.",
+                primaryLabel = "Reload Page",
+                onPrimaryClick = { sessionNonce++ },
+                onHomeClick = onExitBrowser,
+                primaryFocusRequester = recoveryFocusRequester,
+            )
+        } else if (browserState.errorMessage != null) {
+            BrowserRecoveryOverlay(
+                title = "Could Not Load Website",
+                message = browserState.errorMessage.orEmpty(),
+                primaryLabel = "Retry",
+                onPrimaryClick = { engine.reload() },
+                onHomeClick = onExitBrowser,
+                primaryFocusRequester = recoveryFocusRequester,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvBrowserOverlayToolbar(
+    title: String,
+    host: String,
+    canGoBack: Boolean,
+    canGoForward: Boolean,
+    isFavorite: Boolean,
+    canToggleFavorite: Boolean,
+    onBack: () -> Unit,
+    onForward: () -> Unit,
+    onReload: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onHome: () -> Unit,
+    initialFocusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(StreamFlowColors.Surface.copy(alpha = 0.96f))
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        TvToolbarIconButton(
+            icon = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = "Back",
+            enabled = canGoBack,
+            onClick = onBack,
+        )
+        TvToolbarIconButton(
+            icon = Icons.AutoMirrored.Filled.ArrowForward,
+            contentDescription = "Forward",
+            enabled = canGoForward,
+            onClick = onForward,
+        )
+        TvToolbarIconButton(
+            icon = Icons.Filled.Refresh,
+            contentDescription = "Reload",
+            enabled = true,
+            onClick = onReload,
+            modifier = Modifier.focusRequester(initialFocusRequester),
+        )
+        if (canToggleFavorite) {
+            TvToolbarIconButton(
+                icon = if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                contentDescription = if (isFavorite) "Remove Favorite" else "Add Favorite",
+                enabled = true,
+                tintHighlighted = isFavorite,
+                onClick = onToggleFavorite,
+            )
+        }
+        TvToolbarIconButton(
+            icon = Icons.Filled.Home,
+            contentDescription = "Home",
+            enabled = true,
+            onClick = onHome,
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = title,
+                color = StreamFlowColors.OnBackground,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "$host  •  Press Down or Back to return to page",
+                color = StreamFlowColors.Muted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvToolbarIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tintHighlighted: Boolean = false,
+) {
+    Surface(
+        onClick = { if (enabled) onClick() },
+        modifier = modifier.size(44.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(10.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = StreamFlowColors.Background,
+            focusedContainerColor = StreamFlowColors.Primary,
+            contentColor = when {
+                !enabled -> StreamFlowColors.Muted.copy(alpha = 0.4f)
+                tintHighlighted -> StreamFlowColors.FavoriteGold
+                else -> StreamFlowColors.OnSurface
+            },
+            focusedContentColor = StreamFlowColors.OnPrimary,
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(
+                border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
+                shape = RoundedCornerShape(10.dp),
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(2.dp, StreamFlowColors.FocusBorder),
+                shape = RoundedCornerShape(10.dp),
+            ),
+        ),
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrowserRecoveryOverlay(
+    title: String,
+    message: String,
+    primaryLabel: String,
+    onPrimaryClick: () -> Unit,
+    onHomeClick: () -> Unit,
+    primaryFocusRequester: FocusRequester,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(StreamFlowColors.Background),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .background(StreamFlowColors.Surface, RoundedCornerShape(18.dp))
+                .padding(32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = title,
+                color = StreamFlowColors.OnBackground,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = message,
+                color = StreamFlowColors.Muted,
+                fontSize = 15.sp,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                TvActionButton(
+                    label = primaryLabel,
+                    isPrimary = true,
+                    onClick = onPrimaryClick,
+                    modifier = Modifier.focusRequester(primaryFocusRequester),
+                )
+                TvActionButton(
+                    label = "Return Home",
+                    isPrimary = false,
+                    onClick = onHomeClick,
+                )
+            }
+        }
+    }
+}
