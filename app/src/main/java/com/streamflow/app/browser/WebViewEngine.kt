@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Message
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -41,6 +43,7 @@ class WebViewEngine(
     private var isDestroyed = false
     private var lastRecordedUrl: String? = null
     private val performanceProfile = DevicePerformanceDetector.detect(context)
+    private val effectiveUserAgent = BrowserPolicy.userAgentFor(userAgentOverride ?: preferences.userAgentMode)
 
     val webView: WebView = WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
@@ -101,13 +104,24 @@ class WebViewEngine(
                         )
                     }
                 }
-                if (ExternalPlayerLauncher.isDirectMediaUrl(requestUrl)) {
+                if (ExternalPlayerLauncher.isDirectMediaUrl(requestUrl) && requestUrl != null) {
+                    val reqHeaders = request?.requestHeaders.orEmpty()
+                    val referer = reqHeaders["Referer"] ?: reqHeaders["referer"] ?: _state.value.currentUrl.takeIf { it.isNotBlank() }
+                    val origin = reqHeaders["Origin"] ?: reqHeaders["origin"]
+                    val cookie = runCatching { CookieManager.getInstance().getCookie(requestUrl) }.getOrNull()
+                    val detected = DetectedMediaStream(
+                        url = requestUrl,
+                        refererUrl = referer,
+                        originUrl = origin,
+                        cookieHeader = cookie,
+                        userAgent = effectiveUserAgent,
+                    )
                     _state.update { current ->
-                        // Prefer master playlists (.m3u8/.mpd) over standalone files once detected on the page.
-                        val shouldReplace = current.detectedMediaUrl == null ||
+                        val prevUrl = current.detectedMediaStream?.url
+                        val shouldReplace = prevUrl == null ||
                             ExternalPlayerLauncher.isMasterPlaylist(requestUrl) ||
-                            !ExternalPlayerLauncher.isMasterPlaylist(current.detectedMediaUrl)
-                        if (shouldReplace) current.copy(detectedMediaUrl = requestUrl) else current
+                            !ExternalPlayerLauncher.isMasterPlaylist(prevUrl)
+                        if (shouldReplace) current.copy(detectedMediaStream = detected) else current
                     }
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -129,7 +143,7 @@ class WebViewEngine(
                         isLoading = true,
                         progress = 10,
                         errorMessage = null,
-                        detectedMediaUrl = null,
+                        detectedMediaStream = null,
                         canGoBack = view?.canGoBack() ?: current.canGoBack,
                         canGoForward = view?.canGoForward() ?: current.canGoForward,
                     )
@@ -424,6 +438,31 @@ class WebViewEngine(
         }
     }
 
+    override fun hideSpatialFocusRing() {
+        if (isDestroyed) return
+        webView.evaluateJavascript("window.__streamFlowNav && window.__streamFlowNav.hideRing();", null)
+    }
+
+    override fun dispatchNativeTap(x: Float, y: Float) {
+        if (isDestroyed) return
+        webView.requestFocus()
+        val downTime = SystemClock.uptimeMillis()
+        val downEvent = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+        val upEvent = MotionEvent.obtain(downTime, downTime + 45L, MotionEvent.ACTION_UP, x, y, 0)
+        try {
+            webView.dispatchTouchEvent(downEvent)
+            webView.dispatchTouchEvent(upEvent)
+        } finally {
+            downEvent.recycle()
+            upEvent.recycle()
+        }
+    }
+
+    override fun scrollWebViewBy(dx: Int, dy: Int) {
+        if (isDestroyed) return
+        webView.evaluateJavascript("window.scrollBy($dx, $dy);", null)
+    }
+
     override fun dispatchMediaAction(action: MediaKeyAction) {
         if (isDestroyed) return
         webView.evaluateJavascript(
@@ -432,8 +471,8 @@ class WebViewEngine(
         )
     }
 
-    override fun resolveActiveVideoUrl(onResult: (String?) -> Unit) {
-        val detected = _state.value.detectedMediaUrl
+    override fun resolveActiveVideoStream(onResult: (DetectedMediaStream?) -> Unit) {
+        val detected = _state.value.detectedMediaStream
         if (detected != null) {
             onResult(detected)
             return
@@ -446,7 +485,20 @@ class WebViewEngine(
             "(function(){ var v=document.querySelector('video'); return (v && (v.currentSrc || v.src)) || ''; })();",
         ) { raw ->
             val cleaned = raw?.trim('"')?.takeIf { BrowserPolicy.isNavigationAllowed(it) }
-            onResult(cleaned)
+            if (cleaned != null) {
+                val cookie = runCatching { CookieManager.getInstance().getCookie(cleaned) }.getOrNull()
+                onResult(
+                    DetectedMediaStream(
+                        url = cleaned,
+                        refererUrl = _state.value.currentUrl.takeIf { it.isNotBlank() },
+                        originUrl = null,
+                        cookieHeader = cookie,
+                        userAgent = effectiveUserAgent,
+                    ),
+                )
+            } else {
+                onResult(null)
+            }
         }
     }
 

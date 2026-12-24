@@ -3,6 +3,7 @@ package com.streamflow.app.browser
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -23,8 +25,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -36,6 +40,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,16 +49,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -67,6 +79,7 @@ import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.core.common.UrlValidator
 import com.streamflow.app.data.model.BrowserPreferences
+import com.streamflow.app.player.NativeVideoPlayerScreen
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.tv.TvActionButton
 import kotlinx.coroutines.delay
@@ -90,14 +103,18 @@ fun BrowserScreen(
     // Incrementing sessionNonce cleanly recreates the single WebView after a renderer crash.
     var sessionNonce by remember(request.url) { mutableIntStateOf(0) }
     var isToolbarVisible by remember(request.url) { mutableStateOf(false) }
+    var isPointerMode by remember(request.url) { mutableStateOf(false) }
+    var webViewSize by remember { mutableStateOf(IntSize.Zero) }
+    var pointerX by remember { mutableFloatStateOf(0f) }
+    var pointerY by remember { mutableFloatStateOf(0f) }
+    var activeNativeStream by remember { mutableStateOf<DetectedMediaStream?>(null) }
+    var externalPickerStream by remember { mutableStateOf<DetectedMediaStream?>(null) }
     var browserNotice by remember { mutableStateOf<String?>(null) }
     var lastBackAtRootMs by remember { mutableStateOf(0L) }
 
     val toolbarFocusRequester = remember { FocusRequester() }
     val pageSurfaceFocusRequester = remember { FocusRequester() }
     val recoveryFocusRequester = remember { FocusRequester() }
-
-    val effectiveUserAgentMode = request.preferredUserAgent ?: preferences.userAgentMode
 
     val engine = remember(request.url, sessionNonce) {
         WebViewEngine(
@@ -120,24 +137,36 @@ fun BrowserScreen(
         }
     }
 
-    val launchExternalPlayer: () -> Unit = {
-        engine.resolveActiveVideoUrl { mediaUrl ->
-            if (mediaUrl.isNullOrBlank()) {
+    LaunchedEffect(isPointerMode, webViewSize) {
+        if (isPointerMode) {
+            engine.hideSpatialFocusRing()
+            if (pointerX == 0f && pointerY == 0f && webViewSize.width > 0 && webViewSize.height > 0) {
+                pointerX = webViewSize.width * 0.5f
+                pointerY = webViewSize.height * 0.5f
+            }
+        }
+    }
+
+    val openNativePlayer: () -> Unit = {
+        engine.resolveActiveVideoStream { stream ->
+            if (stream == null) {
+                browserNotice = "Start playing a movie first so StreamFlow can detect the stream."
+            } else {
+                engine.onPause()
+                isToolbarVisible = false
+                isPointerMode = false
+                activeNativeStream = stream
+            }
+        }
+    }
+
+    val openExternalPlayerPicker: () -> Unit = {
+        engine.resolveActiveVideoStream { stream ->
+            if (stream == null) {
                 browserNotice = "Start playing a non-DRM video first, or this site uses protected playback."
             } else {
-                val launched = ExternalPlayerLauncher.launch(
-                    context = context,
-                    mediaUrl = mediaUrl,
-                    title = browserState.pageTitle.ifBlank { request.title },
-                    refererUrl = browserState.currentUrl.ifBlank { request.url },
-                    userAgent = BrowserPolicy.userAgentFor(effectiveUserAgentMode),
-                )
-                if (launched) {
-                    engine.onPause()
-                    isToolbarVisible = false
-                } else {
-                    browserNotice = "No external video player found. Install VLC or MX Player."
-                }
+                isToolbarVisible = false
+                externalPickerStream = stream
             }
         }
     }
@@ -155,7 +184,8 @@ fun BrowserScreen(
         engine.loadUrl(request.url)
     }
 
-    LaunchedEffect(isToolbarVisible, isRecoveryVisible) {
+    LaunchedEffect(isToolbarVisible, isRecoveryVisible, activeNativeStream, externalPickerStream) {
+        if (activeNativeStream != null || externalPickerStream != null) return@LaunchedEffect
         when {
             isRecoveryVisible -> {
                 runCatching { recoveryFocusRequester.requestFocus() }
@@ -176,7 +206,9 @@ fun BrowserScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> engine.onPause()
-                Lifecycle.Event.ON_RESUME -> engine.onResume()
+                Lifecycle.Event.ON_RESUME -> {
+                    if (activeNativeStream == null) engine.onResume()
+                }
                 else -> Unit
             }
         }
@@ -188,9 +220,11 @@ fun BrowserScreen(
         }
     }
 
-    // Predictable Back hierarchy: Exit Fullscreen -> Hide Toolbar -> Smart Site Back -> Double-Back to Home
-    BackHandler {
+    // Predictable Back hierarchy: Close Dialog -> Exit Pointer -> Exit Fullscreen -> Hide Toolbar -> Smart Site Back -> Double-Back Home
+    BackHandler(enabled = activeNativeStream == null) {
         when {
+            externalPickerStream != null -> externalPickerStream = null
+            isPointerMode -> isPointerMode = false
             browserState.isFullscreenVideo -> engine.exitFullscreen()
             isToolbarVisible -> isToolbarVisible = false
             browserState.renderProcessCrashed -> onExitBrowser()
@@ -208,12 +242,30 @@ fun BrowserScreen(
         }
     }
 
+    val movePointer: (dx: Float, dy: Float) -> Unit = { dx, dy ->
+        val w = webViewSize.width.coerceAtLeast(1).toFloat()
+        val h = webViewSize.height.coerceAtLeast(1).toFloat()
+        val nextX = (pointerX + dx).coerceIn(16f, w - 16f)
+        val nextY = (pointerY + dy).coerceIn(16f, h - 16f)
+        pointerX = nextX
+        pointerY = nextY
+        if (dy > 0 && nextY >= h - 64f) {
+            engine.scrollWebViewBy(0, 140)
+        } else if (dy < 0 && nextY <= 64f) {
+            engine.scrollWebViewBy(0, -140)
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(StreamFlowColors.Background)
             .onPreviewKeyEvent { keyEvent ->
+                if (activeNativeStream != null || externalPickerStream != null) {
+                    return@onPreviewKeyEvent false
+                }
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val pointerStep = 36f
                 when (keyEvent.nativeKeyEvent.keyCode) {
                     KeyEvent.KEYCODE_MENU -> {
                         if (!browserState.isFullscreenVideo) {
@@ -236,7 +288,10 @@ fun BrowserScreen(
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_UP -> {
-                        if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
+                        if (formFactor == DeviceFormFactor.TV && isPointerMode && !isToolbarVisible) {
+                            movePointer(0f, -pointerStep)
+                            true
+                        } else if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
                             engine.navigateSpatial(SpatialDirection.UP) {
                                 isToolbarVisible = true
                             }
@@ -249,6 +304,9 @@ fun BrowserScreen(
                         if (formFactor == DeviceFormFactor.TV && isToolbarVisible) {
                             isToolbarVisible = false
                             true
+                        } else if (formFactor == DeviceFormFactor.TV && isPointerMode && !isToolbarVisible) {
+                            movePointer(0f, pointerStep)
+                            true
                         } else if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
                             engine.navigateSpatial(SpatialDirection.DOWN)
                             true
@@ -257,7 +315,10 @@ fun BrowserScreen(
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
+                        if (formFactor == DeviceFormFactor.TV && isPointerMode && !isToolbarVisible) {
+                            movePointer(-pointerStep, 0f)
+                            true
+                        } else if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
                             engine.navigateSpatial(SpatialDirection.LEFT)
                             true
                         } else {
@@ -265,7 +326,10 @@ fun BrowserScreen(
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
+                        if (formFactor == DeviceFormFactor.TV && isPointerMode && !isToolbarVisible) {
+                            movePointer(pointerStep, 0f)
+                            true
+                        } else if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
                             engine.navigateSpatial(SpatialDirection.RIGHT)
                             true
                         } else {
@@ -273,7 +337,10 @@ fun BrowserScreen(
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
+                        if (formFactor == DeviceFormFactor.TV && isPointerMode && !isToolbarVisible) {
+                            engine.dispatchNativeTap(pointerX, pointerY)
+                            true
+                        } else if (formFactor == DeviceFormFactor.TV && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible) {
                             engine.activateFocusedElement()
                             true
                         } else {
@@ -297,12 +364,48 @@ fun BrowserScreen(
                             Modifier
                         },
                     )
+                    .onSizeChanged { webViewSize = it }
                     .focusRequester(pageSurfaceFocusRequester)
                     .focusable(),
             ) {
                 AndroidView(
                     factory = { engine.webView },
                     modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        if (formFactor == DeviceFormFactor.TV && isPointerMode && !browserState.isFullscreenVideo && activeNativeStream == null) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(pointerX, pointerY)
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    radius = 16.dp.toPx(),
+                    center = center,
+                )
+                drawCircle(
+                    color = StreamFlowColors.Primary,
+                    radius = 14.dp.toPx(),
+                    center = center,
+                    style = Stroke(width = 3.dp.toPx()),
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = 4.dp.toPx(),
+                    center = center,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 20.dp)
+                    .background(StreamFlowColors.Surface.copy(alpha = 0.90f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "Pointer Mode  •  D-pad to move  •  OK to click Cloudflare / menus  •  Back to exit",
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 13.sp,
                 )
             }
         }
@@ -362,6 +465,7 @@ fun BrowserScreen(
                 canGoForward = browserState.canGoForward,
                 isFavorite = isFavorite,
                 canToggleFavorite = canToggleFavorite,
+                hasDetectedStream = browserState.detectedMediaStream != null,
                 onBack = {
                     engine.goBack()
                     isToolbarVisible = false
@@ -374,14 +478,15 @@ fun BrowserScreen(
                     engine.reload()
                     isToolbarVisible = false
                 },
-                onOpenExternalPlayer = launchExternalPlayer,
+                onOpenNativePlayer = openNativePlayer,
+                onOpenExternalPlayer = openExternalPlayerPicker,
                 onToggleFavorite = onToggleFavorite,
                 onHome = onExitBrowser,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
 
-        if (formFactor == DeviceFormFactor.MOBILE && !browserState.isFullscreenVideo && !isRecoveryVisible) {
+        if (formFactor == DeviceFormFactor.MOBILE && !browserState.isFullscreenVideo && !isRecoveryVisible && activeNativeStream == null) {
             SmallFloatingActionButton(
                 onClick = { isToolbarVisible = !isToolbarVisible },
                 containerColor = StreamFlowColors.Surface.copy(alpha = 0.78f),
@@ -398,7 +503,7 @@ fun BrowserScreen(
             }
         }
 
-        if (formFactor == DeviceFormFactor.TV && isToolbarVisible && !browserState.isFullscreenVideo) {
+        if (formFactor == DeviceFormFactor.TV && isToolbarVisible && !browserState.isFullscreenVideo && activeNativeStream == null) {
             TvBrowserOverlayToolbar(
                 title = browserState.pageTitle.ifBlank { request.title },
                 host = UrlValidator.extractDisplayHost(browserState.currentUrl.ifBlank { request.url }),
@@ -406,6 +511,8 @@ fun BrowserScreen(
                 canGoForward = browserState.canGoForward,
                 isFavorite = isFavorite,
                 canToggleFavorite = canToggleFavorite,
+                isPointerMode = isPointerMode,
+                hasDetectedStream = browserState.detectedMediaStream != null,
                 onBack = {
                     engine.goBack()
                     isToolbarVisible = false
@@ -418,7 +525,12 @@ fun BrowserScreen(
                     engine.reload()
                     isToolbarVisible = false
                 },
-                onOpenExternalPlayer = launchExternalPlayer,
+                onTogglePointerMode = {
+                    isPointerMode = !isPointerMode
+                    isToolbarVisible = false
+                },
+                onOpenNativePlayer = openNativePlayer,
+                onOpenExternalPlayer = openExternalPlayerPicker,
                 onToggleFavorite = onToggleFavorite,
                 onHome = onExitBrowser,
                 initialFocusRequester = toolbarFocusRequester,
@@ -446,6 +558,18 @@ fun BrowserScreen(
             )
         }
 
+        activeNativeStream?.let { stream ->
+            NativeVideoPlayerScreen(
+                title = browserState.pageTitle.ifBlank { request.title },
+                stream = stream,
+                onOpenExternalPicker = { externalPickerStream = stream },
+                onClose = {
+                    activeNativeStream = null
+                    engine.onResume()
+                },
+            )
+        }
+
         browserNotice?.let { notice ->
             Box(
                 modifier = Modifier
@@ -462,6 +586,28 @@ fun BrowserScreen(
             }
         }
     }
+
+    externalPickerStream?.let { stream ->
+        val installedPlayers = remember(context) { ExternalPlayerLauncher.queryInstalledPlayers(context) }
+        ExternalPlayerPickerDialog(
+            players = installedPlayers,
+            onSelectPlayer = { player ->
+                externalPickerStream = null
+                val launched = ExternalPlayerLauncher.launch(
+                    context = context,
+                    stream = stream,
+                    title = browserState.pageTitle.ifBlank { request.title },
+                    targetPlayer = player,
+                )
+                if (launched) {
+                    engine.onPause()
+                } else {
+                    browserNotice = "Could not launch ${player?.label ?: "external player"}."
+                }
+            },
+            onDismiss = { externalPickerStream = null },
+        )
+    }
 }
 
 @Composable
@@ -472,9 +618,11 @@ private fun MobileBrowserToolbar(
     canGoForward: Boolean,
     isFavorite: Boolean,
     canToggleFavorite: Boolean,
+    hasDetectedStream: Boolean,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReload: () -> Unit,
+    onOpenNativePlayer: () -> Unit,
     onOpenExternalPlayer: () -> Unit,
     onToggleFavorite: () -> Unit,
     onHome: () -> Unit,
@@ -530,10 +678,17 @@ private fun MobileBrowserToolbar(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        IconButton(onClick = onOpenNativePlayer) {
+            MobileIcon(
+                imageVector = Icons.Filled.PlayArrow,
+                contentDescription = "Play in StreamFlow Native Player",
+                tint = if (hasDetectedStream) StreamFlowColors.Primary else StreamFlowColors.OnSurface,
+            )
+        }
         IconButton(onClick = onOpenExternalPlayer) {
             MobileIcon(
                 imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                contentDescription = "Open in VLC / External Player",
+                contentDescription = "Choose External Video Player",
                 tint = StreamFlowColors.OnSurface,
             )
         }
@@ -564,9 +719,13 @@ private fun TvBrowserOverlayToolbar(
     canGoForward: Boolean,
     isFavorite: Boolean,
     canToggleFavorite: Boolean,
+    isPointerMode: Boolean,
+    hasDetectedStream: Boolean,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReload: () -> Unit,
+    onTogglePointerMode: () -> Unit,
+    onOpenNativePlayer: () -> Unit,
     onOpenExternalPlayer: () -> Unit,
     onToggleFavorite: () -> Unit,
     onHome: () -> Unit,
@@ -601,8 +760,22 @@ private fun TvBrowserOverlayToolbar(
             modifier = Modifier.focusRequester(initialFocusRequester),
         )
         TvToolbarIconButton(
+            icon = Icons.Filled.TouchApp,
+            contentDescription = if (isPointerMode) "Exit Pointer Mode" else "Pointer Mode (Cloudflare / Menus)",
+            enabled = true,
+            tintHighlighted = isPointerMode,
+            onClick = onTogglePointerMode,
+        )
+        TvToolbarIconButton(
+            icon = Icons.Filled.PlayArrow,
+            contentDescription = "Play in Native ExoPlayer",
+            enabled = true,
+            tintHighlighted = hasDetectedStream,
+            onClick = onOpenNativePlayer,
+        )
+        TvToolbarIconButton(
             icon = Icons.AutoMirrored.Filled.OpenInNew,
-            contentDescription = "Open in VLC / External Player",
+            contentDescription = "Choose External Video Player",
             enabled = true,
             onClick = onOpenExternalPlayer,
         )
@@ -637,12 +810,118 @@ private fun TvBrowserOverlayToolbar(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "$host  •  Press Down or Back to return to page",
+                text = if (hasDetectedStream) {
+                    "$host  •  Stream ready! Click ▶ for Native Player or 👆 for Pointer Mode"
+                } else {
+                    "$host  •  👆 Pointer Mode for Cloudflare/menus  •  Down or Back to close"
+                },
                 color = StreamFlowColors.Muted,
                 fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+private fun ExternalPlayerPickerDialog(
+    players: List<InstalledVideoPlayer>,
+    onSelectPlayer: (InstalledVideoPlayer?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { firstFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 380.dp, max = 480.dp)
+                .background(StreamFlowColors.Surface, RoundedCornerShape(16.dp))
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Open Stream With",
+                color = StreamFlowColors.OnBackground,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Tip: Use StreamFlow's Native Player (▶) for sites that require browser cookies.",
+                color = StreamFlowColors.Muted,
+                fontSize = 12.sp,
+            )
+
+            players.forEachIndexed { index, player ->
+                Surface(
+                    onClick = { onSelectPlayer(player) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier),
+                    shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(10.dp)),
+                    colors = ClickableSurfaceDefaults.colors(
+                        containerColor = StreamFlowColors.Background,
+                        focusedContainerColor = StreamFlowColors.Primary,
+                        contentColor = StreamFlowColors.OnSurface,
+                        focusedContentColor = StreamFlowColors.OnPrimary,
+                    ),
+                    border = ClickableSurfaceDefaults.border(
+                        border = Border(
+                            border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
+                            shape = RoundedCornerShape(10.dp),
+                        ),
+                        focusedBorder = Border(
+                            border = BorderStroke(2.dp, StreamFlowColors.FocusBorder),
+                            shape = RoundedCornerShape(10.dp),
+                        ),
+                    ),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text(
+                            text = player.label,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = player.packageName,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                onClick = { onSelectPlayer(null) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (players.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier),
+                shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(10.dp)),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = StreamFlowColors.SurfaceVariant,
+                    focusedContainerColor = StreamFlowColors.Primary,
+                    contentColor = StreamFlowColors.OnSurface,
+                    focusedContentColor = StreamFlowColors.OnPrimary,
+                ),
+                border = ClickableSurfaceDefaults.border(
+                    focusedBorder = Border(
+                        border = BorderStroke(2.dp, StreamFlowColors.FocusBorder),
+                        shape = RoundedCornerShape(10.dp),
+                    ),
+                ),
+            ) {
+                Text(
+                    text = "Other Video App (System Chooser)",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
         }
     }
 }

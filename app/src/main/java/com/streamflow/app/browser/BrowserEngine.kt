@@ -17,7 +17,10 @@ interface BrowserEngine {
     fun exitFullscreen()
     fun navigateSpatial(direction: SpatialDirection, onAtTopEdge: () -> Unit = {})
     fun activateFocusedElement()
+    fun hideSpatialFocusRing()
+    fun dispatchNativeTap(x: Float, y: Float)
+    fun scrollWebViewBy(dx: Int, dy: Int)
     fun dispatchMediaAction(action: MediaKeyAction)
-    fun resolveActiveVideoUrl(onResult: (String?) -> Unit)
+    fun resolveActiveVideoStream(onResult: (DetectedMediaStream?) -> Unit)
     fun destroy()
 }

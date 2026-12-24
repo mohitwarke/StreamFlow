@@ -160,13 +160,12 @@ object TvSpatialNavigationScript {
                 }, 1400);
               }
 
-              function findDominantPlayingVideo() {
+              function findDominantVideo() {
                 var videos = document.querySelectorAll('video');
                 var vw = window.innerWidth || 1280;
                 var vh = window.innerHeight || 720;
                 for (var i = 0; i < videos.length; i++) {
                   var v = videos[i];
-                  if (v.paused) continue;
                   var r = v.getBoundingClientRect();
                   if (document.fullscreenElement || (r.width >= vw * 0.65 && r.height >= vh * 0.55)) {
                     return v;
@@ -177,7 +176,7 @@ object TvSpatialNavigationScript {
 
               function updateRing() {
                 var ring = ensureRing();
-                if (document.fullscreenElement || findDominantPlayingVideo()) {
+                if (document.fullscreenElement || findDominantVideo()) {
                   ring.style.display = 'none';
                   return;
                 }
@@ -439,9 +438,9 @@ object TvSpatialNavigationScript {
 
               function move(direction) {
                 ensureRing();
-                // During active full-viewport video playback, Left/Right smoothly seek -10s/+10s
-                // and keep the focus ring hidden (just like Netflix / Prime Video).
-                var dominantVideo = findDominantPlayingVideo();
+                // During dominant/fullscreen video playback (playing or paused), Left/Right smoothly seek -10s/+10s
+                // and keep the focus ring hidden so no blue box ever covers the movie.
+                var dominantVideo = findDominantVideo();
                 if (dominantVideo && (direction === 'left' || direction === 'right')) {
                   hideRing();
                   mediaAction(direction === 'right' ? 'fast_forward' : 'rewind');

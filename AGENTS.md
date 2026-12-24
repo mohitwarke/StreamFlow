@@ -12,8 +12,8 @@ StreamFlow is a lightweight, universal streaming website browser for Android TV 
 - Language: Kotlin
 - UI: Jetpack Compose (`androidx.tv:tv-material` + standard Compose `LazyRow`/`LazyColumn` on TV; Material 3 on mobile)
 - Browser engine: Android WebView (initial), with a `BrowserEngine` abstraction for future alternatives
-- TV WebView interaction: Cursor-free spatial D-pad navigation (focus ring, no visible cursor) + TV remote media-key forwarding
-- Video player: Website's own HTML5 web player expanded to native fullscreen (`onShowCustomView`); no custom video extraction
+- TV WebView interaction: Hybrid navigation — cursor-free Smart D-pad navigation by default + on-demand native Pointer Mode (`dispatchTouchEvent`, hidden by default) for Cloudflare verification, cross-origin iframes, and custom layouts + TV remote media-key forwarding
+- Video player: Dual path — website's HTML5 player (native fullscreen via `onShowCustomView`) + optional in-app hardware `SurfaceView` **AndroidX Media3 / ExoPlayer** for detected non-DRM HLS/DASH/MP4 streams (with native Quality & Captions picker and live WebView Cookie/Referer forwarding), plus custom high-contrast External Player picker (VLC / MX / Nova)
 - Database: Room
 - Preferences: DataStore
 - Architecture: MVVM with lightweight manual DI (`AppContainer`)
@@ -23,13 +23,13 @@ StreamFlow is a lightweight, universal streaming website browser for Android TV 
 ## Key Constraints (must be respected)
 
 - One active WebView instance at a time; no background tabs, no preloading; fully destroy WebView when leaving Browser.
-- Cursor-free TV experience (no visible mouse cursor); adapt D-pad navigation smoothly on both native UI and WebView pages.
-- Do not scrape, extract, or redistribute third-party website content.
+- Cursor-free default TV experience with optional on-demand Pointer Mode (hidden by default) strictly for cross-origin iframes / Cloudflare / custom layouts.
+- Do not scrape or redistribute third-party website content.
 - Do not bypass DRM, authentication, subscriptions, or access controls.
 - Preserve Android 9 (API 28) compatibility.
 - Prioritize the Hisense A71F's 2 GB RAM constraint and Mali-470 MP GPU.
 - Handle `WebViewClient.onRenderProcessGone`, `onShowCustomView` fullscreen video, and pop-up/`intent://` redirect blocking.
-- Do not implement multiple tabs, user accounts, cloud sync, backend services, custom Chromium engine, custom video extraction, AI recommendations, or complex analytics in the MVP.
+- Do not implement multiple tabs, user accounts, cloud sync, backend services, custom Chromium engine, AI recommendations, or complex analytics in the MVP.
 
 ## Repository Structure
 
@@ -104,7 +104,7 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Current Phase**: **Phase 7 — Release Preparation (`v0.6.0`, `versionCode = 9`)** — 8 new preloaded streaming websites (versioned seeding `v2`), rock-solid `goBackSmart()` + double-press Back to exit + fullscreen `KEYCODE_BACK` interception, universal D-pad ancestor/overlap deduplication across all tabs/sites, auto-hidden focus ring during video playback with D-pad Left/Right `-10s/+10s` seek & floating time HUD, external player chooser with `Referer`/`User-Agent`, and signed `3.1 MB` universal release APK complete.
+- **Current Phase**: **Phase 7 — Release Preparation (`v0.7.0`, `versionCode = 10`)** — Hybrid TV navigation (Smart D-pad default + On-Demand Pointer Mode via native `MotionEvent` for Cloudflare/cross-origin iframes), in-app hardware `SurfaceView` AndroidX Media3 / ExoPlayer (`NativeVideoPlayerScreen` with live WebView Cookie/Referer/Origin forwarding, Quality & Captions selectors, 2 GB RAM buffer tuning, and D-pad seeking), custom high-contrast AMOLED External Player picker dialog, pause blue-box fix, and signed `4.7 MB` universal release APK complete.
 - **Locked Product & Architecture Decisions**:
   - **Single Universal APK**: One APK supports both Android TV and smartphones via runtime `DeviceFormFactor` detection (`UiModeManager` + `FEATURE_LEANBACK`).
   - **Cursor-Free TV Navigation**: Netflix/Prime-style D-pad navigation on native screens and JS Spatial Navigation (focus ring + `MutationObserver` for SPAs, **no visible mouse cursor**) inside WebView pages, plus TV remote media-key forwarding.

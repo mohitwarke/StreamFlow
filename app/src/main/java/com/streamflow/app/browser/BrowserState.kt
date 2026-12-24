@@ -22,6 +22,14 @@ data class BrowserLaunchRequest(
     val preferredUserAgent: UserAgentMode? = null,
 )
 
+data class DetectedMediaStream(
+    val url: String,
+    val refererUrl: String?,
+    val originUrl: String?,
+    val cookieHeader: String?,
+    val userAgent: String,
+)
+
 data class BrowserState(
     val currentUrl: String = "",
     val pageTitle: String = "",
@@ -32,5 +40,5 @@ data class BrowserState(
     val isFullscreenVideo: Boolean = false,
     val renderProcessCrashed: Boolean = false,
     val errorMessage: String? = null,
-    val detectedMediaUrl: String? = null,
+    val detectedMediaStream: DetectedMediaStream? = null,
 )

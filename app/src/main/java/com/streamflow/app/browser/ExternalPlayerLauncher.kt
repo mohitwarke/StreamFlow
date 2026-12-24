@@ -1,9 +1,17 @@
 package com.streamflow.app.browser
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import java.net.URI
+
+data class InstalledVideoPlayer(
+    val label: String,
+    val packageName: String,
+    val activityName: String,
+)
 
 object ExternalPlayerLauncher {
 
@@ -53,47 +61,80 @@ object ExternalPlayerLauncher {
     }
 
     /**
-     * Hands off a direct non-DRM media stream to an external video player via Android's chooser
-     * so the user can always see and pick VLC, MX Player, Nova, etc.
+     * Queries installed external video player apps so StreamFlow can show its own high-contrast
+     * AMOLED picker dialog instead of Android TV's unreadable system chooser.
      */
+    @Suppress("DEPRECATION")
+    fun queryInstalledPlayers(context: Context): List<InstalledVideoPlayer> {
+        val probe = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(Uri.parse("https://example.com/video.mp4"), "video/*")
+        }
+        val pm = context.packageManager
+        val resolved = runCatching {
+            pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
+        }.getOrDefault(emptyList())
+
+        return resolved
+            .filter { it.activityInfo.packageName != context.packageName }
+            .distinctBy { it.activityInfo.packageName }
+            .map { info ->
+                InstalledVideoPlayer(
+                    label = info.loadLabel(pm).toString().ifBlank { info.activityInfo.packageName },
+                    packageName = info.activityInfo.packageName,
+                    activityName = info.activityInfo.name,
+                )
+            }
+            .sortedBy { if (it.packageName == "org.videolan.vlc") "0_${it.label}" else "1_${it.label}" }
+    }
+
     fun launch(
         context: Context,
-        mediaUrl: String,
+        stream: DetectedMediaStream,
         title: String,
-        refererUrl: String? = null,
-        userAgent: String? = null,
+        targetPlayer: InstalledVideoPlayer? = null,
     ): Boolean {
-        if (!BrowserPolicy.isNavigationAllowed(mediaUrl)) return false
-        val uri = Uri.parse(mediaUrl)
+        if (!BrowserPolicy.isNavigationAllowed(stream.url)) return false
+        val uri = Uri.parse(stream.url)
 
         val headersList = mutableListOf<String>()
-        if (!refererUrl.isNullOrBlank()) {
+        if (!stream.refererUrl.isNullOrBlank()) {
             headersList.add("Referer")
-            headersList.add(refererUrl)
+            headersList.add(stream.refererUrl)
         }
-        if (!userAgent.isNullOrBlank()) {
-            headersList.add("User-Agent")
-            headersList.add(userAgent)
+        if (!stream.originUrl.isNullOrBlank()) {
+            headersList.add("Origin")
+            headersList.add(stream.originUrl)
         }
+        if (!stream.cookieHeader.isNullOrBlank()) {
+            headersList.add("Cookie")
+            headersList.add(stream.cookieHeader)
+        }
+        headersList.add("User-Agent")
+        headersList.add(stream.userAgent)
 
         val targetIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndTypeAndNormalize(uri, "video/*")
             putExtra("title", title)
-            if (!refererUrl.isNullOrBlank()) {
-                putExtra("http-referrer", refererUrl)
-                putExtra("Referer", refererUrl)
+            if (!stream.refererUrl.isNullOrBlank()) {
+                putExtra("http-referrer", stream.refererUrl)
+                putExtra("Referer", stream.refererUrl)
             }
-            if (headersList.isNotEmpty()) {
-                putExtra("headers", headersList.toTypedArray())
+            putExtra("headers", headersList.toTypedArray())
+            if (targetPlayer != null) {
+                component = ComponentName(targetPlayer.packageName, targetPlayer.activityName)
             }
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
         return try {
-            val chooser = Intent.createChooser(targetIntent, "Open video with").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (targetPlayer != null) {
+                context.startActivity(targetIntent)
+            } else {
+                val chooser = Intent.createChooser(targetIntent, "Open video with").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
             }
-            context.startActivity(chooser)
             true
         } catch (_: Exception) {
             false
