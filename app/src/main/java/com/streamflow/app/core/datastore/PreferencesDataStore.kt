@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.streamflow.app.core.common.DeviceFormFactor
@@ -23,8 +24,8 @@ private val Context.streamFlowDataStore: DataStore<Preferences> by preferencesDa
 )
 
 interface SeedStateStore {
-    suspend fun isPreloadedSeeded(): Boolean
-    suspend fun markPreloadedSeeded()
+    suspend fun getPreloadedSeedVersion(): Int
+    suspend fun setPreloadedSeedVersion(version: Int)
 }
 
 class PreferencesDataStore(
@@ -90,15 +91,19 @@ class PreferencesDataStore(
         }
     }
 
-    override suspend fun isPreloadedSeeded(): Boolean {
+    override suspend fun getPreloadedSeedVersion(): Int {
         return context.streamFlowDataStore.data
             .catch { emit(emptyPreferences()) }
-            .map { prefs -> prefs[KEY_PRELOADED_SEEDED] ?: false }
+            .map { prefs ->
+                prefs[KEY_PRELOADED_SEED_VERSION]
+                    ?: if (prefs[KEY_PRELOADED_SEEDED] == true) 1 else 0
+            }
             .first()
     }
 
-    override suspend fun markPreloadedSeeded() {
+    override suspend fun setPreloadedSeedVersion(version: Int) {
         context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_PRELOADED_SEED_VERSION] = version
             prefs[KEY_PRELOADED_SEEDED] = true
         }
     }
@@ -110,5 +115,6 @@ class PreferencesDataStore(
         private val KEY_TV_PERFORMANCE_MODE = booleanPreferencesKey("tv_performance_mode")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_PRELOADED_SEEDED = booleanPreferencesKey("preloaded_seeded")
+        private val KEY_PRELOADED_SEED_VERSION = intPreferencesKey("preloaded_seed_version")
     }
 }

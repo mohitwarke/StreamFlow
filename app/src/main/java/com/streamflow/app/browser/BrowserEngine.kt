@@ -8,6 +8,7 @@ interface BrowserEngine {
     fun loadUrl(url: String)
     fun canGoBackNow(): Boolean
     fun goBack()
+    fun goBackSmart(initialUrl: String, onAtRoot: () -> Unit)
     fun goForward()
     fun reload()
     fun stopLoading()

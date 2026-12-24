@@ -31,7 +31,9 @@ class LocalWebsiteRepositoryTest {
 
         val initialWebsites = repository.observeWebsites().first()
         assertTrue(initialWebsites.any { it.url == "https://cinejoy.pk/" && it.isPreloaded })
-        assertTrue(seedStore.seeded)
+        assertTrue(initialWebsites.any { it.url == "https://catflix.mov/" && it.isPreloaded })
+        assertTrue(initialWebsites.any { it.url == "https://shuttletv.pk/" && it.isPreloaded })
+        assertEquals(LocalWebsiteRepository.CURRENT_SEED_VERSION, seedStore.version)
 
         // Delete all websites and verify preloaded sites are not forcibly re-added on next startup
         initialWebsites.forEach { repository.deleteWebsite(it.id) }
@@ -122,10 +124,10 @@ class LocalWebsiteRepositoryTest {
 }
 
 private class FakeSeedStateStore : SeedStateStore {
-    var seeded = false
-    override suspend fun isPreloadedSeeded(): Boolean = seeded
-    override suspend fun markPreloadedSeeded() {
-        seeded = true
+    var version = 0
+    override suspend fun getPreloadedSeedVersion(): Int = version
+    override suspend fun setPreloadedSeedVersion(version: Int) {
+        this.version = version
     }
 }
 

@@ -90,11 +90,14 @@ fun BrowserScreen(
     // Incrementing sessionNonce cleanly recreates the single WebView after a renderer crash.
     var sessionNonce by remember(request.url) { mutableIntStateOf(0) }
     var isToolbarVisible by remember(request.url) { mutableStateOf(false) }
-    var externalPlayerNotice by remember { mutableStateOf<String?>(null) }
+    var browserNotice by remember { mutableStateOf<String?>(null) }
+    var lastBackAtRootMs by remember { mutableStateOf(0L) }
 
     val toolbarFocusRequester = remember { FocusRequester() }
     val pageSurfaceFocusRequester = remember { FocusRequester() }
     val recoveryFocusRequester = remember { FocusRequester() }
+
+    val effectiveUserAgentMode = request.preferredUserAgent ?: preferences.userAgentMode
 
     val engine = remember(request.url, sessionNonce) {
         WebViewEngine(
@@ -120,27 +123,29 @@ fun BrowserScreen(
     val launchExternalPlayer: () -> Unit = {
         engine.resolveActiveVideoUrl { mediaUrl ->
             if (mediaUrl.isNullOrBlank()) {
-                externalPlayerNotice = "Start playing a non-DRM video first, or this site uses protected playback."
+                browserNotice = "Start playing a non-DRM video first, or this site uses protected playback."
             } else {
                 val launched = ExternalPlayerLauncher.launch(
                     context = context,
                     mediaUrl = mediaUrl,
                     title = browserState.pageTitle.ifBlank { request.title },
+                    refererUrl = browserState.currentUrl.ifBlank { request.url },
+                    userAgent = BrowserPolicy.userAgentFor(effectiveUserAgentMode),
                 )
                 if (launched) {
                     engine.onPause()
                     isToolbarVisible = false
                 } else {
-                    externalPlayerNotice = "Install VLC for Android TV to open external video streams."
+                    browserNotice = "No external video player found. Install VLC or MX Player."
                 }
             }
         }
     }
 
-    LaunchedEffect(externalPlayerNotice) {
-        if (externalPlayerNotice != null) {
-            delay(3_500L)
-            externalPlayerNotice = null
+    LaunchedEffect(browserNotice) {
+        if (browserNotice != null) {
+            delay(2_800L)
+            browserNotice = null
         }
     }
 
@@ -183,13 +188,23 @@ fun BrowserScreen(
         }
     }
 
-    // Predictable Back hierarchy: Exit Fullscreen -> Hide Toolbar -> Live WebView Back -> Home
+    // Predictable Back hierarchy: Exit Fullscreen -> Hide Toolbar -> Smart Site Back -> Double-Back to Home
     BackHandler {
         when {
             browserState.isFullscreenVideo -> engine.exitFullscreen()
             isToolbarVisible -> isToolbarVisible = false
-            !browserState.renderProcessCrashed && engine.canGoBackNow() -> engine.goBack()
-            else -> onExitBrowser()
+            browserState.renderProcessCrashed -> onExitBrowser()
+            else -> {
+                engine.goBackSmart(request.url) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackAtRootMs <= 2_500L) {
+                        onExitBrowser()
+                    } else {
+                        lastBackAtRootMs = now
+                        browserNotice = "Press Back again to return to StreamFlow Home"
+                    }
+                }
+            }
         }
     }
 
@@ -431,7 +446,7 @@ fun BrowserScreen(
             )
         }
 
-        externalPlayerNotice?.let { notice ->
+        browserNotice?.let { notice ->
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

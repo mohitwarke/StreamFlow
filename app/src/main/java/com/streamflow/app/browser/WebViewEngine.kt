@@ -253,6 +253,12 @@ class WebViewEngine(
                 }
                 controller.enterFullscreen(view, callback) { active ->
                     _state.update { it.copy(isFullscreenVideo = active) }
+                    if (active && !isDestroyed) {
+                        webView.evaluateJavascript(
+                            "window.__streamFlowNav && window.__streamFlowNav.hideRing();",
+                            null,
+                        )
+                    }
                 }
             }
 
@@ -325,6 +331,38 @@ class WebViewEngine(
     override fun goBack() {
         if (!isDestroyed && webView.canGoBack()) {
             webView.goBack()
+        }
+    }
+
+    override fun goBackSmart(initialUrl: String, onAtRoot: () -> Unit) {
+        if (isDestroyed) {
+            onAtRoot()
+            return
+        }
+        if (webView.canGoBack()) {
+            webView.goBack()
+            return
+        }
+        val escapedInitial = initialUrl.replace("'", "\\'")
+        val js = """
+            (function() {
+              if (document.fullscreenElement) {
+                try { document.exitFullscreen(); } catch (e) {}
+                return 'exited_fs';
+              }
+              var current = (window.location.href || '').replace(/\/+$/, '');
+              var start = '$escapedInitial'.replace(/\/+$/, '');
+              if (current && start && current !== start && window.history.length > 1) {
+                window.history.back();
+                return 'spa_back';
+              }
+              return 'at_root';
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js) { raw ->
+            if (raw?.trim('"') == "at_root") {
+                onAtRoot()
+            }
         }
     }
 

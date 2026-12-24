@@ -104,7 +104,7 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Current Phase**: **Phase 7 — Release Preparation (`v0.5.1`, `versionCode = 8`)** — Live WebView Back navigation (`canGoBackNow`), VLC master-playlist prioritization & segment filtering, movie-card duplicate `href` deduplication + GPU `translate3d` focus ring + modal trapping, AMOLED loading curtain + early GPU-saver injection + off-screen lazy image decoding, AMOLED Black default theme, and signed `3.1 MB` universal release APK complete.
+- **Current Phase**: **Phase 7 — Release Preparation (`v0.6.0`, `versionCode = 9`)** — 8 new preloaded streaming websites (versioned seeding `v2`), rock-solid `goBackSmart()` + double-press Back to exit + fullscreen `KEYCODE_BACK` interception, universal D-pad ancestor/overlap deduplication across all tabs/sites, auto-hidden focus ring during video playback with D-pad Left/Right `-10s/+10s` seek & floating time HUD, external player chooser with `Referer`/`User-Agent`, and signed `3.1 MB` universal release APK complete.
 - **Locked Product & Architecture Decisions**:
   - **Single Universal APK**: One APK supports both Android TV and smartphones via runtime `DeviceFormFactor` detection (`UiModeManager` + `FEATURE_LEANBACK`).
   - **Cursor-Free TV Navigation**: Netflix/Prime-style D-pad navigation on native screens and JS Spatial Navigation (focus ring + `MutationObserver` for SPAs, **no visible mouse cursor**) inside WebView pages, plus TV remote media-key forwarding.

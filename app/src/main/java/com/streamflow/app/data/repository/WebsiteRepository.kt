@@ -71,17 +71,23 @@ class LocalWebsiteRepository(
     }
 
     override suspend fun ensurePreloadedWebsites() {
-        if (seedStateStore.isPreloadedSeeded()) return
-        if (websiteDao.count() == 0) {
-            val baseTime = clock()
-            val defaults = PreloadedWebsites.defaults()
-            // Assign descending timestamps so CineJoy appears first in ORDER BY createdAt DESC
-            val entities = defaults.mapIndexed { index, item ->
+        val currentVersion = seedStateStore.getPreloadedSeedVersion()
+        if (currentVersion >= CURRENT_SEED_VERSION) return
+
+        val baseTime = clock()
+        if (currentVersion < 1 && websiteDao.count() == 0) {
+            val v1 = PreloadedWebsites.v1Defaults().mapIndexed { index, item ->
                 item.toEntity(createdAt = baseTime - index * 1_000L)
             }
-            websiteDao.insertAll(entities)
+            websiteDao.insertAll(v1)
         }
-        seedStateStore.markPreloadedSeeded()
+        if (currentVersion < 2) {
+            val v2 = PreloadedWebsites.v2Defaults().mapIndexed { index, item ->
+                item.toEntity(createdAt = baseTime - (100 + index) * 1_000L)
+            }
+            websiteDao.insertAll(v2)
+        }
+        seedStateStore.setPreloadedSeedVersion(CURRENT_SEED_VERSION)
     }
 
     override suspend fun addWebsite(
@@ -188,5 +194,6 @@ class LocalWebsiteRepository(
 
     companion object {
         const val MAX_HISTORY_ENTRIES = 100
+        const val CURRENT_SEED_VERSION = 2
     }
 }

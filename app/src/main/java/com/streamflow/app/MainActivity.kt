@@ -83,10 +83,21 @@ class MainActivity : ComponentActivity() {
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val controller = fullscreenController
         if (controller != null && controller.isFullscreen) {
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                controller.exitFullscreen()
+                return true
+            }
             val mediaAction = when (keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> MediaKeyAction.PLAY_PAUSE
-                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> MediaKeyAction.FAST_FORWARD
-                KeyEvent.KEYCODE_MEDIA_REWIND -> MediaKeyAction.REWIND
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                -> MediaKeyAction.PLAY_PAUSE
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                -> MediaKeyAction.FAST_FORWARD
+                KeyEvent.KEYCODE_MEDIA_REWIND,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                -> MediaKeyAction.REWIND
                 else -> null
             }
             if (mediaAction != null && controller.dispatchMediaKey(mediaAction)) {
