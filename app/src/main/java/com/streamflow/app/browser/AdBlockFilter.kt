@@ -1,0 +1,73 @@
+package com.streamflow.app.browser
+
+import java.net.URI
+
+/**
+ * Lightweight, zero-allocation-friendly host filter for common ad, popunder, and tracker networks.
+ * Reduces CPU, RAM, and network load on low-memory Android TV devices without breaking video streams.
+ */
+object AdBlockFilter {
+
+    private val BLOCKED_DOMAINS = hashSetOf(
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "google-analytics.com",
+        "googletagmanager.com",
+        "adservice.google.com",
+        "pagead2.googlesyndication.com",
+        "adnxs.com",
+        "adsrvr.org",
+        "amazon-adsystem.com",
+        "taboola.com",
+        "outbrain.com",
+        "criteo.com",
+        "criteo.net",
+        "pubmatic.com",
+        "rubiconproject.com",
+        "openx.net",
+        "casalemedia.com",
+        "moatads.com",
+        "scorecardresearch.com",
+        "quantserve.com",
+        "hotjar.com",
+        "facebook.net",
+        "connect.facebook.net",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "exoclick.com",
+        "juicyads.com",
+        "trafficjunky.net",
+        "adsterra.com",
+        "highperformanceformat.com",
+        "profitableratecpm.com",
+        "effectivegatecpm.com",
+        "acscdn.com",
+        "histats.com",
+        "mc.yandex.ru",
+        "clarity.ms",
+    )
+
+    fun shouldBlock(requestUrl: String?): Boolean {
+        if (requestUrl.isNullOrBlank()) return false
+        val host = extractHost(requestUrl) ?: return false
+        if (host in BLOCKED_DOMAINS) return true
+
+        var dotIndex = host.indexOf('.')
+        while (dotIndex >= 0 && dotIndex + 1 < host.length) {
+            val parent = host.substring(dotIndex + 1)
+            if (parent in BLOCKED_DOMAINS) return true
+            dotIndex = host.indexOf('.', dotIndex + 1)
+        }
+        return false
+    }
+
+    private fun extractHost(url: String): String? {
+        return try {
+            URI(url).host?.lowercase()
+        } catch (_: Exception) {
+            null
+        }
+    }
+}

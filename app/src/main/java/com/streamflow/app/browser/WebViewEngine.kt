@@ -12,11 +12,14 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.streamflow.app.core.common.DeviceFormFactor
+import com.streamflow.app.core.common.DevicePerformanceDetector
 import com.streamflow.app.data.model.BrowserPreferences
+import java.io.ByteArrayInputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +38,7 @@ class WebViewEngine(
 
     private var isDestroyed = false
     private var lastRecordedUrl: String? = null
+    private val performanceProfile = DevicePerformanceDetector.detect(context)
 
     val webView: WebView = WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
@@ -80,6 +84,22 @@ class WebViewEngine(
 
     private fun configureClients(view: WebView) {
         view.webViewClient = object : WebViewClient() {
+
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): WebResourceResponse? {
+                if (preferences.blockPopups && request != null && !request.isForMainFrame) {
+                    if (AdBlockFilter.shouldBlock(request.url?.toString())) {
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            ByteArrayInputStream(ByteArray(0)),
+                        )
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
 
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
@@ -258,6 +278,7 @@ class WebViewEngine(
         if (isDestroyed || formFactor != DeviceFormFactor.TV || view == null) return
         val script = TvSpatialNavigationScript.buildInjectionScript(
             tvPerformanceMode = preferences.tvPerformanceMode,
+            aggressiveGpuSaver = performanceProfile.aggressiveGpuSaver,
         )
         view.evaluateJavascript(script, null)
     }

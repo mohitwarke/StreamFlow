@@ -8,23 +8,30 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.streamflow.app.core.common.AppContainer
+import com.streamflow.app.core.common.DevicePerformanceDetector
+import com.streamflow.app.core.common.DevicePerformanceProfile
 
 class StreamFlowApp : Application(), ImageLoaderFactory {
+
+    val performanceProfile: DevicePerformanceProfile by lazy {
+        DevicePerformanceDetector.detect(this)
+    }
 
     val appContainer: AppContainer by lazy { AppContainer(this) }
 
     override fun newImageLoader(): ImageLoader {
+        val profile = performanceProfile
         return ImageLoader.Builder(this)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    // Bounded for 2 GB RAM Android TV devices (Hisense A71F)
-                    .maxSizeBytes(12 * 1024 * 1024)
+                    // Scales down automatically on <= 2.5 GB RAM TVs (Hisense A71F)
+                    .maxSizeBytes(profile.coilMemoryCacheBytes)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("favicon_cache"))
-                    .maxSizeBytes(15 * 1024 * 1024)
+                    .maxSizeBytes(profile.coilDiskCacheBytes)
                     .build()
             }
             .crossfade(false)

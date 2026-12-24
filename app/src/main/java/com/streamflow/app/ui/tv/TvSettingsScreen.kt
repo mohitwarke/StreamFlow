@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -25,6 +26,7 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.streamflow.app.BuildConfig
+import com.streamflow.app.core.common.DevicePerformanceDetector
 import com.streamflow.app.core.common.WebViewDiagnostics
 import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.ui.theme.StreamFlowColors
@@ -163,7 +165,9 @@ fun TvSettingsScreen(
             SettingsSectionHeader("About StreamFlow")
         }
         item(key = "setting-about-card") {
+            val context = LocalContext.current
             val webViewInfo = remember { WebViewDiagnostics.inspect() }
+            val perfProfile = remember(context) { DevicePerformanceDetector.detect(context) }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -182,6 +186,11 @@ fun TvSettingsScreen(
                     text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • Android TV Mode",
                     color = StreamFlowColors.Muted,
                     fontSize = 14.sp,
+                )
+                Text(
+                    text = "Performance Profile: ${perfProfile.tier.label} (~${perfProfile.totalRamMb} MB RAM)",
+                    color = StreamFlowColors.Muted,
+                    fontSize = 13.sp,
                 )
                 Text(
                     text = "System WebView: ${webViewInfo.summary}",

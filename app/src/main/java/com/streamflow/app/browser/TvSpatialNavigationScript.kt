@@ -7,17 +7,29 @@ package com.streamflow.app.browser
  */
 object TvSpatialNavigationScript {
 
-    fun buildInjectionScript(tvPerformanceMode: Boolean): String {
-        val perfCss = if (tvPerformanceMode) {
-            """
+    fun buildInjectionScript(
+        tvPerformanceMode: Boolean,
+        aggressiveGpuSaver: Boolean = false,
+    ): String {
+        val perfCss = when {
+            tvPerformanceMode && aggressiveGpuSaver -> """
+              '*, *::before, *::after {',
+              '  backdrop-filter: none !important;',
+              '  -webkit-backdrop-filter: none !important;',
+              '  box-shadow: none !important;',
+              '  animation-duration: 0.001ms !important;',
+              '  transition-duration: 0.001ms !important;',
+              '  scroll-behavior: auto !important;',
+              '}',
+            """.trimIndent()
+            tvPerformanceMode -> """
               '*, *::before, *::after {',
               '  backdrop-filter: none !important;',
               '  -webkit-backdrop-filter: none !important;',
               '  scroll-behavior: auto !important;',
               '}',
             """.trimIndent()
-        } else {
-            ""
+            else -> ""
         }
 
         return """
