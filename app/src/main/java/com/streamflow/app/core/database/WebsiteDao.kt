@@ -31,7 +31,8 @@ interface WebsiteDao {
             url = :url,
             category = :category,
             isFavorite = :isFavorite,
-            faviconUrl = :faviconUrl
+            faviconUrl = :faviconUrl,
+            preferredUserAgent = :preferredUserAgent
         WHERE id = :id
         """,
     )
@@ -42,6 +43,7 @@ interface WebsiteDao {
         category: String,
         isFavorite: Boolean,
         faviconUrl: String?,
+        preferredUserAgent: String?,
     )
 
     @Query("UPDATE websites SET isFavorite = :isFavorite WHERE id = :id")

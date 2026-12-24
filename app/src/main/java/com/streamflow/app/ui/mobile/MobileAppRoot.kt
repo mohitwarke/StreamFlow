@@ -110,6 +110,7 @@ fun MobileAppRoot() {
             websiteId = website.id,
             title = website.name,
             url = website.url,
+            preferredUserAgent = website.preferredUserAgent,
         )
     }
 
@@ -249,7 +250,7 @@ fun MobileAppRoot() {
                 showAddEditDialog = false
                 editingWebsite = null
             },
-            onSave = { name, normalizedUrl, category, isFavorite ->
+            onSave = { name, normalizedUrl, category, isFavorite, preferredUserAgent ->
                 val target = editingWebsite
                 if (target == null) {
                     viewModel.addWebsite(
@@ -257,6 +258,7 @@ fun MobileAppRoot() {
                         rawUrl = normalizedUrl,
                         category = category,
                         isFavorite = isFavorite,
+                        preferredUserAgent = preferredUserAgent,
                     )
                 } else {
                     viewModel.updateWebsite(
@@ -265,6 +267,7 @@ fun MobileAppRoot() {
                         rawUrl = normalizedUrl,
                         category = category,
                         isFavorite = isFavorite,
+                        preferredUserAgent = preferredUserAgent,
                     )
                 }
                 showAddEditDialog = false

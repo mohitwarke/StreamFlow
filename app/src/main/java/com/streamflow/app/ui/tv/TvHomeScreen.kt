@@ -33,7 +33,8 @@ import com.streamflow.app.ui.theme.StreamFlowColors
 @Composable
 fun TvHomeScreen(
     uiState: StreamFlowUiState,
-    onSelectWebsite: (WebsiteItem) -> Unit,
+    onOpenWebsite: (WebsiteItem) -> Unit,
+    onShowWebsiteOptions: (WebsiteItem) -> Unit,
     onAddWebsiteClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -73,7 +74,7 @@ fun TvHomeScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Select a streaming website or add your own URL",
+                        text = "Press OK to open instantly • Hold OK for options",
                         color = StreamFlowColors.Muted,
                         fontSize = 15.sp,
                     )
@@ -91,7 +92,8 @@ fun TvHomeScreen(
                 WebsiteCarouselSection(
                     title = "Recently Visited",
                     websites = recentlyVisited,
-                    onSelectWebsite = onSelectWebsite,
+                    onOpenWebsite = onOpenWebsite,
+                    onShowWebsiteOptions = onShowWebsiteOptions,
                     initialFocusRequester = if (firstRowKey == "recent") firstItemFocusRequester else null,
                 )
             }
@@ -102,7 +104,8 @@ fun TvHomeScreen(
                 WebsiteCarouselSection(
                     title = "Favorites",
                     websites = favorites,
-                    onSelectWebsite = onSelectWebsite,
+                    onOpenWebsite = onOpenWebsite,
+                    onShowWebsiteOptions = onShowWebsiteOptions,
                     initialFocusRequester = if (firstRowKey == "favorites") firstItemFocusRequester else null,
                 )
             }
@@ -113,7 +116,8 @@ fun TvHomeScreen(
                 WebsiteCarouselSection(
                     title = "Streaming",
                     websites = streaming,
-                    onSelectWebsite = onSelectWebsite,
+                    onOpenWebsite = onOpenWebsite,
+                    onShowWebsiteOptions = onShowWebsiteOptions,
                     includeAddCard = true,
                     onAddWebsiteClick = onAddWebsiteClick,
                     initialFocusRequester = if (firstRowKey == "streaming") firstItemFocusRequester else null,
@@ -147,7 +151,8 @@ fun TvHomeScreen(
 private fun WebsiteCarouselSection(
     title: String,
     websites: List<WebsiteItem>,
-    onSelectWebsite: (WebsiteItem) -> Unit,
+    onOpenWebsite: (WebsiteItem) -> Unit,
+    onShowWebsiteOptions: (WebsiteItem) -> Unit,
     includeAddCard: Boolean = false,
     onAddWebsiteClick: (() -> Unit)? = null,
     initialFocusRequester: FocusRequester? = null,
@@ -178,7 +183,8 @@ private fun WebsiteCarouselSection(
                 }
                 TvWebsiteCard(
                     website = website,
-                    onClick = { onSelectWebsite(website) },
+                    onClick = { onOpenWebsite(website) },
+                    onLongClick = { onShowWebsiteOptions(website) },
                     modifier = cardModifier,
                 )
             }

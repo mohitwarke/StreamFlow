@@ -32,7 +32,8 @@ import com.streamflow.app.ui.theme.StreamFlowColors
 @Composable
 fun TvWebsitesScreen(
     websites: List<WebsiteItem>,
-    onSelectWebsite: (WebsiteItem) -> Unit,
+    onOpenWebsite: (WebsiteItem) -> Unit,
+    onShowWebsiteOptions: (WebsiteItem) -> Unit,
     onAddWebsiteClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -129,7 +130,8 @@ fun TvWebsitesScreen(
                     rowItems.forEach { website ->
                         TvWebsiteCard(
                             website = website,
-                            onClick = { onSelectWebsite(website) },
+                            onClick = { onOpenWebsite(website) },
+                            onLongClick = { onShowWebsiteOptions(website) },
                         )
                     }
                     if (rowIndex == rows.lastIndex && rowItems.size < 3) {

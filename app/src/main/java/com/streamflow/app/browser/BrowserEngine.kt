@@ -16,5 +16,6 @@ interface BrowserEngine {
     fun navigateSpatial(direction: SpatialDirection, onAtTopEdge: () -> Unit = {})
     fun activateFocusedElement()
     fun dispatchMediaAction(action: MediaKeyAction)
+    fun resolveActiveVideoUrl(onResult: (String?) -> Unit)
     fun destroy()
 }

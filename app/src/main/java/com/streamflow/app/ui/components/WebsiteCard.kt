@@ -42,11 +42,13 @@ fun TvWebsiteCard(
     website: WebsiteItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val accentColor = Color(website.accentColorHex)
 
     Surface(
         onClick = onClick,
+        onLongClick = onLongClick,
         modifier = modifier.size(width = 200.dp, height = 122.dp),
         shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(14.dp)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),

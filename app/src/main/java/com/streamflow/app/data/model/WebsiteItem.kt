@@ -19,6 +19,7 @@ data class WebsiteItem(
     val accentColorHex: Long = 0xFF1E3A5F,
     val faviconUrl: String? = UrlValidator.buildFaviconUrl(url),
     val isPreloaded: Boolean = false,
+    val preferredUserAgent: UserAgentMode? = null,
 ) {
     val displayHost: String
         get() = UrlValidator.extractDisplayHost(url)

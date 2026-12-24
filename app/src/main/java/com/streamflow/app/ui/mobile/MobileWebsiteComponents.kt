@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.streamflow.app.core.common.UrlValidationResult
 import com.streamflow.app.core.common.UrlValidator
+import com.streamflow.app.data.model.UserAgentMode
 import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.ui.components.WebsiteAvatarBadge
@@ -168,12 +169,21 @@ fun MobileWebsiteCard(
 fun MobileAddEditWebsiteDialog(
     editingWebsite: WebsiteItem?,
     onDismiss: () -> Unit,
-    onSave: (name: String, normalizedUrl: String, category: WebsiteCategory, isFavorite: Boolean) -> Unit,
+    onSave: (
+        name: String,
+        normalizedUrl: String,
+        category: WebsiteCategory,
+        isFavorite: Boolean,
+        preferredUserAgent: UserAgentMode?,
+    ) -> Unit,
 ) {
     var name by remember(editingWebsite) { mutableStateOf(editingWebsite?.name.orEmpty()) }
     var urlInput by remember(editingWebsite) { mutableStateOf(editingWebsite?.url.orEmpty()) }
     var selectedCategory by remember(editingWebsite) {
         mutableStateOf(editingWebsite?.category ?: WebsiteCategory.CUSTOM)
+    }
+    var preferredUserAgent by remember(editingWebsite) {
+        mutableStateOf(editingWebsite?.preferredUserAgent)
     }
     var isFavorite by remember(editingWebsite) { mutableStateOf(editingWebsite?.isFavorite ?: false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -242,6 +252,31 @@ fun MobileAddEditWebsiteDialog(
                     }
                 }
 
+                Text("Site Layout (User-Agent)", color = StreamFlowColors.Muted, fontSize = 12.sp)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item(key = "ua-default") {
+                        FilterChip(
+                            selected = preferredUserAgent == null,
+                            onClick = { preferredUserAgent = null },
+                            label = { Text("Default") },
+                        )
+                    }
+                    item(key = "ua-desktop") {
+                        FilterChip(
+                            selected = preferredUserAgent == UserAgentMode.DESKTOP,
+                            onClick = { preferredUserAgent = UserAgentMode.DESKTOP },
+                            label = { Text("Desktop") },
+                        )
+                    }
+                    item(key = "ua-mobile") {
+                        FilterChip(
+                            selected = preferredUserAgent == UserAgentMode.MOBILE,
+                            onClick = { preferredUserAgent = UserAgentMode.MOBILE },
+                            label = { Text("Mobile") },
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -258,7 +293,7 @@ fun MobileAddEditWebsiteDialog(
                 onClick = {
                     when (val result = UrlValidator.validateAndNormalize(urlInput)) {
                         is UrlValidationResult.Valid -> {
-                            onSave(name, result.normalizedUrl, selectedCategory, isFavorite)
+                            onSave(name, result.normalizedUrl, selectedCategory, isFavorite, preferredUserAgent)
                         }
                         is UrlValidationResult.Invalid -> {
                             errorMessage = result.reason

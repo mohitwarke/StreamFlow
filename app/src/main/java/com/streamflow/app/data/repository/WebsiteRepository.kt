@@ -10,6 +10,7 @@ import com.streamflow.app.core.database.toModel
 import com.streamflow.app.core.datastore.SeedStateStore
 import com.streamflow.app.data.local.PreloadedWebsites
 import com.streamflow.app.data.model.HistoryEntry
+import com.streamflow.app.data.model.UserAgentMode
 import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
 import java.util.UUID
@@ -25,6 +26,7 @@ interface WebsiteRepository {
         rawUrl: String,
         category: WebsiteCategory,
         isFavorite: Boolean,
+        preferredUserAgent: UserAgentMode? = null,
     ): Result<WebsiteItem>
     suspend fun updateWebsite(
         id: String,
@@ -32,6 +34,7 @@ interface WebsiteRepository {
         rawUrl: String,
         category: WebsiteCategory,
         isFavorite: Boolean,
+        preferredUserAgent: UserAgentMode? = null,
     ): Result<WebsiteItem>
     suspend fun deleteWebsite(id: String)
     suspend fun setFavorite(id: String, isFavorite: Boolean)
@@ -86,6 +89,7 @@ class LocalWebsiteRepository(
         rawUrl: String,
         category: WebsiteCategory,
         isFavorite: Boolean,
+        preferredUserAgent: UserAgentMode?,
     ): Result<WebsiteItem> {
         val validation = UrlValidator.validateAndNormalize(rawUrl)
         if (validation is UrlValidationResult.Invalid) {
@@ -104,6 +108,7 @@ class LocalWebsiteRepository(
             accentColorHex = accentPalette[count % accentPalette.size],
             faviconUrl = UrlValidator.buildFaviconUrl(normalizedUrl),
             isPreloaded = false,
+            preferredUserAgent = preferredUserAgent,
         )
         websiteDao.insert(item.toEntity(createdAt = clock()))
         return Result.success(item)
@@ -115,6 +120,7 @@ class LocalWebsiteRepository(
         rawUrl: String,
         category: WebsiteCategory,
         isFavorite: Boolean,
+        preferredUserAgent: UserAgentMode?,
     ): Result<WebsiteItem> {
         val validation = UrlValidator.validateAndNormalize(rawUrl)
         if (validation is UrlValidationResult.Invalid) {
@@ -134,6 +140,7 @@ class LocalWebsiteRepository(
             category = category.name,
             isFavorite = isFavorite,
             faviconUrl = faviconUrl,
+            preferredUserAgent = preferredUserAgent?.name,
         )
 
         val updated = existing.toModel().copy(
@@ -142,6 +149,7 @@ class LocalWebsiteRepository(
             category = category,
             isFavorite = isFavorite,
             faviconUrl = faviconUrl,
+            preferredUserAgent = preferredUserAgent,
         )
         return Result.success(updated)
     }

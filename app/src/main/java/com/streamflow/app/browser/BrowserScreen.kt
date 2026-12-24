@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
@@ -66,6 +67,7 @@ import com.streamflow.app.core.common.UrlValidator
 import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.tv.TvActionButton
+import kotlinx.coroutines.delay
 
 @Composable
 fun BrowserScreen(
@@ -86,16 +88,20 @@ fun BrowserScreen(
     // Incrementing sessionNonce cleanly recreates the single WebView after a renderer crash.
     var sessionNonce by remember(request.url) { mutableIntStateOf(0) }
     var isToolbarVisible by remember(request.url) { mutableStateOf(false) }
+    var externalPlayerNotice by remember { mutableStateOf<String?>(null) }
 
     val toolbarFocusRequester = remember { FocusRequester() }
     val pageSurfaceFocusRequester = remember { FocusRequester() }
     val recoveryFocusRequester = remember { FocusRequester() }
+
+    val effectiveUserAgentMode = request.preferredUserAgent ?: preferences.userAgentMode
 
     val engine = remember(request.url, sessionNonce) {
         WebViewEngine(
             context = context,
             formFactor = formFactor,
             preferences = preferences,
+            userAgentOverride = request.preferredUserAgent,
             fullscreenController = fullscreenController,
             onPageVisited = onPageVisited,
         )
@@ -103,6 +109,34 @@ fun BrowserScreen(
 
     val browserState by engine.state.collectAsState()
     val isRecoveryVisible = browserState.renderProcessCrashed || browserState.errorMessage != null
+
+    val launchExternalPlayer: () -> Unit = {
+        engine.resolveActiveVideoUrl { mediaUrl ->
+            if (mediaUrl.isNullOrBlank()) {
+                externalPlayerNotice = "Start playing a non-DRM video first, or this site uses protected playback."
+            } else {
+                val launched = ExternalPlayerLauncher.launch(
+                    context = context,
+                    mediaUrl = mediaUrl,
+                    title = browserState.pageTitle.ifBlank { request.title },
+                    userAgent = BrowserPolicy.userAgentFor(effectiveUserAgentMode),
+                )
+                if (launched) {
+                    engine.onPause()
+                    isToolbarVisible = false
+                } else {
+                    externalPlayerNotice = "Install VLC for Android TV to open external video streams."
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(externalPlayerNotice) {
+        if (externalPlayerNotice != null) {
+            delay(3_500L)
+            externalPlayerNotice = null
+        }
+    }
 
     LaunchedEffect(engine, request.url) {
         // Free Coil's in-memory favicon cache before loading heavy web video on 2 GB RAM TVs.
@@ -242,6 +276,7 @@ fun BrowserScreen(
                         onBack = { engine.goBack() },
                         onForward = { engine.goForward() },
                         onReload = { engine.reload() },
+                        onOpenExternalPlayer = launchExternalPlayer,
                         onToggleFavorite = onToggleFavorite,
                         onHome = onExitBrowser,
                     )
@@ -311,6 +346,7 @@ fun BrowserScreen(
                     engine.reload()
                     isToolbarVisible = false
                 },
+                onOpenExternalPlayer = launchExternalPlayer,
                 onToggleFavorite = onToggleFavorite,
                 onHome = onExitBrowser,
                 initialFocusRequester = toolbarFocusRequester,
@@ -337,6 +373,22 @@ fun BrowserScreen(
                 primaryFocusRequester = recoveryFocusRequester,
             )
         }
+
+        externalPlayerNotice?.let { notice ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 28.dp, start = 24.dp, end = 24.dp)
+                    .background(StreamFlowColors.SurfaceVariant, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = notice,
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 14.sp,
+                )
+            }
+        }
     }
 }
 
@@ -351,6 +403,7 @@ private fun MobileBrowserToolbar(
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReload: () -> Unit,
+    onOpenExternalPlayer: () -> Unit,
     onToggleFavorite: () -> Unit,
     onHome: () -> Unit,
 ) {
@@ -404,6 +457,13 @@ private fun MobileBrowserToolbar(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        IconButton(onClick = onOpenExternalPlayer) {
+            MobileIcon(
+                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                contentDescription = "Open in VLC / External Player",
+                tint = StreamFlowColors.OnSurface,
+            )
+        }
         if (canToggleFavorite) {
             IconButton(onClick = onToggleFavorite) {
                 MobileIcon(
@@ -434,6 +494,7 @@ private fun TvBrowserOverlayToolbar(
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReload: () -> Unit,
+    onOpenExternalPlayer: () -> Unit,
     onToggleFavorite: () -> Unit,
     onHome: () -> Unit,
     initialFocusRequester: FocusRequester,
@@ -465,6 +526,12 @@ private fun TvBrowserOverlayToolbar(
             enabled = true,
             onClick = onReload,
             modifier = Modifier.focusRequester(initialFocusRequester),
+        )
+        TvToolbarIconButton(
+            icon = Icons.AutoMirrored.Filled.OpenInNew,
+            contentDescription = "Open in VLC / External Player",
+            enabled = true,
+            onClick = onOpenExternalPlayer,
         )
         if (canToggleFavorite) {
             TvToolbarIconButton(

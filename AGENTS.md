@@ -104,7 +104,7 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Current Phase**: **Phase 6 — Testing, Optimization & Hisense A71F Validation (`v0.3.2`, `versionCode = 5`)** — Adaptive RAM/GPU performance profile (`DevicePerformanceProfile`), O(1) third-party ad/tracker blocker (`AdBlockFilter`), zero-idle on-demand spatial nav, `RENDERER_PRIORITY_IMPORTANT`, WebView diagnostics, history deduplication, 5 unit test suites, Android Lint, and R8 release shrinking (`3.1 MB` universal APK) complete; ready for Hisense A71F validation and **Phase 7 — Release Preparation**.
+- **Current Phase**: **Phase 7 — Release Preparation (`v0.4.0`, `versionCode = 6`)** — 1-click TV card launch (long-press OK for options), per-website User-Agent override (Room DB migration `1 -> 2`), opt-in "Open in VLC / External Player" toolbar button for direct non-DRM media streams, gitignored `keystore.properties` release signing support, 6 unit test suites, Android Lint, and R8 release shrinking (`3.1 MB` universal APK) complete.
 - **Locked Product & Architecture Decisions**:
   - **Single Universal APK**: One APK supports both Android TV and smartphones via runtime `DeviceFormFactor` detection (`UiModeManager` + `FEATURE_LEANBACK`).
   - **Cursor-Free TV Navigation**: Netflix/Prime-style D-pad navigation on native screens and JS Spatial Navigation (focus ring + `MutationObserver` for SPAs, **no visible mouse cursor**) inside WebView pages, plus TV remote media-key forwarding.

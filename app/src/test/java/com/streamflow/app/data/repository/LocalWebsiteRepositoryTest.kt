@@ -155,6 +155,7 @@ private class FakeWebsiteDao : WebsiteDao {
         category: String,
         isFavorite: Boolean,
         faviconUrl: String?,
+        preferredUserAgent: String?,
     ) {
         items.value = items.value.map { entity ->
             if (entity.id == id) {
@@ -164,6 +165,7 @@ private class FakeWebsiteDao : WebsiteDao {
                     category = category,
                     isFavorite = isFavorite,
                     faviconUrl = faviconUrl,
+                    preferredUserAgent = preferredUserAgent,
                 )
             } else {
                 entity

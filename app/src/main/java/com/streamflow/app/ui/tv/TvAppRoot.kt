@@ -121,6 +121,16 @@ fun TvAppRoot() {
         return
     }
 
+    val openWebsite: (WebsiteItem) -> Unit = { website ->
+        viewModel.recordVisit(website)
+        activeBrowserRequest = BrowserLaunchRequest(
+            websiteId = website.id,
+            title = website.name,
+            url = website.url,
+            preferredUserAgent = website.preferredUserAgent,
+        )
+    }
+
     val navigateTo: (StreamFlowDestination) -> Unit = { destination ->
         navController.navigate(destination.route) {
             popUpTo(StreamFlowDestination.HOME.route) { saveState = true }
@@ -151,7 +161,8 @@ fun TvAppRoot() {
                 composable(StreamFlowDestination.HOME.route) {
                     TvHomeScreen(
                         uiState = uiState,
-                        onSelectWebsite = { selectedWebsiteForActions = it },
+                        onOpenWebsite = openWebsite,
+                        onShowWebsiteOptions = { selectedWebsiteForActions = it },
                         onAddWebsiteClick = {
                             editingWebsite = null
                             showAddEditDialog = true
@@ -161,7 +172,8 @@ fun TvAppRoot() {
                 composable(StreamFlowDestination.LIBRARY.route) {
                     TvWebsitesScreen(
                         websites = uiState.websites,
-                        onSelectWebsite = { selectedWebsiteForActions = it },
+                        onOpenWebsite = openWebsite,
+                        onShowWebsiteOptions = { selectedWebsiteForActions = it },
                         onAddWebsiteClick = {
                             editingWebsite = null
                             showAddEditDialog = true
@@ -171,7 +183,8 @@ fun TvAppRoot() {
                 composable(StreamFlowDestination.FAVORITES.route) {
                     TvFavoritesScreen(
                         favorites = uiState.favorites,
-                        onSelectWebsite = { selectedWebsiteForActions = it },
+                        onOpenWebsite = openWebsite,
+                        onShowWebsiteOptions = { selectedWebsiteForActions = it },
                         onBrowseWebsites = { navigateTo(StreamFlowDestination.LIBRARY) },
                     )
                 }
@@ -243,12 +256,7 @@ fun TvAppRoot() {
             onDismiss = { selectedWebsiteForActions = null },
             onOpen = {
                 selectedWebsiteForActions = null
-                viewModel.recordVisit(website)
-                activeBrowserRequest = BrowserLaunchRequest(
-                    websiteId = website.id,
-                    title = website.name,
-                    url = website.url,
-                )
+                openWebsite(website)
             },
             onToggleFavorite = {
                 selectedWebsiteForActions = null
@@ -273,7 +281,7 @@ fun TvAppRoot() {
                 showAddEditDialog = false
                 editingWebsite = null
             },
-            onSave = { name, normalizedUrl, category, isFavorite ->
+            onSave = { name, normalizedUrl, category, isFavorite, preferredUserAgent ->
                 val target = editingWebsite
                 if (target == null) {
                     viewModel.addWebsite(
@@ -281,6 +289,7 @@ fun TvAppRoot() {
                         rawUrl = normalizedUrl,
                         category = category,
                         isFavorite = isFavorite,
+                        preferredUserAgent = preferredUserAgent,
                     )
                 } else {
                     viewModel.updateWebsite(
@@ -289,6 +298,7 @@ fun TvAppRoot() {
                         rawUrl = normalizedUrl,
                         category = category,
                         isFavorite = isFavorite,
+                        preferredUserAgent = preferredUserAgent,
                     )
                 }
                 showAddEditDialog = false

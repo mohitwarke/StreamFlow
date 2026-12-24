@@ -24,7 +24,8 @@ import com.streamflow.app.ui.theme.StreamFlowColors
 @Composable
 fun TvFavoritesScreen(
     favorites: List<WebsiteItem>,
-    onSelectWebsite: (WebsiteItem) -> Unit,
+    onOpenWebsite: (WebsiteItem) -> Unit,
+    onShowWebsiteOptions: (WebsiteItem) -> Unit,
     onBrowseWebsites: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -77,7 +78,8 @@ fun TvFavoritesScreen(
                     rows[rowIndex].forEach { website ->
                         TvWebsiteCard(
                             website = website,
-                            onClick = { onSelectWebsite(website) },
+                            onClick = { onOpenWebsite(website) },
+                            onLongClick = { onShowWebsiteOptions(website) },
                         )
                     }
                 }

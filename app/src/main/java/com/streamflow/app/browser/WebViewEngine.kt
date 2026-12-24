@@ -19,6 +19,7 @@ import android.webkit.WebViewClient
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.DevicePerformanceDetector
 import com.streamflow.app.data.model.BrowserPreferences
+import com.streamflow.app.data.model.UserAgentMode
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +30,7 @@ class WebViewEngine(
     context: Context,
     private val formFactor: DeviceFormFactor,
     private val preferences: BrowserPreferences,
+    private val userAgentOverride: UserAgentMode?,
     private val fullscreenController: FullscreenVideoController?,
     private val onPageVisited: (title: String, url: String) -> Unit,
 ) : BrowserEngine {
@@ -73,7 +75,7 @@ class WebViewEngine(
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = !preferences.blockPopups
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString = BrowserPolicy.userAgentFor(preferences.userAgentMode)
+            userAgentString = BrowserPolicy.userAgentFor(userAgentOverride ?: preferences.userAgentMode)
         }
 
         CookieManager.getInstance().apply {
@@ -89,14 +91,18 @@ class WebViewEngine(
                 view: WebView?,
                 request: WebResourceRequest?,
             ): WebResourceResponse? {
+                val requestUrl = request?.url?.toString()
                 if (preferences.blockPopups && request != null && !request.isForMainFrame) {
-                    if (AdBlockFilter.shouldBlock(request.url?.toString())) {
+                    if (AdBlockFilter.shouldBlock(requestUrl)) {
                         return WebResourceResponse(
                             "text/plain",
                             "utf-8",
                             ByteArrayInputStream(ByteArray(0)),
                         )
                     }
+                }
+                if (ExternalPlayerLauncher.isDirectMediaUrl(requestUrl)) {
+                    _state.update { it.copy(detectedMediaUrl = requestUrl) }
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -363,6 +369,24 @@ class WebViewEngine(
             "window.__streamFlowNav && window.__streamFlowNav.mediaAction('${action.jsName}');",
             null,
         )
+    }
+
+    override fun resolveActiveVideoUrl(onResult: (String?) -> Unit) {
+        val detected = _state.value.detectedMediaUrl
+        if (detected != null) {
+            onResult(detected)
+            return
+        }
+        if (isDestroyed) {
+            onResult(null)
+            return
+        }
+        webView.evaluateJavascript(
+            "(function(){ var v=document.querySelector('video'); return (v && (v.currentSrc || v.src)) || ''; })();",
+        ) { raw ->
+            val cleaned = raw?.trim('"')?.takeIf { BrowserPolicy.isNavigationAllowed(it) }
+            onResult(cleaned)
+        }
     }
 
     override fun destroy() {

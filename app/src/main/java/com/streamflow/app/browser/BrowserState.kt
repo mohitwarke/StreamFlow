@@ -1,5 +1,7 @@
 package com.streamflow.app.browser
 
+import com.streamflow.app.data.model.UserAgentMode
+
 enum class SpatialDirection(val jsName: String) {
     UP("up"),
     DOWN("down"),
@@ -17,6 +19,7 @@ data class BrowserLaunchRequest(
     val websiteId: String?,
     val title: String,
     val url: String,
+    val preferredUserAgent: UserAgentMode? = null,
 )
 
 data class BrowserState(
@@ -29,4 +32,5 @@ data class BrowserState(
     val isFullscreenVideo: Boolean = false,
     val renderProcessCrashed: Boolean = false,
     val errorMessage: String? = null,
+    val detectedMediaUrl: String? = null,
 )

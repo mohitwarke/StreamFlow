@@ -100,6 +100,7 @@ private class FakeWebsiteRepository : WebsiteRepository {
         rawUrl: String,
         category: WebsiteCategory,
         isFavorite: Boolean,
+        preferredUserAgent: UserAgentMode?,
     ): Result<WebsiteItem> {
         val item = WebsiteItem(
             id = "id-${websites.value.size + 1}",
@@ -107,6 +108,7 @@ private class FakeWebsiteRepository : WebsiteRepository {
             url = if (rawUrl.startsWith("http")) rawUrl else "https://$rawUrl",
             category = category,
             isFavorite = isFavorite,
+            preferredUserAgent = preferredUserAgent,
         )
         websites.value = listOf(item) + websites.value
         return Result.success(item)
@@ -118,12 +120,14 @@ private class FakeWebsiteRepository : WebsiteRepository {
         rawUrl: String,
         category: WebsiteCategory,
         isFavorite: Boolean,
+        preferredUserAgent: UserAgentMode?,
     ): Result<WebsiteItem> {
         val updated = websites.value.first { it.id == id }.copy(
             name = name,
             url = rawUrl,
             category = category,
             isFavorite = isFavorite,
+            preferredUserAgent = preferredUserAgent,
         )
         websites.value = websites.value.map { if (it.id == id) updated else it }
         return Result.success(updated)

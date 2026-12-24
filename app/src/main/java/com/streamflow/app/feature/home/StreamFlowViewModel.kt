@@ -74,6 +74,7 @@ class StreamFlowViewModel(
         rawUrl: String,
         category: WebsiteCategory,
         isFavorite: Boolean,
+        preferredUserAgent: UserAgentMode? = null,
     ) {
         viewModelScope.launch {
             websiteRepository.addWebsite(
@@ -81,6 +82,7 @@ class StreamFlowViewModel(
                 rawUrl = rawUrl,
                 category = category,
                 isFavorite = isFavorite,
+                preferredUserAgent = preferredUserAgent,
             ).onSuccess { added ->
                 statusMessage.value = "Added ${added.name}"
             }.onFailure { error ->
@@ -95,6 +97,7 @@ class StreamFlowViewModel(
         rawUrl: String,
         category: WebsiteCategory,
         isFavorite: Boolean,
+        preferredUserAgent: UserAgentMode? = null,
     ) {
         viewModelScope.launch {
             websiteRepository.updateWebsite(
@@ -103,6 +106,7 @@ class StreamFlowViewModel(
                 rawUrl = rawUrl,
                 category = category,
                 isFavorite = isFavorite,
+                preferredUserAgent = preferredUserAgent,
             ).onSuccess { updated ->
                 statusMessage.value = "Updated ${updated.name}"
             }.onFailure { error ->
