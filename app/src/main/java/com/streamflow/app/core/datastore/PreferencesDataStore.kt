@@ -35,6 +35,7 @@ class PreferencesDataStore(
         DeviceFormFactor.TV -> UserAgentMode.DESKTOP
         DeviceFormFactor.MOBILE -> UserAgentMode.MOBILE
     }
+    private val defaultTvPerformanceMode = defaultFormFactor == DeviceFormFactor.TV
 
     val preferencesFlow: Flow<BrowserPreferences> = context.streamFlowDataStore.data
         .catch { exception ->
@@ -51,6 +52,7 @@ class PreferencesDataStore(
                 userAgentMode = userAgent,
                 blockPopups = prefs[KEY_BLOCK_POPUPS] ?: true,
                 clearCacheOnExit = prefs[KEY_CLEAR_CACHE_ON_EXIT] ?: false,
+                tvPerformanceMode = prefs[KEY_TV_PERFORMANCE_MODE] ?: defaultTvPerformanceMode,
             )
         }
 
@@ -72,6 +74,12 @@ class PreferencesDataStore(
         }
     }
 
+    suspend fun setTvPerformanceMode(enabled: Boolean) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_TV_PERFORMANCE_MODE] = enabled
+        }
+    }
+
     override suspend fun isPreloadedSeeded(): Boolean {
         return context.streamFlowDataStore.data
             .catch { emit(emptyPreferences()) }
@@ -89,6 +97,7 @@ class PreferencesDataStore(
         private val KEY_USER_AGENT_MODE = stringPreferencesKey("user_agent_mode")
         private val KEY_BLOCK_POPUPS = booleanPreferencesKey("block_popups")
         private val KEY_CLEAR_CACHE_ON_EXIT = booleanPreferencesKey("clear_cache_on_exit")
+        private val KEY_TV_PERFORMANCE_MODE = booleanPreferencesKey("tv_performance_mode")
         private val KEY_PRELOADED_SEEDED = booleanPreferencesKey("preloaded_seeded")
     }
 }

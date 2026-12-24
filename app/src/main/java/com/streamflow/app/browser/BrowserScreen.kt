@@ -59,6 +59,7 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import coil.Coil
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.core.common.UrlValidator
@@ -104,6 +105,8 @@ fun BrowserScreen(
     val isRecoveryVisible = browserState.renderProcessCrashed || browserState.errorMessage != null
 
     LaunchedEffect(engine, request.url) {
+        // Free Coil's in-memory favicon cache before loading heavy web video on 2 GB RAM TVs.
+        Coil.imageLoader(context).memoryCache?.clear()
         engine.loadUrl(request.url)
     }
 

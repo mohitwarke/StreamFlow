@@ -42,6 +42,9 @@ class WebViewEngine(
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
         setBackgroundColor(0xFF0B0E14.toInt())
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        // Prevent Android 9 from CPU-throttling the active video renderer on 2 GB RAM TVs.
+        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         isFocusable = true
         isFocusableInTouchMode = true
         configureSettings(this)
@@ -58,6 +61,11 @@ class WebViewEngine(
             loadWithOverviewMode = true
             builtInZoomControls = false
             displayZoomControls = false
+            allowFileAccess = false
+            allowContentAccess = false
+            setGeolocationEnabled(false)
+            offscreenPreRaster = false
+            cacheMode = WebSettings.LOAD_DEFAULT
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = !preferences.blockPopups
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -127,7 +135,6 @@ class WebViewEngine(
                 if (!isReload) {
                     recordVisitIfChanged(resolvedTitle, resolvedUrl)
                 }
-                injectTvNavigationIfNeeded(view)
             }
 
             override fun onReceivedError(
@@ -172,10 +179,14 @@ class WebViewEngine(
 
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 if (isDestroyed) return
+                val clamped = newProgress.coerceIn(0, 100)
+                if (clamped == _state.value.progress && (clamped < 100) == _state.value.isLoading) {
+                    return
+                }
                 _state.update { current ->
                     current.copy(
-                        progress = newProgress.coerceIn(0, 100),
-                        isLoading = newProgress < 100,
+                        progress = clamped,
+                        isLoading = clamped < 100,
                     )
                 }
             }
@@ -245,7 +256,10 @@ class WebViewEngine(
 
     private fun injectTvNavigationIfNeeded(view: WebView?) {
         if (isDestroyed || formFactor != DeviceFormFactor.TV || view == null) return
-        view.evaluateJavascript(TvSpatialNavigationScript.INJECTION_SCRIPT, null)
+        val script = TvSpatialNavigationScript.buildInjectionScript(
+            tvPerformanceMode = preferences.tvPerformanceMode,
+        )
+        view.evaluateJavascript(script, null)
     }
 
     override fun loadUrl(url: String) {
@@ -315,8 +329,11 @@ class WebViewEngine(
         if (isDestroyed) return
         webView.evaluateJavascript(
             "window.__streamFlowNav && window.__streamFlowNav.activate();",
-            null,
-        )
+        ) { rawResult ->
+            if (rawResult?.trim('"') == "input_focused") {
+                webView.requestFocus()
+            }
+        }
     }
 
     override fun dispatchMediaAction(action: MediaKeyAction) {

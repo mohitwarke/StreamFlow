@@ -1,0 +1,171 @@
+package com.streamflow.app.feature.home
+
+import com.streamflow.app.data.model.BrowserPreferences
+import com.streamflow.app.data.model.HistoryEntry
+import com.streamflow.app.data.model.UserAgentMode
+import com.streamflow.app.data.model.WebsiteCategory
+import com.streamflow.app.data.model.WebsiteItem
+import com.streamflow.app.data.repository.PreferencesRepository
+import com.streamflow.app.data.repository.WebsiteRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class StreamFlowViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setup() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun websiteCrudAndPreferencesUpdateUiState() = runTest {
+        val websiteRepo = FakeWebsiteRepository()
+        val prefsRepo = FakePreferencesRepository()
+        val viewModel = StreamFlowViewModel(websiteRepo, prefsRepo)
+
+        val collectJob = backgroundScope.launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        assertTrue(websiteRepo.preloadedCalled)
+
+        viewModel.addWebsite("CineJoy", "cinejoy.pk", WebsiteCategory.STREAMING, isFavorite = false)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.websites.size)
+        assertEquals("Added CineJoy", viewModel.uiState.value.statusMessage)
+
+        val site = viewModel.uiState.value.websites.first()
+        viewModel.toggleFavorite(site)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.websites.first().isFavorite)
+
+        viewModel.recordPageVisit(site.id, site.name, site.url)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.history.size)
+
+        viewModel.toggleUserAgentMode()
+        viewModel.toggleBlockPopups()
+        viewModel.toggleClearCacheOnExit()
+        advanceUntilIdle()
+
+        val prefs = viewModel.uiState.value.preferences
+        assertEquals(UserAgentMode.MOBILE, prefs.userAgentMode)
+        assertFalse(prefs.blockPopups)
+        assertTrue(prefs.clearCacheOnExit)
+
+        viewModel.clearHistory()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.history.isEmpty())
+
+        collectJob.cancel()
+    }
+}
+
+private class FakeWebsiteRepository : WebsiteRepository {
+    var preloadedCalled = false
+    private val websites = MutableStateFlow<List<WebsiteItem>>(emptyList())
+    private val history = MutableStateFlow<List<HistoryEntry>>(emptyList())
+
+    override fun observeWebsites(): Flow<List<WebsiteItem>> = websites
+    override fun observeHistory(limit: Int): Flow<List<HistoryEntry>> = history
+
+    override suspend fun ensurePreloadedWebsites() {
+        preloadedCalled = true
+    }
+
+    override suspend fun addWebsite(
+        name: String,
+        rawUrl: String,
+        category: WebsiteCategory,
+        isFavorite: Boolean,
+    ): Result<WebsiteItem> {
+        val item = WebsiteItem(
+            id = "id-${websites.value.size + 1}",
+            name = name,
+            url = if (rawUrl.startsWith("http")) rawUrl else "https://$rawUrl",
+            category = category,
+            isFavorite = isFavorite,
+        )
+        websites.value = listOf(item) + websites.value
+        return Result.success(item)
+    }
+
+    override suspend fun updateWebsite(
+        id: String,
+        name: String,
+        rawUrl: String,
+        category: WebsiteCategory,
+        isFavorite: Boolean,
+    ): Result<WebsiteItem> {
+        val updated = websites.value.first { it.id == id }.copy(
+            name = name,
+            url = rawUrl,
+            category = category,
+            isFavorite = isFavorite,
+        )
+        websites.value = websites.value.map { if (it.id == id) updated else it }
+        return Result.success(updated)
+    }
+
+    override suspend fun deleteWebsite(id: String) {
+        websites.value = websites.value.filterNot { it.id == id }
+    }
+
+    override suspend fun setFavorite(id: String, isFavorite: Boolean) {
+        websites.value = websites.value.map { if (it.id == id) it.copy(isFavorite = isFavorite) else it }
+    }
+
+    override suspend fun recordVisit(websiteId: String?, title: String, url: String) {
+        history.value = listOf(
+            HistoryEntry("h-${history.value.size + 1}", websiteId, title, url, 1_000L),
+        ) + history.value.filterNot { it.url == url }
+    }
+
+    override suspend fun clearHistory() {
+        history.value = emptyList()
+    }
+}
+
+private class FakePreferencesRepository : PreferencesRepository {
+    private val prefs = MutableStateFlow(BrowserPreferences())
+
+    override fun observePreferences(): Flow<BrowserPreferences> = prefs
+
+    override suspend fun setUserAgentMode(mode: UserAgentMode) {
+        prefs.value = prefs.value.copy(userAgentMode = mode)
+    }
+
+    override suspend fun setBlockPopups(enabled: Boolean) {
+        prefs.value = prefs.value.copy(blockPopups = enabled)
+    }
+
+    override suspend fun setClearCacheOnExit(enabled: Boolean) {
+        prefs.value = prefs.value.copy(clearCacheOnExit = enabled)
+    }
+
+    override suspend fun setTvPerformanceMode(enabled: Boolean) {
+        prefs.value = prefs.value.copy(tvPerformanceMode = enabled)
+    }
+}

@@ -192,6 +192,18 @@ class StreamFlowViewModel(
         }
     }
 
+    fun toggleTvPerformanceMode() {
+        viewModelScope.launch {
+            val next = !uiState.value.preferences.tvPerformanceMode
+            preferencesRepository.setTvPerformanceMode(next)
+            statusMessage.value = if (next) {
+                "TV Performance Mode enabled (reduces GPU blur/animation load)"
+            } else {
+                "TV Performance Mode disabled"
+            }
+        }
+    }
+
     fun postStatusMessage(message: String) {
         statusMessage.value = message
     }

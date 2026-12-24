@@ -107,6 +107,13 @@ class LocalWebsiteRepositoryTest {
         assertEquals(1, history.size)
         assertEquals("https://cinejoy.pk/movies", history.first().url)
 
+        // Repeated visit to same URL should deduplicate and move to the newest timestamp
+        currentTime = 120_000L
+        repository.recordVisit(added.id, "CineJoy HD", "https://cinejoy.pk/movies")
+        val dedupedHistory = repository.observeHistory().first()
+        assertEquals(1, dedupedHistory.size)
+        assertEquals(120_000L, dedupedHistory.first().visitedAt)
+
         repository.clearHistory()
         assertTrue(repository.observeHistory().first().isEmpty())
         assertNull(repository.observeWebsites().first().single().lastVisitedAt)
@@ -189,6 +196,10 @@ private class FakeHistoryDao : HistoryDao {
 
     override suspend fun insert(entry: HistoryEntity) {
         entries.value = entries.value.filterNot { it.id == entry.id } + entry
+    }
+
+    override suspend fun deleteByUrl(url: String) {
+        entries.value = entries.value.filterNot { it.url == url }
     }
 
     override suspend fun clearAll() {

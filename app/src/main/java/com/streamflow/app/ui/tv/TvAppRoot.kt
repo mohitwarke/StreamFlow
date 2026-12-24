@@ -203,6 +203,7 @@ fun TvAppRoot() {
                         onToggleUserAgent = { viewModel.toggleUserAgentMode() },
                         onToggleBlockPopups = { viewModel.toggleBlockPopups() },
                         onToggleClearCacheOnExit = { viewModel.toggleClearCacheOnExit() },
+                        onToggleTvPerformanceMode = { viewModel.toggleTvPerformanceMode() },
                         onRequestClearHistory = {
                             pendingConfirmation = PendingConfirmation.ClearHistory
                         },

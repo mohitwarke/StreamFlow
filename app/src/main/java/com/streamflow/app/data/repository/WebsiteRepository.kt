@@ -159,6 +159,8 @@ class LocalWebsiteRepository(
         if (websiteId != null) {
             websiteDao.updateLastVisited(websiteId, now)
         }
+        // Deduplicate by URL so repeated visits move cleanly to the top of History.
+        historyDao.deleteByUrl(url)
         historyDao.insert(
             HistoryEntity(
                 id = UUID.randomUUID().toString(),

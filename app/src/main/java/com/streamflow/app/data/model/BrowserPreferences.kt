@@ -9,4 +9,5 @@ data class BrowserPreferences(
     val userAgentMode: UserAgentMode = UserAgentMode.DESKTOP,
     val blockPopups: Boolean = true,
     val clearCacheOnExit: Boolean = false,
+    val tvPerformanceMode: Boolean = true,
 )

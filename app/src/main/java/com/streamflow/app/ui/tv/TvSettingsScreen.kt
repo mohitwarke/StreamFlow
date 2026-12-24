@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,6 +25,7 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.streamflow.app.BuildConfig
+import com.streamflow.app.core.common.WebViewDiagnostics
 import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.ui.theme.StreamFlowColors
 
@@ -37,6 +39,7 @@ fun TvSettingsScreen(
     onToggleUserAgent: () -> Unit,
     onToggleBlockPopups: () -> Unit,
     onToggleClearCacheOnExit: () -> Unit,
+    onToggleTvPerformanceMode: () -> Unit,
     onRequestClearHistory: () -> Unit,
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
@@ -106,6 +109,15 @@ fun TvSettingsScreen(
                 onClick = onToggleBlockPopups,
             )
         }
+        item(key = "setting-tv-perf") {
+            TvSettingsRow(
+                title = "TV Performance Mode (Low-RAM / Mali GPU)",
+                subtitle = "Disables heavy CSS blur/backdrop effects for smoother browsing & playback on 2 GB RAM TVs",
+                badgeText = if (preferences.tvPerformanceMode) "ON" else "OFF",
+                isActiveBadge = preferences.tvPerformanceMode,
+                onClick = onToggleTvPerformanceMode,
+            )
+        }
         item(key = "setting-cache-exit") {
             TvSettingsRow(
                 title = "Clear Cache on Browser Exit",
@@ -151,6 +163,7 @@ fun TvSettingsScreen(
             SettingsSectionHeader("About StreamFlow")
         }
         item(key = "setting-about-card") {
+            val webViewInfo = remember { WebViewDiagnostics.inspect() }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -171,10 +184,17 @@ fun TvSettingsScreen(
                     fontSize = 14.sp,
                 )
                 Text(
-                    text = "Local-first TV shell • Single-WebView architecture • Cursor-free D-pad navigation",
-                    color = StreamFlowColors.Muted,
+                    text = "System WebView: ${webViewInfo.summary}",
+                    color = if (webViewInfo.isOutdatedForModernSpas) StreamFlowColors.Danger else StreamFlowColors.Muted,
                     fontSize = 13.sp,
                 )
+                if (webViewInfo.isOutdatedForModernSpas) {
+                    Text(
+                        text = "Tip: Update Android System WebView on this TV for best compatibility with modern streaming sites.",
+                        color = StreamFlowColors.Danger,
+                        fontSize = 12.sp,
+                    )
+                }
             }
         }
     }

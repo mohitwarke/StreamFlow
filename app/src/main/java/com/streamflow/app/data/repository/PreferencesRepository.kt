@@ -10,6 +10,7 @@ interface PreferencesRepository {
     suspend fun setUserAgentMode(mode: UserAgentMode)
     suspend fun setBlockPopups(enabled: Boolean)
     suspend fun setClearCacheOnExit(enabled: Boolean)
+    suspend fun setTvPerformanceMode(enabled: Boolean)
 }
 
 class LocalPreferencesRepository(
@@ -28,5 +29,9 @@ class LocalPreferencesRepository(
 
     override suspend fun setClearCacheOnExit(enabled: Boolean) {
         dataStore.setClearCacheOnExit(enabled)
+    }
+
+    override suspend fun setTvPerformanceMode(enabled: Boolean) {
+        dataStore.setTvPerformanceMode(enabled)
     }
 }

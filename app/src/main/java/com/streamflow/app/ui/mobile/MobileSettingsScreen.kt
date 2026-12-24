@@ -16,12 +16,14 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.streamflow.app.BuildConfig
+import com.streamflow.app.core.common.WebViewDiagnostics
 import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.ui.theme.StreamFlowColors
 
@@ -130,6 +132,7 @@ fun MobileSettingsScreen(
 
         item(key = "sec-about") { MobileSettingsHeader("About StreamFlow") }
         item(key = "row-about") {
+            val webViewInfo = remember { WebViewDiagnostics.inspect() }
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
@@ -150,6 +153,11 @@ fun MobileSettingsScreen(
                         text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • Smartphone Mode",
                         color = StreamFlowColors.Muted,
                         fontSize = 13.sp,
+                    )
+                    Text(
+                        text = "System WebView: ${webViewInfo.summary}",
+                        color = if (webViewInfo.isOutdatedForModernSpas) StreamFlowColors.Danger else StreamFlowColors.Muted,
+                        fontSize = 12.sp,
                     )
                 }
             }

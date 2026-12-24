@@ -104,7 +104,7 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Current Phase**: **Phase 5 — Smartphone UI Adaptation / Universal APK Completion (Complete & Verified — `v0.2.0`, `versionCode = 2`)**; ready for **Phase 6 — Testing, Optimization & Hisense A71F Validation**.
+- **Current Phase**: **Phase 6 — Testing, Optimization & Hisense A71F Validation (`v0.3.1`, `versionCode = 4`)** — TV performance optimizations (zero-idle on-demand spatial nav, `RENDERER_PRIORITY_IMPORTANT`, TV Performance Mode GPU blur reduction, Coil RAM trim on browser entry), WebView diagnostics, history deduplication, unit tests, Android Lint, and R8 release shrinking (`3.1 MB` universal APK) complete; ready for physical Hisense A71F validation and **Phase 7 — Release Preparation**.
 - **Locked Product & Architecture Decisions**:
   - **Single Universal APK**: One APK supports both Android TV and smartphones via runtime `DeviceFormFactor` detection (`UiModeManager` + `FEATURE_LEANBACK`).
   - **Cursor-Free TV Navigation**: Netflix/Prime-style D-pad navigation on native screens and JS Spatial Navigation (focus ring + `MutationObserver` for SPAs, **no visible mouse cursor**) inside WebView pages, plus TV remote media-key forwarding.
@@ -112,11 +112,13 @@ StreamFlow/
   - **Representative Test Site**: `https://cinejoy.pk/` (inspected and confirmed to be a SvelteKit SPA using ES modules, client-side routing, and `/service-worker.js` — tracked via `doUpdateVisitedHistory` and `MutationObserver`).
   - **Build Toolchain**: Requires **JDK 17+** (verified with OpenJDK 21); APK targets `minSdk = 28` (Android 9) and `compileSdk = 35`.
 - **Completed**:
-  - **Phase 1 — Foundation**: Gradle 8.9 wrapper, version catalog, universal `AndroidManifest.xml`, `DeviceFormFactor.kt`, `StreamFlowTheme.kt`, `StreamFlowDestination.kt`, `MainActivity.kt`, app icon, `320x180` TV banner.
-  - **Phase 2 — Android TV Native UI**: Coil Compose (`2.7.0`) bounded cache, `UrlValidator.kt`, models, and full Android TV UI (`TvAppRoot`, `TvHomeScreen`, `TvWebsitesScreen`, `TvFavoritesScreen`, `TvHistoryScreen`, `TvSettingsScreen`, `TvWebsiteDialog`, `WebsiteCard`) with `LazyColumn`/`LazyRow` and `focusRestorer()` D-pad navigation.
-  - **Phase 3 — Website Management (Shared Data Layer)**: Room (`2.6.1` + KSP), DataStore Preferences (`1.1.1`), `PreloadedWebsites` (including `https://cinejoy.pk/`), `WebsiteRepository`, `PreferencesRepository`, `AppContainer`, `StreamFlowViewModel`, and `LocalWebsiteRepositoryTest`.
-  - **Phase 4 — Browser Integration (TV-Hardened WebView Core)**: `BrowserEngine`, `WebViewEngine`, `BrowserPolicy`, `TvSpatialNavigationScript`, `FullscreenVideoController`, `BrowserScreen`, fullscreen media-key forwarding, and `BrowserPolicyTest`.
-  - **Phase 5 — Smartphone UI Adaptation (`v0.2.0`, `versionCode = 2`)**:
-    - Material 3 smartphone screens reusing `StreamFlowViewModel`: `MobileAppRoot`, `MobileHomeScreen`, `MobileWebsitesScreen` (with search & category filters), `MobileFavoritesScreen`, `MobileHistoryScreen`, `MobileSettingsScreen`, and `MobileWebsiteComponents` (adaptive 2-column portrait / 3-column landscape layout, touch Add/Edit dialog with `https://` auto-prepend & quick suffix chips, confirmation dialogs).
-    - Compact touch-friendly top toolbar in `BrowserScreen` for `DeviceFormFactor.MOBILE` (hides automatically during fullscreen video).
-- **Next Implementation Milestone**: **Phase 6 — Testing, Optimization & Hisense A71F Validation** (real device/emulator testing of `cinejoy.pk` and other sites, RAM/memory profiling on Hisense A71F 2 GB RAM, bug fixes).
+  - **Phase 1–5**: Full universal Android TV + Smartphone app (Gradle 8.9, Coil bounded cache, Room + DataStore, `StreamFlowViewModel`, TV & Mobile Material 3 UI, `WebViewEngine` with spatial D-pad navigation, fullscreen video, crash recovery, and pop-up/`intent://` blocking).
+  - **Phase 6 — Testing & Optimization (`v0.3.0`, `versionCode = 3`)**:
+    - `WebViewDiagnostics.kt`: Reports installed Android System WebView version in TV and Smartphone Settings (flagging versions older than Chrome 90 for Android 9 TVs).
+    - History deduplication by URL in `HistoryDao` / `LocalWebsiteRepository`.
+    - WebView security hardening (`allowFileAccess = false`, `allowContentAccess = false`, `setGeolocationEnabled(false)`) and TV search `<input>`/`<textarea>` IME focus activation.
+    - Expanded JVM unit test suite (`UrlValidatorTest`, `LocalWebsiteRepositoryTest`, `BrowserPolicyTest`, `StreamFlowViewModelTest`).
+    - Verified `lintDebug`, `lintVitalRelease`, `testDebugUnitTest`, `assembleDebug`, and R8-shrunk `assembleRelease` (**3.1 MB** universal APK).
+- **Pending Hardware Validation & Next Milestone**:
+  - Sideload `v0.3.0` (`app-debug.apk` or signed release APK) on Android TV Emulator / Hisense A71F and run the `docs/TESTING_STRATEGY.md` checklist (`cinejoy.pk` playback, `adb shell dumpsys meminfo com.streamflow.app`).
+  - **Phase 7 — Release Preparation**: Release signing configuration, upgrade test, and final `v1.0.0` signed universal APK.
