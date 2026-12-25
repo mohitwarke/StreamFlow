@@ -80,8 +80,9 @@ import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.core.common.UrlValidator
 import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.player.NativeVideoPlayerScreen
+import com.streamflow.app.ui.components.UniversalActionButton
+import com.streamflow.app.ui.components.UniversalDialogRow
 import com.streamflow.app.ui.theme.StreamFlowColors
-import com.streamflow.app.ui.tv.TvActionButton
 import kotlinx.coroutines.delay
 
 @Composable
@@ -137,9 +138,15 @@ fun BrowserScreen(
         }
     }
 
+    LaunchedEffect(isToolbarVisible, isPointerMode, activeNativeStream) {
+        if (isToolbarVisible || isPointerMode || activeNativeStream != null) {
+            engine.hideSpatialFocusRing()
+        }
+        engine.setWebViewVisible(activeNativeStream == null)
+    }
+
     LaunchedEffect(isPointerMode, webViewSize) {
         if (isPointerMode) {
-            engine.hideSpatialFocusRing()
             if (pointerX == 0f && pointerY == 0f && webViewSize.width > 0 && webViewSize.height > 0) {
                 pointerX = webViewSize.width * 0.5f
                 pointerY = webViewSize.height * 0.5f
@@ -487,10 +494,15 @@ fun BrowserScreen(
         }
 
         if (formFactor == DeviceFormFactor.MOBILE && !browserState.isFullscreenVideo && !isRecoveryVisible && activeNativeStream == null) {
+            val streamReady = browserState.detectedMediaStream != null
             SmallFloatingActionButton(
                 onClick = { isToolbarVisible = !isToolbarVisible },
-                containerColor = StreamFlowColors.Surface.copy(alpha = 0.78f),
-                contentColor = StreamFlowColors.OnSurface,
+                containerColor = if (streamReady) {
+                    StreamFlowColors.Primary.copy(alpha = 0.90f)
+                } else {
+                    StreamFlowColors.Surface.copy(alpha = 0.78f)
+                },
+                contentColor = if (streamReady) StreamFlowColors.OnPrimary else StreamFlowColors.OnSurface,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -841,9 +853,10 @@ private fun ExternalPlayerPickerDialog(
     ) {
         Column(
             modifier = Modifier
-                .widthIn(min = 380.dp, max = 480.dp)
+                .widthIn(min = 320.dp, max = 460.dp)
+                .padding(horizontal = 16.dp)
                 .background(StreamFlowColors.Surface, RoundedCornerShape(16.dp))
-                .padding(24.dp),
+                .padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -859,69 +872,23 @@ private fun ExternalPlayerPickerDialog(
             )
 
             players.forEachIndexed { index, player ->
-                Surface(
+                UniversalDialogRow(
+                    title = player.label,
+                    subtitle = player.packageName,
                     onClick = { onSelectPlayer(player) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier),
-                    shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(10.dp)),
-                    colors = ClickableSurfaceDefaults.colors(
-                        containerColor = StreamFlowColors.Background,
-                        focusedContainerColor = StreamFlowColors.Primary,
-                        contentColor = StreamFlowColors.OnSurface,
-                        focusedContentColor = StreamFlowColors.OnPrimary,
-                    ),
-                    border = ClickableSurfaceDefaults.border(
-                        border = Border(
-                            border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
-                            shape = RoundedCornerShape(10.dp),
-                        ),
-                        focusedBorder = Border(
-                            border = BorderStroke(2.dp, StreamFlowColors.FocusBorder),
-                            shape = RoundedCornerShape(10.dp),
-                        ),
-                    ),
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Text(
-                            text = player.label,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = player.packageName,
-                            fontSize = 12.sp,
-                        )
-                    }
-                }
+                )
             }
 
-            Surface(
+            UniversalDialogRow(
+                title = "Other Video App (System Chooser)",
                 onClick = { onSelectPlayer(null) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(if (players.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier),
-                shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(10.dp)),
-                colors = ClickableSurfaceDefaults.colors(
-                    containerColor = StreamFlowColors.SurfaceVariant,
-                    focusedContainerColor = StreamFlowColors.Primary,
-                    contentColor = StreamFlowColors.OnSurface,
-                    focusedContentColor = StreamFlowColors.OnPrimary,
-                ),
-                border = ClickableSurfaceDefaults.border(
-                    focusedBorder = Border(
-                        border = BorderStroke(2.dp, StreamFlowColors.FocusBorder),
-                        shape = RoundedCornerShape(10.dp),
-                    ),
-                ),
-            ) {
-                Text(
-                    text = "Other Video App (System Chooser)",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                )
-            }
+            )
         }
     }
 }
@@ -1010,13 +977,13 @@ private fun BrowserRecoveryOverlay(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.padding(top = 8.dp),
             ) {
-                TvActionButton(
+                UniversalActionButton(
                     label = primaryLabel,
                     isPrimary = true,
                     onClick = onPrimaryClick,
                     modifier = Modifier.focusRequester(primaryFocusRequester),
                 )
-                TvActionButton(
+                UniversalActionButton(
                     label = "Return Home",
                     isPrimary = false,
                     onClick = onHomeClick,

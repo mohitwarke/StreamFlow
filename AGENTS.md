@@ -104,7 +104,7 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Current Phase**: **Phase 7 — Release Preparation (`v0.7.0`, `versionCode = 10`)** — Hybrid TV navigation (Smart D-pad default + On-Demand Pointer Mode via native `MotionEvent` for Cloudflare/cross-origin iframes), in-app hardware `SurfaceView` AndroidX Media3 / ExoPlayer (`NativeVideoPlayerScreen` with live WebView Cookie/Referer/Origin forwarding, Quality & Captions selectors, 2 GB RAM buffer tuning, and D-pad seeking), custom high-contrast AMOLED External Player picker dialog, pause blue-box fix, and signed `4.7 MB` universal release APK complete.
+- **Current Phase**: **Phase 7 — Release Preparation (`v0.7.1`, `versionCode = 11`)** — Fixed touch + D-pad universal controls (`UniversalControls.kt`), bounded responsive ExoPlayer UI (`NativeVideoPlayerScreen` with interactive scrubber, Quality, Audio tracks, Captions, Playback Speed, Fit/Zoom/Stretch aspect ratio, immersive bars, zero-recomposition idle playback, and WebView hidden while native player is active), eliminated D-pad focus ghosting and unlocked web player bottom-bar controls, fixed SPA movie-switch stale stream URL bug, and verified signed `4.7 MB` universal release APK. Evaluating `Plan2.md` for next-generation native-first roadmap.
 - **Locked Product & Architecture Decisions**:
   - **Single Universal APK**: One APK supports both Android TV and smartphones via runtime `DeviceFormFactor` detection (`UiModeManager` + `FEATURE_LEANBACK`).
   - **Cursor-Free TV Navigation**: Netflix/Prime-style D-pad navigation on native screens and JS Spatial Navigation (focus ring + `MutationObserver` for SPAs, **no visible mouse cursor**) inside WebView pages, plus TV remote media-key forwarding.

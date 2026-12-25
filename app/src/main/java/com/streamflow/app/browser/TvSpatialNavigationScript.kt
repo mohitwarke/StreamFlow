@@ -48,6 +48,9 @@ object TvSpatialNavigationScript {
                 style.textContent = [
                   $perfCss
                   'html, body { cursor: none !important; }',
+                  '*:not(input):not(textarea):focus, *:not(input):not(textarea):focus-visible {',
+                  '  outline: none !important;',
+                  '}',
                   '#__streamflow_focus_ring {',
                   '  position: fixed !important;',
                   '  left: 0 !important;',
@@ -132,6 +135,11 @@ object TvSpatialNavigationScript {
                 ring.style.display = 'none';
               }
 
+              function resetFocus() {
+                currentEl = null;
+                hideRing();
+              }
+
               function formatTime(sec) {
                 if (!isFinite(sec) || sec < 0) return '0:00';
                 var s = Math.floor(sec);
@@ -160,27 +168,18 @@ object TvSpatialNavigationScript {
                 }, 1400);
               }
 
-              function findDominantVideo() {
-                var videos = document.querySelectorAll('video');
-                var vw = window.innerWidth || 1280;
-                var vh = window.innerHeight || 720;
-                for (var i = 0; i < videos.length; i++) {
-                  var v = videos[i];
-                  var r = v.getBoundingClientRect();
-                  if (document.fullscreenElement || (r.width >= vw * 0.65 && r.height >= vh * 0.55)) {
-                    return v;
-                  }
-                }
-                return null;
-              }
-
               function updateRing() {
                 var ring = ensureRing();
-                if (document.fullscreenElement || findDominantVideo()) {
+                if (document.fullscreenElement) {
                   ring.style.display = 'none';
                   return;
                 }
                 if (!currentEl || !currentEl.isConnected) {
+                  ring.style.display = 'none';
+                  return;
+                }
+                // Never draw a giant blue box over a <video> surface itself; draw cleanly on buttons/cards/controls.
+                if (currentEl.tagName === 'VIDEO') {
                   ring.style.display = 'none';
                   return;
                 }
@@ -438,10 +437,11 @@ object TvSpatialNavigationScript {
 
               function move(direction) {
                 ensureRing();
-                // During dominant/fullscreen video playback (playing or paused), Left/Right smoothly seek -10s/+10s
-                // and keep the focus ring hidden so no blue box ever covers the movie.
-                var dominantVideo = findDominantVideo();
-                if (dominantVideo && (direction === 'left' || direction === 'right')) {
+                // Only seek on Left/Right when focus is directly on the <video> surface or in DOM fullscreen.
+                // Pressing Up/Down moves cleanly onto the player's bottom controls (Quality, CC, Volume, Fullscreen)
+                // where Left/Right navigates between those buttons normally!
+                if ((document.fullscreenElement || (currentEl && currentEl.tagName === 'VIDEO')) &&
+                    (direction === 'left' || direction === 'right')) {
                   hideRing();
                   mediaAction(direction === 'right' ? 'fast_forward' : 'rewind');
                   return 'video_seeked';
@@ -544,6 +544,7 @@ object TvSpatialNavigationScript {
                 installed: true,
                 ensureRing: ensureRing,
                 hideRing: hideRing,
+                resetFocus: resetFocus,
                 move: move,
                 activate: activate,
                 mediaAction: mediaAction

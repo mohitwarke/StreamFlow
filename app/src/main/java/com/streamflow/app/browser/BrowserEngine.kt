@@ -18,6 +18,7 @@ interface BrowserEngine {
     fun navigateSpatial(direction: SpatialDirection, onAtTopEdge: () -> Unit = {})
     fun activateFocusedElement()
     fun hideSpatialFocusRing()
+    fun setWebViewVisible(visible: Boolean)
     fun dispatchNativeTap(x: Float, y: Float)
     fun scrollWebViewBy(dx: Int, dy: Int)
     fun dispatchMediaAction(action: MediaKeyAction)

@@ -183,13 +183,19 @@ class WebViewEngine(
                 if (isDestroyed) return
                 val resolvedUrl = url ?: return
                 val resolvedTitle = view?.title?.takeIf { it.isNotBlank() } ?: resolvedUrl
+                val urlChanged = resolvedUrl != _state.value.currentUrl
                 _state.update { current ->
                     current.copy(
                         currentUrl = resolvedUrl,
                         pageTitle = resolvedTitle,
+                        // Clear stale detected stream when an SPA navigates to a different movie/page.
+                        detectedMediaStream = if (urlChanged) null else current.detectedMediaStream,
                         canGoBack = view?.canGoBack() ?: current.canGoBack,
                         canGoForward = view?.canGoForward() ?: current.canGoForward,
                     )
+                }
+                if (urlChanged) {
+                    view?.evaluateJavascript("window.__streamFlowNav && window.__streamFlowNav.resetFocus();", null)
                 }
                 if (!isReload) {
                     recordVisitIfChanged(resolvedTitle, resolvedUrl)
@@ -441,6 +447,11 @@ class WebViewEngine(
     override fun hideSpatialFocusRing() {
         if (isDestroyed) return
         webView.evaluateJavascript("window.__streamFlowNav && window.__streamFlowNav.hideRing();", null)
+    }
+
+    override fun setWebViewVisible(visible: Boolean) {
+        if (isDestroyed) return
+        webView.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
     override fun dispatchNativeTap(x: Float, y: Float) {
