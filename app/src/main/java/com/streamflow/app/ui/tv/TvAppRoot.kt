@@ -316,6 +316,7 @@ fun TvAppRoot() {
                         nativeSources = uiState.nativeSources,
                         tmdbApiKey = uiState.preferences.tmdbApiKey,
                         isLoading = uiState.isLoadingCatalog,
+                        catalogError = uiState.catalogError,
                         onSelectContent = { selectedNativeContent = it },
                         onRefresh = { viewModel.refreshNativeCatalog() },
                         onSaveTmdbApiKey = { viewModel.saveTmdbApiKey(it) },

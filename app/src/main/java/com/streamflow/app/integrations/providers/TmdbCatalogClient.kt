@@ -11,8 +11,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+data class TmdbFetchResult(
+    val items: List<StreamContent>,
+    val errorMessage: String? = null,
+)
+
 /**
  * Lightweight, zero-extra-dependency TMDB v3 metadata client using HttpURLConnection + org.json.
+ * Supports both TMDB v3 API keys and v4 Bearer Read Access Tokens.
  * Uses bounded w342 poster & w780 backdrop sizes so 2 GB RAM Android TVs stay smooth at 60 FPS.
  * API keys are supplied at runtime from local DataStore and never hardcoded in source control.
  */
@@ -23,36 +29,34 @@ object TmdbCatalogClient {
     private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w780"
     private const val MAX_ITEMS_PER_ROW = 16
 
-    suspend fun fetchDiscoverRows(apiKey: String): List<StreamContent> {
+    suspend fun fetchDiscoverRows(apiKey: String): TmdbFetchResult {
         val cleanKey = apiKey.trim()
-        if (cleanKey.isEmpty()) return emptyList()
+        if (cleanKey.isEmpty()) return TmdbFetchResult(emptyList())
 
         val results = mutableListOf<StreamContent>()
-        fetchEndpoint(
-            url = "$API_BASE/trending/all/day?api_key=$cleanKey&language=en-US",
-            category = "Trending Today",
-            forcedType = null,
-        ).let { results.addAll(it) }
+        var firstError: String? = null
 
-        fetchEndpoint(
-            url = "$API_BASE/movie/popular?api_key=$cleanKey&language=en-US&page=1",
-            category = "Popular Movies",
-            forcedType = ContentType.MOVIE,
-        ).let { results.addAll(it) }
+        val endpoints = listOf(
+            Triple("$API_BASE/trending/all/day?language=en-US", "Trending Today", null),
+            Triple("$API_BASE/movie/popular?language=en-US&page=1", "Popular Movies", ContentType.MOVIE),
+            Triple("$API_BASE/movie/top_rated?language=en-US&page=1", "Top Rated Movies", ContentType.MOVIE),
+            Triple("$API_BASE/tv/popular?language=en-US&page=1", "Popular TV Shows", ContentType.SERIES),
+        )
 
-        fetchEndpoint(
-            url = "$API_BASE/movie/top_rated?api_key=$cleanKey&language=en-US&page=1",
-            category = "Top Rated Movies",
-            forcedType = ContentType.MOVIE,
-        ).let { results.addAll(it) }
+        for ((endpoint, category, forcedType) in endpoints) {
+            val response = fetchEndpoint(endpoint, cleanKey, category, forcedType)
+            results.addAll(response.items)
+            if (response.errorMessage != null && firstError == null) {
+                firstError = response.errorMessage
+                // If auth failed (401) or host unreachable, don't stall waiting on 3 more identical timeouts.
+                if (results.isEmpty()) break
+            }
+        }
 
-        fetchEndpoint(
-            url = "$API_BASE/tv/popular?api_key=$cleanKey&language=en-US&page=1",
-            category = "Popular TV Shows",
-            forcedType = ContentType.SERIES,
-        ).let { results.addAll(it) }
-
-        return results
+        return TmdbFetchResult(
+            items = results,
+            errorMessage = if (results.isEmpty()) firstError else null,
+        )
     }
 
     suspend fun searchMulti(apiKey: String, query: String): List<StreamContent> {
@@ -61,10 +65,11 @@ object TmdbCatalogClient {
         if (cleanKey.isEmpty() || cleanQuery.length < 2) return emptyList()
         val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
         return fetchEndpoint(
-            url = "$API_BASE/search/multi?api_key=$cleanKey&language=en-US&include_adult=false&query=$encoded",
+            baseUrl = "$API_BASE/search/multi?language=en-US&include_adult=false&query=$encoded",
+            apiKey = cleanKey,
             category = "TMDB Search Results",
             forcedType = null,
-        )
+        ).items
     }
 
     suspend fun fetchYoutubeTrailerUrl(
@@ -75,9 +80,8 @@ object TmdbCatalogClient {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) return null
         val typeSegment = if (contentType == ContentType.SERIES) "tv" else "movie"
-        val json = getJson("$API_BASE/$typeSegment/$tmdbId/videos?api_key=$cleanKey&language=en-US")
-            ?: return null
-        return parseYoutubeTrailerUrl(json)
+        val (json, _) = getJson("$API_BASE/$typeSegment/$tmdbId/videos?language=en-US", cleanKey)
+        return json?.let { parseYoutubeTrailerUrl(it) }
     }
 
     internal fun parseResultsJson(
@@ -154,30 +158,54 @@ object TmdbCatalogClient {
     }
 
     private suspend fun fetchEndpoint(
-        url: String,
+        baseUrl: String,
+        apiKey: String,
         category: String,
         forcedType: ContentType?,
-    ): List<StreamContent> {
-        val json = getJson(url) ?: return emptyList()
-        return parseResultsJson(json, category, forcedType)
+    ): TmdbFetchResult {
+        val (json, error) = getJson(baseUrl, apiKey)
+        if (json == null) return TmdbFetchResult(emptyList(), error)
+        return TmdbFetchResult(parseResultsJson(json, category, forcedType), null)
     }
 
-    private suspend fun getJson(urlString: String): String? = withContext(Dispatchers.IO) {
-        var connection: HttpURLConnection? = null
-        try {
-            connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8_000
-                readTimeout = 10_000
-                setRequestProperty("Accept", "application/json")
+    private suspend fun getJson(baseUrl: String, apiKey: String): Pair<String?, String?> =
+        withContext(Dispatchers.IO) {
+            val isBearerToken = apiKey.startsWith("eyJ") || apiKey.length > 40
+            val finalUrl = if (isBearerToken) {
+                baseUrl
+            } else {
+                val sep = if (baseUrl.contains('?')) "&" else "?"
+                "$baseUrl${sep}api_key=${URLEncoder.encode(apiKey, "UTF-8")}"
             }
-            if (connection.responseCode !in 200..299) return@withContext null
-            BufferedReader(InputStreamReader(connection.inputStream)).use { reader ->
-                reader.readText()
+
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8_000
+                    readTimeout = 10_000
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "StreamFlow/1.0")
+                    if (isBearerToken) {
+                        setRequestProperty("Authorization", "Bearer $apiKey")
+                    }
+                }
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    val hint = when (code) {
+                        401 -> "TMDB rejected API key (HTTP 401). Check your key in TMDB Key settings."
+                        else -> "TMDB returned HTTP $code."
+                    }
+                    return@withContext null to hint
+                }
+                val body = BufferedReader(InputStreamReader(connection.inputStream)).use { reader ->
+                    reader.readText()
+                }
+                body to null
+            } catch (e: Exception) {
+                val reason = e.javaClass.simpleName
+                null to "Could not reach api.themoviedb.org ($reason). Some ISPs block TMDB DNS — try setting Private DNS to dns.google or 1.1.1.1."
+            } finally {
+                connection?.disconnect()
             }
-        } catch (_: Exception) {
-            null
-        } finally {
-            connection?.disconnect()
         }
-    }
 }

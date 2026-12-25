@@ -82,6 +82,7 @@ fun NativeDiscoverScreen(
     nativeSources: List<NativeSourceInfo>,
     tmdbApiKey: String,
     isLoading: Boolean,
+    catalogError: String? = null,
     onSelectContent: (StreamContent) -> Unit,
     onRefresh: () -> Unit,
     onSaveTmdbApiKey: (String) -> Unit,
@@ -232,6 +233,26 @@ fun NativeDiscoverScreen(
                         label = label,
                         isHighlighted = selectedFilter == filter,
                         onClick = { selectedFilterName = filter.name },
+                    )
+                }
+            }
+        }
+
+        if (!catalogError.isNullOrBlank()) {
+            item(key = "discover-error-banner") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(StreamFlowColors.DangerSurface)
+                        .border(1.dp, StreamFlowColors.Danger, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = catalogError,
+                        color = StreamFlowColors.Danger,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }

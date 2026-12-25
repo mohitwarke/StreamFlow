@@ -38,6 +38,7 @@ data class StreamFlowUiState(
     val nativeSources: List<NativeSourceInfo> = emptyList(),
     val nativeCatalog: List<StreamContent> = emptyList(),
     val isLoadingCatalog: Boolean = false,
+    val catalogError: String? = null,
     val preferences: BrowserPreferences = BrowserPreferences(),
     val statusMessage: String? = null,
 ) {
@@ -60,6 +61,7 @@ private data class NativeCatalogSnapshot(
     val sources: List<NativeSourceInfo> = emptyList(),
     val catalog: List<StreamContent> = emptyList(),
     val isLoading: Boolean = false,
+    val error: String? = null,
 )
 
 class StreamFlowViewModel(
@@ -71,6 +73,7 @@ class StreamFlowViewModel(
     private val statusMessage = MutableStateFlow<String?>(null)
     private val nativeCatalogItems = MutableStateFlow<List<StreamContent>>(emptyList())
     private val isLoadingCatalog = MutableStateFlow(false)
+    private val catalogError = MutableStateFlow<String?>(null)
 
     private val nativeSnapshotFlow = if (nativeCatalogRepository != null) {
         combine(
@@ -78,8 +81,9 @@ class StreamFlowViewModel(
             nativeCatalogRepository.observeNativeSources(),
             nativeCatalogItems,
             isLoadingCatalog,
-        ) { watchlist, sources, catalog, loading ->
-            NativeCatalogSnapshot(watchlist, sources, catalog, loading)
+            catalogError,
+        ) { watchlist, sources, catalog, loading, error ->
+            NativeCatalogSnapshot(watchlist, sources, catalog, loading, error)
         }
     } else {
         MutableStateFlow(NativeCatalogSnapshot())
@@ -100,6 +104,7 @@ class StreamFlowViewModel(
             nativeSources = nativeSnap.sources,
             nativeCatalog = nativeSnap.catalog,
             isLoadingCatalog = nativeSnap.isLoading,
+            catalogError = nativeSnap.error,
             preferences = preferences,
             statusMessage = null,
         )
@@ -122,10 +127,13 @@ class StreamFlowViewModel(
         val repo = nativeCatalogRepository ?: return
         viewModelScope.launch {
             isLoadingCatalog.value = true
+            catalogError.value = null
             try {
                 val sources = repo.observeNativeSources().first()
                 val tmdbKey = preferencesRepository.observePreferences().first().tmdbApiKey
-                nativeCatalogItems.value = repo.loadCatalog(sources, tmdbKey)
+                val result = repo.loadCatalog(sources, tmdbKey)
+                nativeCatalogItems.value = result.items
+                catalogError.value = result.errorMessage
             } finally {
                 isLoadingCatalog.value = false
             }

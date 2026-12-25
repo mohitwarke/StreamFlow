@@ -28,10 +28,15 @@ data class NativeSourceInfo(
     val playlistUrl: String,
 )
 
+data class NativeCatalogLoadResult(
+    val items: List<StreamContent>,
+    val errorMessage: String? = null,
+)
+
 interface NativeCatalogRepository {
     fun observeWatchlist(): Flow<List<StreamContent>>
     fun observeNativeSources(): Flow<List<NativeSourceInfo>>
-    suspend fun loadCatalog(sources: List<NativeSourceInfo>, tmdbApiKey: String = ""): List<StreamContent>
+    suspend fun loadCatalog(sources: List<NativeSourceInfo>, tmdbApiKey: String = ""): NativeCatalogLoadResult
     suspend fun searchTmdb(query: String, tmdbApiKey: String): List<StreamContent>
     suspend fun fetchTrailerUrl(tmdbApiKey: String, tmdbId: Int, contentType: ContentType): String?
     suspend fun toggleWatchlist(item: StreamContent, currentlyInWatchlist: Boolean)
@@ -58,10 +63,16 @@ class LocalNativeCatalogRepository(
         }
     }
 
-    override suspend fun loadCatalog(sources: List<NativeSourceInfo>, tmdbApiKey: String): List<StreamContent> {
+    override suspend fun loadCatalog(
+        sources: List<NativeSourceInfo>,
+        tmdbApiKey: String,
+    ): NativeCatalogLoadResult {
         val items = mutableListOf<StreamContent>()
+        var tmdbError: String? = null
         if (tmdbApiKey.isNotBlank()) {
-            items.addAll(TmdbCatalogClient.fetchDiscoverRows(tmdbApiKey))
+            val tmdbResult = TmdbCatalogClient.fetchDiscoverRows(tmdbApiKey)
+            items.addAll(tmdbResult.items)
+            tmdbError = tmdbResult.errorMessage
         }
         items.addAll(openAdapter.getMovies().getOrDefault(emptyList()))
 
@@ -75,7 +86,7 @@ class LocalNativeCatalogRepository(
                 ),
             )
         }
-        return items
+        return NativeCatalogLoadResult(items = items, errorMessage = tmdbError)
     }
 
     override suspend fun searchTmdb(query: String, tmdbApiKey: String): List<StreamContent> {
