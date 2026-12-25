@@ -16,23 +16,28 @@ data class InstalledVideoPlayer(
 object ExternalPlayerLauncher {
 
     private val DIRECT_MEDIA_EXTENSIONS = listOf(".m3u8", ".mpd", ".mp4", ".webm", ".mkv")
-    private val SEGMENT_HINTS = listOf("seg-", "segment", "chunk", "init.mp4", "frag", "bytestart=", "range=")
+    private val SEGMENT_HINTS = listOf("seg-", "segment", "chunk", "init.mp4", "frag", "bytestart=", "range=", ".ts", ".m4s", ".cmfv", ".cmfa")
+    private val STATIC_ASSET_EXTENSIONS = listOf(
+        ".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".html", ".htm", ".json", ".key",
+    )
     private val NON_VIDEO_PLAYLIST_HINTS = listOf("audio", "subtitle", "subtitles", "caption", "vtt", "thumb", "sprite")
     private val VARIANT_PLAYLIST_HINTS = listOf(
         "chunklist", "index-v", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p", "video_", "prog_index",
     )
-    private val MASTER_PLAYLIST_HINTS = listOf("master", "playlist", "manifest")
+    private val MASTER_PLAYLIST_HINTS = listOf("master", "playlist", "manifest", "m3u8-proxy", "hls-proxy")
     private val THUMBNAIL_VTT_HINTS = listOf("thumb", "sprite", "preview", "storyboard", "trickplay", "bif")
 
     /**
-     * Returns true for playable direct HTTP(S) non-DRM media streams, excluding short HLS/DASH fragments
-     * and audio/subtitle-only sub-playlists.
+     * Returns true for playable direct HTTP(S) non-DRM media streams — including proxied HLS/DASH
+     * endpoints used by multi-server streaming sites (e.g. /m3u8-proxy?url=...%2Fmaster.m3u8) —
+     * while excluding short media segments, static assets, and audio/subtitle-only sub-playlists.
      */
     fun isDirectMediaUrl(rawUrl: String?): Boolean {
         if (!BrowserPolicy.isNavigationAllowed(rawUrl)) return false
         val trimmed = rawUrl!!.trim()
-        val lower = trimmed.lowercase()
-        if (SEGMENT_HINTS.any { hint -> lower.contains(hint) }) return false
+        val decodedLower = runCatching { java.net.URLDecoder.decode(trimmed, "UTF-8") }
+            .getOrDefault(trimmed)
+            .lowercase()
 
         val uri = try {
             URI(trimmed)
@@ -41,7 +46,14 @@ object ExternalPlayerLauncher {
         }
         val path = uri.path?.lowercase().orEmpty()
         val fileName = path.substringAfterLast('/')
-        if ((path.contains(".m3u8") || path.contains(".mpd")) &&
+        if (STATIC_ASSET_EXTENSIONS.any { ext -> path.endsWith(ext) }) return false
+        if (SEGMENT_HINTS.any { hint -> fileName.contains(hint) || decodedLower.contains(hint) }) {
+            // Allow proxy URLs whose outer URL is a master playlist even if a param mentions segment
+            if (!decodedLower.contains(".m3u8") && !decodedLower.contains(".mpd")) return false
+            if (fileName.endsWith(".ts") || fileName.endsWith(".m4s") || fileName.contains("seg-")) return false
+        }
+
+        if ((decodedLower.contains(".m3u8") || decodedLower.contains(".mpd")) &&
             NON_VIDEO_PLAYLIST_HINTS.any { hint -> fileName.contains(hint) }
         ) {
             return false
@@ -50,27 +62,68 @@ object ExternalPlayerLauncher {
         val query = uri.query?.lowercase().orEmpty()
         if (DIRECT_MEDIA_EXTENSIONS.any { ext -> path.endsWith(ext) }) return true
         if (path.contains(".m3u8") || path.contains(".mpd")) return true
-        if (query.contains("format=m3u8") || query.contains("mime=video")) return true
+        if (path.contains("m3u8-proxy") || path.contains("hls-proxy")) return true
+        if (decodedLower.contains(".m3u8") || decodedLower.contains(".mpd")) return true
+        if (query.contains("format=m3u8") || query.contains("mime=video") || query.contains("type=hls")) return true
         return false
     }
 
     /**
      * Priority score for stream selection so a true adaptive master playlist (.m3u8/.mpd)
-     * with all video qualities is NEVER overwritten by a single-resolution variant sub-playlist.
+     * with all video qualities is preserved over single-resolution variant sub-playlists.
      */
     fun streamPriorityScore(rawUrl: String?): Int {
         if (rawUrl.isNullOrBlank()) return 0
-        val lower = rawUrl.lowercase()
+        val decodedLower = runCatching { java.net.URLDecoder.decode(rawUrl.trim(), "UTF-8") }
+            .getOrDefault(rawUrl)
+            .lowercase()
         val path = try {
             URI(rawUrl.trim()).path?.lowercase().orEmpty()
         } catch (_: Exception) {
-            lower
+            decodedLower
         }
-        val isPlaylist = path.contains(".m3u8") || path.contains(".mpd") || lower.contains("format=m3u8")
+        val isPlaylist = decodedLower.contains(".m3u8") ||
+            decodedLower.contains(".mpd") ||
+            path.contains("m3u8-proxy") ||
+            path.contains("hls-proxy") ||
+            decodedLower.contains("format=m3u8")
         if (!isPlaylist) return 1
-        if (path.contains(".mpd") || MASTER_PLAYLIST_HINTS.any { path.contains(it) }) return 4
-        if (VARIANT_PLAYLIST_HINTS.any { path.contains(it) }) return 2
+        if (decodedLower.contains(".mpd") || MASTER_PLAYLIST_HINTS.any { decodedLower.contains(it) }) return 4
+        if (VARIANT_PLAYLIST_HINTS.any { decodedLower.contains(it) }) return 2
         return 3
+    }
+
+    /**
+     * Decides whether a newly intercepted media URL should replace the previously detected stream.
+     * - Allows switching across servers (different host or a brand-new master playlist of >= 3 priority)
+     *   so multi-server sites (e.g. flixer.gd probing Server 1 -> Server 2) always track the active server.
+     * - Still protects an active master playlist on the SAME host from being overwritten by its own
+     *   single-resolution variant sub-playlist (e.g. 720p/index.m3u8).
+     */
+    fun shouldReplaceDetectedStream(previousUrl: String?, candidateUrl: String): Boolean {
+        if (previousUrl.isNullOrBlank()) return true
+        if (previousUrl == candidateUrl) return false
+
+        val prevScore = streamPriorityScore(previousUrl)
+        val newScore = streamPriorityScore(candidateUrl)
+        if (newScore > prevScore) return true
+
+        val prevHost = extractHost(previousUrl)
+        val newHost = extractHost(candidateUrl)
+        // Multi-server switch: a new master/top-level playlist OR a stream from a different server host
+        // should replace the old server's stream.
+        if (newScore >= 3) return true
+        if (prevHost != null && newHost != null && prevHost != newHost) return true
+
+        return false
+    }
+
+    private fun extractHost(rawUrl: String): String? {
+        return try {
+            URI(rawUrl.trim()).host?.lowercase()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun isMasterPlaylist(rawUrl: String?): Boolean = streamPriorityScore(rawUrl) >= 3

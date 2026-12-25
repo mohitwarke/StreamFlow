@@ -123,15 +123,16 @@ class WebViewEngine(
                 if (ExternalPlayerLauncher.isDirectMediaUrl(requestUrl) && requestUrl != null) {
                     val reqHeaders = request?.requestHeaders.orEmpty()
                     val referer = reqHeaders["Referer"] ?: reqHeaders["referer"] ?: _state.value.currentUrl.takeIf { it.isNotBlank() }
-                    val origin = reqHeaders["Origin"] ?: reqHeaders["origin"]
+                    val origin = reqHeaders["Origin"] ?: reqHeaders["origin"] ?: referer?.let { ref ->
+                        runCatching {
+                            val u = java.net.URI(ref)
+                            if (u.scheme != null && u.host != null) "${u.scheme}://${u.host}" else null
+                        }.getOrNull()
+                    }
                     val cookie = runCatching { CookieManager.getInstance().getCookie(requestUrl) }.getOrNull()
                     _state.update { current ->
                         val prevUrl = current.detectedMediaStream?.url
-                        val newScore = ExternalPlayerLauncher.streamPriorityScore(requestUrl)
-                        val prevScore = ExternalPlayerLauncher.streamPriorityScore(prevUrl)
-                        // Strict '>' keeps the first adaptive master.m3u8 intact instead of letting
-                        // single-resolution variant playlists (e.g. 720p/index.m3u8) overwrite it.
-                        if (prevUrl == null || newScore > prevScore) {
+                        if (ExternalPlayerLauncher.shouldReplaceDetectedStream(prevUrl, requestUrl)) {
                             current.copy(
                                 detectedMediaStream = DetectedMediaStream(
                                     url = requestUrl,

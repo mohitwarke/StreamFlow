@@ -8,9 +8,8 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,6 +101,7 @@ import com.streamflow.app.data.model.SubtitleStylePreset
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalDialogRow
 import com.streamflow.app.ui.components.UniversalIconButton
+import com.streamflow.app.ui.components.UniversalRepeatableIconButton
 import com.streamflow.app.ui.theme.StreamFlowColors
 import kotlinx.coroutines.delay
 
@@ -493,12 +494,21 @@ fun NativeVideoPlayerScreen(
             .background(Color.Black)
             .focusRequester(surfaceFocusRequester)
             .focusable()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {
-                controlsVisible = !controlsVisible
-                interactionNonce++
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = {
+                        controlsVisible = !controlsVisible
+                        interactionNonce++
+                    },
+                    onDoubleTap = { offset ->
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        when {
+                            offset.x < width * 0.4f -> seekBy(-10_000L)
+                            offset.x > width * 0.6f -> seekBy(10_000L)
+                            else -> togglePlayPause()
+                        }
+                    },
+                )
             }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || activeTrackDialog != null) {
@@ -712,21 +722,21 @@ fun NativeVideoPlayerScreen(
                             .focusProperties { canFocus = formFactor != DeviceFormFactor.TV },
                     )
 
-                    // Row 1: Primary transport controls centered so they fit comfortably on every screen
+                    // Row 1: Primary transport controls (hold -30s / -10s / +10s / +30s to seek continuously)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        UniversalIconButton(
+                        UniversalRepeatableIconButton(
                             icon = Icons.Filled.Replay30,
-                            contentDescription = "Rewind 30s",
-                            onClick = { seekBy(-30_000L) },
+                            contentDescription = "Rewind 30s (hold to seek)",
+                            onStep = { seekBy(-30_000L) },
                         )
-                        UniversalIconButton(
+                        UniversalRepeatableIconButton(
                             icon = Icons.Filled.Replay10,
-                            contentDescription = "Rewind 10s",
-                            onClick = { seekBy(-10_000L) },
+                            contentDescription = "Rewind 10s (hold to seek)",
+                            onStep = { seekBy(-10_000L) },
                         )
                         UniversalIconButton(
                             icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -735,15 +745,15 @@ fun NativeVideoPlayerScreen(
                             onClick = { togglePlayPause() },
                             modifier = Modifier.focusRequester(playPauseFocusRequester),
                         )
-                        UniversalIconButton(
+                        UniversalRepeatableIconButton(
                             icon = Icons.Filled.Forward10,
-                            contentDescription = "Forward 10s",
-                            onClick = { seekBy(10_000L) },
+                            contentDescription = "Forward 10s (hold to seek)",
+                            onStep = { seekBy(10_000L) },
                         )
-                        UniversalIconButton(
+                        UniversalRepeatableIconButton(
                             icon = Icons.Filled.Forward30,
-                            contentDescription = "Forward 30s",
-                            onClick = { seekBy(30_000L) },
+                            contentDescription = "Forward 30s (hold to seek)",
+                            onStep = { seekBy(30_000L) },
                         )
                     }
 
