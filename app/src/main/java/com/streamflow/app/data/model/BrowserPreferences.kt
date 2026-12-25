@@ -66,4 +66,8 @@ data class BrowserPreferences(
     val subtitleTextScale: SubtitleTextScale = SubtitleTextScale.MEDIUM,
     val subtitleStylePreset: SubtitleStylePreset = SubtitleStylePreset.WHITE_TRANSLUCENT,
     val autoLaunchNativePlayer: Boolean = true,
-)
+    val tmdbApiKey: String = "",
+) {
+    val hasTmdbApiKey: Boolean
+        get() = tmdbApiKey.isNotBlank()
+}

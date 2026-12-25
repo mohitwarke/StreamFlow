@@ -518,27 +518,18 @@ StreamFlow/
 
 ---
 
-## 14. Development Milestones
+## 14. Development Milestones (Living Status)
 
-M1: Android Project Foundation
-
-M2: Native Android TV Interface
-
-M3: Native Media3 ExoPlayer
-
-M4: Website Integration Framework
-
-M5: First Supported Website Integration
-
-M6: Audio, Video Quality and Subtitle Management
-
-M7: WebView Fallback and Optimization
-
-M8: Watchlist, History and Preferences
-
-M9: Performance Optimization
-
-M10: Physical TV Testing and APK Release
+- **M1: Android Project Foundation** — **Complete** (Single Universal TV + Mobile APK, AMOLED Black default theme, Room + DataStore)
+- **M2: Native Android TV & Mobile Interface** — **Complete** (`v0.10.0`: Home, Continue Watching, Discover with TMDB Trending/Movies/TV Shows/Search + Open Cinema + M3U playlists, Content Details with HD backdrops & trailers, Watchlist, Favorites, History, Settings)
+- **M3: Native Media3 ExoPlayer** — **Complete** (`SurfaceView` hardware decoding, live Cookie/Referer/Origin header forwarding, hold-to-seek, hidden-bar seeking, interactive scrubber)
+- **M4: Website & Content Source Integration Framework** — **Complete** (`ContentSourceAdapter`, `OpenCatalogSourceAdapter`, `M3uPlaylistParser`, `TmdbCatalogClient` with user-local DataStore API key)
+- **M5: First Native Content Integrations** — **Complete** (TMDB v3 metadata + Open Cinema + user-supplied M3U/IPTV playlists)
+- **M6: Audio, Video Quality and Subtitle Management** — **Complete** (`master.m3u8` priority preservation, sidecar `.vtt`/`.srt`/DOM `<track>` capture, `CaptionStyleCompat` styling, Default Quality / Preferred Audio & Subtitle languages, Speed 0.5x–2x, Aspect Ratio)
+- **M7: WebView Fallback and Optimization** — **Complete** (`Lite Web` / `Original Web` / `Native` modes, ad/tracker & webfont/GIF bloat blocking, Auto-Open Native ExoPlayer, Smart D-pad + On-Demand Pointer Mode)
+- **M8: Watchlist, History and Preferences** — **Complete** (Room migrations `1 -> 4`, Continue Watching auto-resume, Watchlist, Watch History)
+- **M9: Performance Optimization** — **Complete** (2 GB RAM `DevicePerformanceProfile`, Coil 6 MB `RGB_565`, zero-recomposition idle playback, `View.GONE` WebView during ExoPlayer)
+- **M10: Physical Hisense TV Validation & `v1.0.0` Release** — **Ready for final hardware verification**
 
 ### Recommended Implementation Order
 

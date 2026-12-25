@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -20,8 +22,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
@@ -48,17 +53,23 @@ import com.streamflow.app.ui.theme.StreamFlowColors
 fun NativeContentDetailsScreen(
     content: StreamContent,
     isInWatchlist: Boolean,
+    savedWebsites: List<WebsiteItem>,
     onPlay: () -> Unit,
+    onWatchTrailer: () -> Unit,
+    onOpenWebsite: (WebsiteItem) -> Unit,
     onToggleWatchlist: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val playFocusRequester = remember { FocusRequester() }
+    val primaryFocusRequester = remember { FocusRequester() }
     LaunchedEffect(content.id) {
-        runCatching { playFocusRequester.requestFocus() }
+        runCatching { primaryFocusRequester.requestFocus() }
     }
 
     BackHandler(onBack = onBack)
+
+    val heroImageUrl = content.backdropUrl ?: content.posterUrl
+    val hasDirectStream = !content.streamUrl.isNullOrBlank()
 
     Column(
         modifier = modifier
@@ -89,16 +100,16 @@ fun NativeContentDetailsScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(220.dp)
+                .height(230.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(StreamFlowColors.Surface),
             contentAlignment = Alignment.Center,
         ) {
-            if (!content.posterUrl.isNullOrBlank()) {
+            if (!heroImageUrl.isNullOrBlank()) {
                 SubcomposeAsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
-                        .data(content.posterUrl)
-                        .size(960, 440)
+                        .data(heroImageUrl)
+                        .size(780, 440)
                         .build(),
                     contentDescription = content.title,
                     contentScale = ContentScale.Crop,
@@ -123,7 +134,7 @@ fun NativeContentDetailsScreen(
         }
 
         Column(
-            modifier = Modifier.widthIn(max = 760.dp),
+            modifier = Modifier.widthIn(max = 780.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -135,10 +146,11 @@ fun NativeContentDetailsScreen(
 
             Text(
                 text = listOfNotNull(
+                    content.rating?.let { "★ %.1f".format(it) },
                     content.contentType.label,
                     content.category,
                     content.releaseYear?.toString(),
-                    "Native ExoPlayer",
+                    if (hasDirectStream) "Native ExoPlayer" else "TMDB Catalog",
                 ).joinToString("  •  "),
                 color = StreamFlowColors.Primary,
                 fontSize = 14.sp,
@@ -158,19 +170,57 @@ fun NativeContentDetailsScreen(
                 modifier = Modifier.padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                UniversalActionButton(
-                    label = "Play Now",
-                    icon = Icons.Filled.PlayArrow,
-                    isPrimary = true,
-                    onClick = onPlay,
-                    modifier = Modifier.focusRequester(playFocusRequester),
-                )
+                if (hasDirectStream) {
+                    UniversalActionButton(
+                        label = "Play Now",
+                        icon = Icons.Filled.PlayArrow,
+                        isPrimary = true,
+                        onClick = onPlay,
+                        modifier = Modifier.focusRequester(primaryFocusRequester),
+                    )
+                } else if (content.tmdbId != null) {
+                    UniversalActionButton(
+                        label = "Watch Trailer",
+                        icon = Icons.Filled.SmartDisplay,
+                        isPrimary = true,
+                        onClick = onWatchTrailer,
+                        modifier = Modifier.focusRequester(primaryFocusRequester),
+                    )
+                }
                 UniversalActionButton(
                     label = if (isInWatchlist) "In Watchlist" else "Add to Watchlist",
                     icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                     isHighlighted = isInWatchlist,
                     onClick = onToggleWatchlist,
+                    modifier = if (!hasDirectStream && content.tmdbId == null) {
+                        Modifier.focusRequester(primaryFocusRequester)
+                    } else {
+                        Modifier
+                    },
                 )
+            }
+
+            if (!hasDirectStream && savedWebsites.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.padding(top = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Open on Your Saved Websites",
+                        color = StreamFlowColors.Muted,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(savedWebsites.take(10), key = { it.id }) { site ->
+                            UniversalActionButton(
+                                label = site.name,
+                                icon = Icons.Filled.Language,
+                                onClick = { onOpenWebsite(site) },
+                            )
+                        }
+                    }
+                }
             }
         }
     }

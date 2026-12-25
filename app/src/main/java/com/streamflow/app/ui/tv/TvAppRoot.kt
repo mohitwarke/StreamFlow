@@ -65,6 +65,7 @@ import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.player.NativeVideoPlayerScreen
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
+import com.streamflow.app.ui.discover.TmdbApiKeyDialog
 import com.streamflow.app.ui.theme.StreamFlowColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -99,6 +100,7 @@ fun TvAppRoot() {
     var directPlaybackResumeMs by remember { mutableLongStateOf(0L) }
     var selectedWebsiteForActions by remember { mutableStateOf<WebsiteItem?>(null) }
     var showAddEditDialog by remember { mutableStateOf(false) }
+    var showTmdbKeyDialog by remember { mutableStateOf(false) }
     var editingWebsite by remember { mutableStateOf<WebsiteItem?>(null) }
     var pendingConfirmation by remember { mutableStateOf<PendingConfirmation?>(null) }
 
@@ -138,6 +140,7 @@ fun TvAppRoot() {
         NativeContentDetailsScreen(
             content = content,
             isInWatchlist = isSaved,
+            savedWebsites = uiState.websites,
             onPlay = {
                 val url = content.streamUrl
                 if (url.isNullOrBlank()) {
@@ -154,6 +157,32 @@ fun TvAppRoot() {
                         )
                     }
                 }
+            },
+            onWatchTrailer = {
+                scope.launch {
+                    val trailerUrl = viewModel.fetchTrailerUrl(content)
+                    if (trailerUrl != null) {
+                        selectedNativeContent = null
+                        activeBrowserRequest = BrowserLaunchRequest(
+                            websiteId = null,
+                            title = "${content.title} — Trailer",
+                            url = trailerUrl,
+                        )
+                    } else {
+                        viewModel.postStatusMessage("No official trailer found for ${content.title}")
+                    }
+                }
+            },
+            onOpenWebsite = { site ->
+                selectedNativeContent = null
+                viewModel.recordVisit(site)
+                activeBrowserRequest = BrowserLaunchRequest(
+                    websiteId = site.id,
+                    title = site.name,
+                    url = site.url,
+                    preferredUserAgent = site.preferredUserAgent,
+                    renderMode = site.renderMode,
+                )
             },
             onToggleWatchlist = { viewModel.toggleWatchlist(content) },
             onBack = { selectedNativeContent = null },
@@ -285,9 +314,12 @@ fun TvAppRoot() {
                         catalog = uiState.nativeCatalog,
                         watchlist = uiState.watchlist,
                         nativeSources = uiState.nativeSources,
+                        tmdbApiKey = uiState.preferences.tmdbApiKey,
                         isLoading = uiState.isLoadingCatalog,
                         onSelectContent = { selectedNativeContent = it },
                         onRefresh = { viewModel.refreshNativeCatalog() },
+                        onSaveTmdbApiKey = { viewModel.saveTmdbApiKey(it) },
+                        onSearchTmdb = { query -> viewModel.searchTmdbOnline(query) },
                         onAddM3uSource = { name, url -> viewModel.addM3uSource(name, url) },
                         onDeleteNativeSource = { viewModel.deleteNativeSource(it) },
                     )
@@ -350,6 +382,7 @@ fun TvAppRoot() {
                         onCycleSubtitleScale = { viewModel.cycleSubtitleTextScale() },
                         onCycleSubtitleStyle = { viewModel.cycleSubtitleStylePreset() },
                         onToggleAutoLaunchPlayer = { viewModel.toggleAutoLaunchNativePlayer() },
+                        onConfigureTmdbKey = { showTmdbKeyDialog = true },
                         onRequestClearHistory = {
                             pendingConfirmation = PendingConfirmation.ClearHistory
                         },
@@ -403,6 +436,17 @@ fun TvAppRoot() {
             onDelete = {
                 selectedWebsiteForActions = null
                 pendingConfirmation = PendingConfirmation.DeleteWebsite(website)
+            },
+        )
+    }
+
+    if (showTmdbKeyDialog) {
+        TmdbApiKeyDialog(
+            currentKey = uiState.preferences.tmdbApiKey,
+            onDismiss = { showTmdbKeyDialog = false },
+            onSave = { key ->
+                viewModel.saveTmdbApiKey(key)
+                showTmdbKeyDialog = false
             },
         )
     }

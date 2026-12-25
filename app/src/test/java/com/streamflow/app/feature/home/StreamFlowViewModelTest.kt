@@ -258,4 +258,8 @@ private class FakePreferencesRepository : PreferencesRepository {
     override suspend fun setAutoLaunchNativePlayer(enabled: Boolean) {
         prefs.value = prefs.value.copy(autoLaunchNativePlayer = enabled)
     }
+
+    override suspend fun setTmdbApiKey(apiKey: String) {
+        prefs.value = prefs.value.copy(tmdbApiKey = apiKey)
+    }
 }

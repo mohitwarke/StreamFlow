@@ -10,12 +10,15 @@ data class StreamContent(
     val id: String,
     val title: String,
     val posterUrl: String? = null,
+    val backdropUrl: String? = null,
     val description: String? = null,
     val contentType: ContentType = ContentType.MOVIE,
     val sourceId: String,
     val sourceName: String = "Native",
     val category: String = "Featured",
     val releaseYear: Int? = null,
+    val rating: Double? = null,
+    val tmdbId: Int? = null,
     val streamUrl: String? = null,
 )
 

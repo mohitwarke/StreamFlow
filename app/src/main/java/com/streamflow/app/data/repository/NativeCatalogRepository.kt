@@ -7,9 +7,11 @@ import com.streamflow.app.core.database.NativeSourceEntity
 import com.streamflow.app.core.database.WatchlistDao
 import com.streamflow.app.core.database.toStreamContent
 import com.streamflow.app.core.database.toWatchlistEntity
+import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.providers.M3uPlaylistParser
 import com.streamflow.app.integrations.providers.OpenCatalogSourceAdapter
+import com.streamflow.app.integrations.providers.TmdbCatalogClient
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -29,7 +31,9 @@ data class NativeSourceInfo(
 interface NativeCatalogRepository {
     fun observeWatchlist(): Flow<List<StreamContent>>
     fun observeNativeSources(): Flow<List<NativeSourceInfo>>
-    suspend fun loadCatalog(sources: List<NativeSourceInfo>): List<StreamContent>
+    suspend fun loadCatalog(sources: List<NativeSourceInfo>, tmdbApiKey: String = ""): List<StreamContent>
+    suspend fun searchTmdb(query: String, tmdbApiKey: String): List<StreamContent>
+    suspend fun fetchTrailerUrl(tmdbApiKey: String, tmdbId: Int, contentType: ContentType): String?
     suspend fun toggleWatchlist(item: StreamContent, currentlyInWatchlist: Boolean)
     suspend fun addM3uSource(name: String, rawUrl: String): Result<NativeSourceInfo>
     suspend fun deleteNativeSource(id: String)
@@ -54,8 +58,11 @@ class LocalNativeCatalogRepository(
         }
     }
 
-    override suspend fun loadCatalog(sources: List<NativeSourceInfo>): List<StreamContent> {
+    override suspend fun loadCatalog(sources: List<NativeSourceInfo>, tmdbApiKey: String): List<StreamContent> {
         val items = mutableListOf<StreamContent>()
+        if (tmdbApiKey.isNotBlank()) {
+            items.addAll(TmdbCatalogClient.fetchDiscoverRows(tmdbApiKey))
+        }
         items.addAll(openAdapter.getMovies().getOrDefault(emptyList()))
 
         for (source in sources) {
@@ -69,6 +76,20 @@ class LocalNativeCatalogRepository(
             )
         }
         return items
+    }
+
+    override suspend fun searchTmdb(query: String, tmdbApiKey: String): List<StreamContent> {
+        if (tmdbApiKey.isBlank()) return emptyList()
+        return TmdbCatalogClient.searchMulti(tmdbApiKey, query)
+    }
+
+    override suspend fun fetchTrailerUrl(
+        tmdbApiKey: String,
+        tmdbId: Int,
+        contentType: ContentType,
+    ): String? {
+        if (tmdbApiKey.isBlank()) return null
+        return TmdbCatalogClient.fetchYoutubeTrailerUrl(tmdbApiKey, tmdbId, contentType)
     }
 
     override suspend fun toggleWatchlist(item: StreamContent, currentlyInWatchlist: Boolean) {

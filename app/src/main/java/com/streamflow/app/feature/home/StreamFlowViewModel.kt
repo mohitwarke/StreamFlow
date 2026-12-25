@@ -124,10 +124,37 @@ class StreamFlowViewModel(
             isLoadingCatalog.value = true
             try {
                 val sources = repo.observeNativeSources().first()
-                nativeCatalogItems.value = repo.loadCatalog(sources)
+                val tmdbKey = preferencesRepository.observePreferences().first().tmdbApiKey
+                nativeCatalogItems.value = repo.loadCatalog(sources, tmdbKey)
             } finally {
                 isLoadingCatalog.value = false
             }
+        }
+    }
+
+    suspend fun searchTmdbOnline(query: String): List<StreamContent> {
+        val repo = nativeCatalogRepository ?: return emptyList()
+        val key = uiState.value.preferences.tmdbApiKey
+        return repo.searchTmdb(query, key)
+    }
+
+    suspend fun fetchTrailerUrl(content: StreamContent): String? {
+        val repo = nativeCatalogRepository ?: return null
+        val tmdbId = content.tmdbId ?: return null
+        val key = uiState.value.preferences.tmdbApiKey
+        return repo.fetchTrailerUrl(key, tmdbId, content.contentType)
+    }
+
+    fun saveTmdbApiKey(apiKey: String) {
+        viewModelScope.launch {
+            val trimmed = apiKey.trim()
+            preferencesRepository.setTmdbApiKey(trimmed)
+            statusMessage.value = if (trimmed.isNotEmpty()) {
+                "TMDB API Key saved — loading Discover catalogue…"
+            } else {
+                "TMDB API Key cleared"
+            }
+            refreshNativeCatalog()
         }
     }
 

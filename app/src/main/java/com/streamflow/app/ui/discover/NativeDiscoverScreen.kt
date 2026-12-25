@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -63,11 +64,13 @@ import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.theme.StreamFlowColors
+import kotlinx.coroutines.delay
 
 private enum class DiscoverFilter(val label: String) {
     ALL("All"),
     WATCHLIST("Watchlist"),
     MOVIES("Movies"),
+    SERIES("TV Shows"),
     LIVE("Live TV"),
 }
 
@@ -77,9 +80,12 @@ fun NativeDiscoverScreen(
     catalog: List<StreamContent>,
     watchlist: List<StreamContent>,
     nativeSources: List<NativeSourceInfo>,
+    tmdbApiKey: String,
     isLoading: Boolean,
     onSelectContent: (StreamContent) -> Unit,
     onRefresh: () -> Unit,
+    onSaveTmdbApiKey: (String) -> Unit,
+    onSearchTmdb: suspend (String) -> List<StreamContent>,
     onAddM3uSource: (name: String, url: String) -> Unit,
     onDeleteNativeSource: (NativeSourceInfo) -> Unit,
     modifier: Modifier = Modifier,
@@ -87,18 +93,36 @@ fun NativeDiscoverScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedFilterName by rememberSaveable { mutableStateOf(DiscoverFilter.ALL.name) }
     var showAddM3uDialog by remember { mutableStateOf(false) }
+    var showTmdbKeyDialog by remember { mutableStateOf(false) }
+    var tmdbSearchResults by remember { mutableStateOf<List<StreamContent>>(emptyList()) }
+    var isSearchingTmdb by remember { mutableStateOf(false) }
 
     val selectedFilter = DiscoverFilter.entries.find { it.name == selectedFilterName } ?: DiscoverFilter.ALL
+    val hasTmdbKey = tmdbApiKey.isNotBlank()
 
-    val filteredItems = remember(catalog, watchlist, searchQuery, selectedFilter) {
+    LaunchedEffect(searchQuery, tmdbApiKey) {
+        val q = searchQuery.trim()
+        if (!hasTmdbKey || q.length < 2) {
+            tmdbSearchResults = emptyList()
+            isSearchingTmdb = false
+            return@LaunchedEffect
+        }
+        isSearchingTmdb = true
+        delay(450L)
+        tmdbSearchResults = onSearchTmdb(q)
+        isSearchingTmdb = false
+    }
+
+    val filteredItems = remember(catalog, watchlist, tmdbSearchResults, searchQuery, selectedFilter) {
         val base = when (selectedFilter) {
             DiscoverFilter.ALL -> catalog
             DiscoverFilter.WATCHLIST -> watchlist
             DiscoverFilter.MOVIES -> catalog.filter { it.contentType == ContentType.MOVIE }
+            DiscoverFilter.SERIES -> catalog.filter { it.contentType == ContentType.SERIES }
             DiscoverFilter.LIVE -> catalog.filter { it.contentType == ContentType.LIVE_CHANNEL }
         }
         val q = searchQuery.trim()
-        if (q.isEmpty()) {
+        val localMatches = if (q.isEmpty()) {
             base
         } else {
             base.filter {
@@ -106,6 +130,11 @@ fun NativeDiscoverScreen(
                     it.category.contains(q, ignoreCase = true) ||
                     it.sourceName.contains(q, ignoreCase = true)
             }
+        }
+        if (q.length >= 2 && tmdbSearchResults.isNotEmpty()) {
+            tmdbSearchResults + localMatches
+        } else {
+            localMatches
         }
     }
 
@@ -135,7 +164,11 @@ fun NativeDiscoverScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "100% Native UI • Plays directly in Media3 ExoPlayer (zero WebView)",
+                        text = if (hasTmdbKey) {
+                            "100% Native 60 FPS Catalogue • TMDB Connected"
+                        } else {
+                            "100% Native UI • Connect your free TMDB key for full Movies & TV catalog"
+                        },
                         color = StreamFlowColors.Muted,
                         fontSize = 13.sp,
                     )
@@ -147,9 +180,15 @@ fun NativeDiscoverScreen(
                         onClick = onRefresh,
                     )
                     UniversalActionButton(
+                        label = if (hasTmdbKey) "TMDB ✓" else "TMDB Key",
+                        icon = Icons.Filled.Key,
+                        isPrimary = !hasTmdbKey,
+                        isHighlighted = hasTmdbKey,
+                        onClick = { showTmdbKeyDialog = true },
+                    )
+                    UniversalActionButton(
                         label = "Add M3U",
                         icon = Icons.Filled.Add,
-                        isPrimary = true,
                         onClick = { showAddM3uDialog = true },
                     )
                 }
@@ -219,12 +258,12 @@ fun NativeDiscoverScreen(
             }
         }
 
-        if (isLoading && catalog.isEmpty()) {
+        if ((isLoading && catalog.isEmpty()) || isSearchingTmdb) {
             item(key = "discover-loading") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 40.dp),
+                        .padding(vertical = 32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator(color = StreamFlowColors.Primary)
@@ -264,6 +303,17 @@ fun NativeDiscoverScreen(
                     }
                 }
             }
+
+            if (hasTmdbKey) {
+                item(key = "tmdb-attribution") {
+                    Text(
+                        text = "Powered by TMDB • This product uses the TMDB API but is not endorsed or certified by TMDB.",
+                        color = StreamFlowColors.Muted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
         }
     }
 
@@ -273,6 +323,17 @@ fun NativeDiscoverScreen(
             onSave = { name, url ->
                 onAddM3uSource(name, url)
                 showAddM3uDialog = false
+            },
+        )
+    }
+
+    if (showTmdbKeyDialog) {
+        TmdbApiKeyDialog(
+            currentKey = tmdbApiKey,
+            onDismiss = { showTmdbKeyDialog = false },
+            onSave = { key ->
+                onSaveTmdbApiKey(key)
+                showTmdbKeyDialog = false
             },
         )
     }
@@ -315,10 +376,13 @@ private fun NativePosterCard(
     onClick: () -> Unit,
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val isTmdbPoster = content.sourceId == "tmdb"
+    val cardWidth = if (isTmdbPoster) 152.dp else 184.dp
+    val imageHeight = if (isTmdbPoster) 204.dp else 106.dp
 
     Column(
         modifier = Modifier
-            .width(184.dp)
+            .width(cardWidth)
             .clip(RoundedCornerShape(12.dp))
             .background(if (isFocused) StreamFlowColors.SurfaceVariant else StreamFlowColors.Surface)
             .border(
@@ -332,7 +396,7 @@ private fun NativePosterCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(106.dp)
+                .height(imageHeight)
                 .background(StreamFlowColors.Background),
             contentAlignment = Alignment.Center,
         ) {
@@ -340,7 +404,7 @@ private fun NativePosterCard(
                 SubcomposeAsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(content.posterUrl)
-                        .size(368, 212)
+                        .size(342, 513)
                         .build(),
                     contentDescription = content.title,
                     contentScale = ContentScale.Crop,
@@ -363,12 +427,30 @@ private fun NativePosterCard(
                 )
             }
 
+            content.rating?.let { score ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(StreamFlowColors.Background.copy(alpha = 0.86f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "★ %.1f".format(score),
+                        color = StreamFlowColors.FavoriteGold,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(6.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(StreamFlowColors.Background.copy(alpha = 0.85f))
+                    .background(StreamFlowColors.Background.copy(alpha = 0.86f))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
                 Text(
@@ -480,6 +562,71 @@ private fun AddM3uSourceDialog(
                             is UrlValidationResult.Invalid -> errorMessage = result.reason
                         }
                     },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TmdbApiKeyDialog(
+    currentKey: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var apiKey by remember(currentKey) { mutableStateOf(currentKey) }
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { firstFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 320.dp, max = 520.dp)
+                .padding(horizontal = 16.dp)
+                .background(StreamFlowColors.Surface, RoundedCornerShape(16.dp))
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "TMDB API Key (v3)",
+                color = StreamFlowColors.OnBackground,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Stored strictly locally on this device to unlock 60 FPS native Trending, Movies, TV Shows, Search, and Trailers.",
+                color = StreamFlowColors.Muted,
+                fontSize = 13.sp,
+            )
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = { apiKey = it },
+                label = { Text("Paste TMDB API Key") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(firstFocus),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            ) {
+                if (currentKey.isNotBlank()) {
+                    UniversalActionButton(
+                        label = "Clear",
+                        onClick = { onSave("") },
+                    )
+                }
+                UniversalActionButton(label = "Cancel", onClick = onDismiss)
+                UniversalActionButton(
+                    label = "Save Key",
+                    isPrimary = true,
+                    onClick = { onSave(apiKey.trim()) },
                 )
             }
         }
