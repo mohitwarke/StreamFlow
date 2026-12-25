@@ -34,6 +34,7 @@ class StreamFlowApp : Application(), ImageLoaderFactory {
                     .maxSizeBytes(profile.coilDiskCacheBytes)
                     .build()
             }
+            .allowRgb565(profile.aggressiveGpuSaver)
             .crossfade(false)
             .build()
     }

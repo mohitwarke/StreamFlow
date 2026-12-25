@@ -3,8 +3,10 @@ package com.streamflow.app.core.common
 import android.content.Context
 import com.streamflow.app.core.database.StreamFlowDatabase
 import com.streamflow.app.core.datastore.PreferencesDataStore
+import com.streamflow.app.data.repository.LocalNativeCatalogRepository
 import com.streamflow.app.data.repository.LocalPreferencesRepository
 import com.streamflow.app.data.repository.LocalWebsiteRepository
+import com.streamflow.app.data.repository.NativeCatalogRepository
 import com.streamflow.app.data.repository.PreferencesRepository
 import com.streamflow.app.data.repository.WebsiteRepository
 
@@ -35,5 +37,12 @@ class AppContainer(context: Context) {
 
     val preferencesRepository: PreferencesRepository by lazy {
         LocalPreferencesRepository(preferencesDataStore)
+    }
+
+    val nativeCatalogRepository: NativeCatalogRepository by lazy {
+        LocalNativeCatalogRepository(
+            watchlistDao = database.watchlistDao(),
+            nativeSourceDao = database.nativeSourceDao(),
+        )
     }
 }

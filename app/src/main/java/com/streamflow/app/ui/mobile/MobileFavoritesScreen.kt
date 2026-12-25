@@ -31,7 +31,7 @@ fun MobileFavoritesScreen(
     modifier: Modifier = Modifier,
 ) {
     val columns = if (LocalConfiguration.current.screenWidthDp >= 600) 3 else 2
-    val rows = favorites.chunked(columns)
+    val rows = androidx.compose.runtime.remember(favorites, columns) { favorites.chunked(columns) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),

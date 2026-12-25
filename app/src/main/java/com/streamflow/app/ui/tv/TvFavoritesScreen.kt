@@ -29,7 +29,7 @@ fun TvFavoritesScreen(
     onBrowseWebsites: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val rows = favorites.chunked(3)
+    val rows = androidx.compose.runtime.remember(favorites) { favorites.chunked(3) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),

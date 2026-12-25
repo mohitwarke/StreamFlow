@@ -12,8 +12,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WebsiteEntity::class,
         HistoryEntity::class,
         PlaybackProgressEntity::class,
+        WatchlistEntity::class,
+        NativeSourceEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class StreamFlowDatabase : RoomDatabase() {
@@ -21,6 +23,8 @@ abstract class StreamFlowDatabase : RoomDatabase() {
     abstract fun websiteDao(): WebsiteDao
     abstract fun historyDao(): HistoryDao
     abstract fun playbackProgressDao(): PlaybackProgressDao
+    abstract fun watchlistDao(): WatchlistDao
+    abstract fun nativeSourceDao(): NativeSourceDao
 
     companion object {
         private const val DATABASE_NAME = "streamflow.db"
@@ -54,13 +58,47 @@ abstract class StreamFlowDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `watchlist` (
+                        `contentId` TEXT NOT NULL,
+                        `sourceId` TEXT NOT NULL,
+                        `sourceName` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `posterUrl` TEXT,
+                        `description` TEXT,
+                        `contentType` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `releaseYear` INTEGER,
+                        `streamUrl` TEXT,
+                        `addedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`contentId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `native_sources` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `playlistUrl` TEXT NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun create(context: Context): StreamFlowDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 StreamFlowDatabase::class.java,
                 DATABASE_NAME,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
     }

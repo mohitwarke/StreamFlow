@@ -46,7 +46,9 @@ fun MobileHomeScreen(
     val continueWatching = uiState.continueWatching
     val recentlyVisited = uiState.recentlyVisited
     val favorites = uiState.favorites
-    val streamingRows = uiState.streamingWebsites.chunked(columns)
+    val streamingRows = androidx.compose.runtime.remember(uiState.streamingWebsites, columns) {
+        uiState.streamingWebsites.chunked(columns)
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),

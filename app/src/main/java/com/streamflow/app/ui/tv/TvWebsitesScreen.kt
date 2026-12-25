@@ -42,13 +42,15 @@ fun TvWebsitesScreen(
         WebsiteCategory.entries.find { it.name == name }
     }
 
-    val filteredWebsites = if (selectedCategory == null) {
-        websites
-    } else {
-        websites.filter { it.category == selectedCategory }
+    val filteredWebsites = androidx.compose.runtime.remember(websites, selectedCategory) {
+        if (selectedCategory == null) {
+            websites
+        } else {
+            websites.filter { it.category == selectedCategory }
+        }
     }
 
-    val rows = filteredWebsites.chunked(3)
+    val rows = androidx.compose.runtime.remember(filteredWebsites) { filteredWebsites.chunked(3) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),

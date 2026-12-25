@@ -17,12 +17,16 @@ import com.streamflow.app.data.model.UserAgentMode
 import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.data.model.WebsiteRenderMode
+import com.streamflow.app.data.repository.NativeCatalogRepository
+import com.streamflow.app.data.repository.NativeSourceInfo
 import com.streamflow.app.data.repository.PreferencesRepository
 import com.streamflow.app.data.repository.WebsiteRepository
+import com.streamflow.app.integrations.core.StreamContent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -30,6 +34,10 @@ data class StreamFlowUiState(
     val websites: List<WebsiteItem> = emptyList(),
     val history: List<HistoryEntry> = emptyList(),
     val continueWatching: List<PlaybackProgress> = emptyList(),
+    val watchlist: List<StreamContent> = emptyList(),
+    val nativeSources: List<NativeSourceInfo> = emptyList(),
+    val nativeCatalog: List<StreamContent> = emptyList(),
+    val isLoadingCatalog: Boolean = false,
     val preferences: BrowserPreferences = BrowserPreferences(),
     val statusMessage: String? = null,
 ) {
@@ -47,27 +55,56 @@ data class StreamFlowUiState(
         }
 }
 
+private data class NativeCatalogSnapshot(
+    val watchlist: List<StreamContent> = emptyList(),
+    val sources: List<NativeSourceInfo> = emptyList(),
+    val catalog: List<StreamContent> = emptyList(),
+    val isLoading: Boolean = false,
+)
+
 class StreamFlowViewModel(
     private val websiteRepository: WebsiteRepository,
     private val preferencesRepository: PreferencesRepository,
+    private val nativeCatalogRepository: NativeCatalogRepository? = null,
 ) : ViewModel() {
 
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val nativeCatalogItems = MutableStateFlow<List<StreamContent>>(emptyList())
+    private val isLoadingCatalog = MutableStateFlow(false)
+
+    private val nativeSnapshotFlow = if (nativeCatalogRepository != null) {
+        combine(
+            nativeCatalogRepository.observeWatchlist(),
+            nativeCatalogRepository.observeNativeSources(),
+            nativeCatalogItems,
+            isLoadingCatalog,
+        ) { watchlist, sources, catalog, loading ->
+            NativeCatalogSnapshot(watchlist, sources, catalog, loading)
+        }
+    } else {
+        MutableStateFlow(NativeCatalogSnapshot())
+    }
 
     val uiState: StateFlow<StreamFlowUiState> = combine(
         websiteRepository.observeWebsites(),
         websiteRepository.observeHistory(),
         websiteRepository.observeContinueWatching(),
         preferencesRepository.observePreferences(),
-        statusMessage,
-    ) { websites, history, continueWatching, preferences, message ->
+        nativeSnapshotFlow,
+    ) { websites, history, continueWatching, preferences, nativeSnap ->
         StreamFlowUiState(
             websites = websites,
             history = history,
             continueWatching = continueWatching,
+            watchlist = nativeSnap.watchlist,
+            nativeSources = nativeSnap.sources,
+            nativeCatalog = nativeSnap.catalog,
+            isLoadingCatalog = nativeSnap.isLoading,
             preferences = preferences,
-            statusMessage = message,
+            statusMessage = null,
         )
+    }.combine(statusMessage) { state, message ->
+        state.copy(statusMessage = message)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -77,6 +114,54 @@ class StreamFlowViewModel(
     init {
         viewModelScope.launch {
             websiteRepository.ensurePreloadedWebsites()
+        }
+        refreshNativeCatalog()
+    }
+
+    fun refreshNativeCatalog() {
+        val repo = nativeCatalogRepository ?: return
+        viewModelScope.launch {
+            isLoadingCatalog.value = true
+            try {
+                val sources = repo.observeNativeSources().first()
+                nativeCatalogItems.value = repo.loadCatalog(sources)
+            } finally {
+                isLoadingCatalog.value = false
+            }
+        }
+    }
+
+    fun toggleWatchlist(item: StreamContent) {
+        val repo = nativeCatalogRepository ?: return
+        viewModelScope.launch {
+            val currentlySaved = uiState.value.watchlist.any { it.id == item.id }
+            repo.toggleWatchlist(item, currentlySaved)
+            statusMessage.value = if (currentlySaved) {
+                "Removed ${item.title} from Watchlist"
+            } else {
+                "Added ${item.title} to Watchlist"
+            }
+        }
+    }
+
+    fun addM3uSource(name: String, rawUrl: String) {
+        val repo = nativeCatalogRepository ?: return
+        viewModelScope.launch {
+            repo.addM3uSource(name, rawUrl).onSuccess { added ->
+                statusMessage.value = "Added M3U source: ${added.name}"
+                refreshNativeCatalog()
+            }.onFailure { error ->
+                statusMessage.value = error.message ?: "Unable to add M3U playlist"
+            }
+        }
+    }
+
+    fun deleteNativeSource(source: NativeSourceInfo) {
+        val repo = nativeCatalogRepository ?: return
+        viewModelScope.launch {
+            repo.deleteNativeSource(source.id)
+            statusMessage.value = "Removed source: ${source.name}"
+            refreshNativeCatalog()
         }
     }
 
@@ -324,6 +409,7 @@ class StreamFlowViewModel(
             return StreamFlowViewModel(
                 websiteRepository = appContainer.websiteRepository,
                 preferencesRepository = appContainer.preferencesRepository,
+                nativeCatalogRepository = appContainer.nativeCatalogRepository,
             ) as T
         }
     }

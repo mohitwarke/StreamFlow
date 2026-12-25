@@ -5,6 +5,7 @@ enum class StreamFlowDestination(
     val label: String,
 ) {
     HOME("home", "Home"),
+    DISCOVER("discover", "Discover"),
     LIBRARY("library", "Websites"),
     FAVORITES("favorites", "Favorites"),
     HISTORY("history", "History"),

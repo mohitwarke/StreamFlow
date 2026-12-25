@@ -576,6 +576,8 @@ class WebViewEngine(
 
         fullscreenController?.exitFullscreen()
 
+        runCatching { CookieManager.getInstance().flush() }
+
         runCatching {
             webView.stopLoading()
             if (preferences.clearCacheOnExit) {

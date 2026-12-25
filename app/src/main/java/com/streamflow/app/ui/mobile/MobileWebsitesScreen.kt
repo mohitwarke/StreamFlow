@@ -50,17 +50,19 @@ fun MobileWebsitesScreen(
         WebsiteCategory.entries.find { it.name == name }
     }
 
-    val filtered = websites.filter { site ->
-        val matchesCategory = selectedCategory == null || site.category == selectedCategory
-        val query = searchQuery.trim()
-        val matchesQuery = query.isEmpty() ||
-            site.name.contains(query, ignoreCase = true) ||
-            site.displayHost.contains(query, ignoreCase = true)
-        matchesCategory && matchesQuery
+    val filtered = androidx.compose.runtime.remember(websites, selectedCategory, searchQuery) {
+        websites.filter { site ->
+            val matchesCategory = selectedCategory == null || site.category == selectedCategory
+            val query = searchQuery.trim()
+            val matchesQuery = query.isEmpty() ||
+                site.name.contains(query, ignoreCase = true) ||
+                site.displayHost.contains(query, ignoreCase = true)
+            matchesCategory && matchesQuery
+        }
     }
 
     val columns = if (LocalConfiguration.current.screenWidthDp >= 600) 3 else 2
-    val rows = filtered.chunked(columns)
+    val rows = androidx.compose.runtime.remember(filtered, columns) { filtered.chunked(columns) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),

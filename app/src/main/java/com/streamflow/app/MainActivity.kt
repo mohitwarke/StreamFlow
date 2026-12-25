@@ -16,10 +16,12 @@ import com.streamflow.app.browser.MediaKeyAction
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.core.common.detectDeviceFormFactor
-import com.streamflow.app.data.model.BrowserPreferences
+import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.ui.mobile.MobileAppRoot
 import com.streamflow.app.ui.theme.StreamFlowTheme
 import com.streamflow.app.ui.tv.TvAppRoot
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
 
@@ -49,7 +51,10 @@ class MainActivity : ComponentActivity() {
 
         val controller = ActivityFullscreenVideoController(this, fullscreenContainer)
         fullscreenController = controller
-        val preferencesFlow = (application as StreamFlowApp).appContainer.preferencesRepository.observePreferences()
+        val themeModeFlow = (application as StreamFlowApp).appContainer.preferencesRepository
+            .observePreferences()
+            .map { it.themeMode }
+            .distinctUntilChanged()
 
         val composeView = ComposeView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -57,14 +62,14 @@ class MainActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             setContent {
-                val prefs by preferencesFlow.collectAsState(initial = BrowserPreferences())
+                val themeMode by themeModeFlow.collectAsState(initial = AppThemeMode.AMOLED_BLACK)
                 CompositionLocalProvider(
                     LocalDeviceFormFactor provides formFactor,
                     LocalFullscreenVideoController provides controller,
                 ) {
                     StreamFlowTheme(
                         formFactor = formFactor,
-                        themeMode = prefs.themeMode,
+                        themeMode = themeMode,
                     ) {
                         when (formFactor) {
                             DeviceFormFactor.TV -> TvAppRoot()

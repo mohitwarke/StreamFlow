@@ -1,0 +1,143 @@
+package com.streamflow.app.data.repository
+
+import com.streamflow.app.core.common.UrlValidationResult
+import com.streamflow.app.core.common.UrlValidator
+import com.streamflow.app.core.database.NativeSourceDao
+import com.streamflow.app.core.database.NativeSourceEntity
+import com.streamflow.app.core.database.WatchlistDao
+import com.streamflow.app.core.database.toStreamContent
+import com.streamflow.app.core.database.toWatchlistEntity
+import com.streamflow.app.integrations.core.StreamContent
+import com.streamflow.app.integrations.providers.M3uPlaylistParser
+import com.streamflow.app.integrations.providers.OpenCatalogSourceAdapter
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+
+data class NativeSourceInfo(
+    val id: String,
+    val name: String,
+    val playlistUrl: String,
+)
+
+interface NativeCatalogRepository {
+    fun observeWatchlist(): Flow<List<StreamContent>>
+    fun observeNativeSources(): Flow<List<NativeSourceInfo>>
+    suspend fun loadCatalog(sources: List<NativeSourceInfo>): List<StreamContent>
+    suspend fun toggleWatchlist(item: StreamContent, currentlyInWatchlist: Boolean)
+    suspend fun addM3uSource(name: String, rawUrl: String): Result<NativeSourceInfo>
+    suspend fun deleteNativeSource(id: String)
+}
+
+class LocalNativeCatalogRepository(
+    private val watchlistDao: WatchlistDao,
+    private val nativeSourceDao: NativeSourceDao,
+    private val openAdapter: OpenCatalogSourceAdapter = OpenCatalogSourceAdapter(),
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) : NativeCatalogRepository {
+
+    override fun observeWatchlist(): Flow<List<StreamContent>> {
+        return watchlistDao.observeAll().map { entities ->
+            entities.map { it.toStreamContent() }
+        }
+    }
+
+    override fun observeNativeSources(): Flow<List<NativeSourceInfo>> {
+        return nativeSourceDao.observeAll().map { entities ->
+            entities.map { NativeSourceInfo(it.id, it.name, it.playlistUrl) }
+        }
+    }
+
+    override suspend fun loadCatalog(sources: List<NativeSourceInfo>): List<StreamContent> {
+        val items = mutableListOf<StreamContent>()
+        items.addAll(openAdapter.getMovies().getOrDefault(emptyList()))
+
+        for (source in sources) {
+            val playlistText = fetchM3uTextBounded(source.playlistUrl) ?: continue
+            items.addAll(
+                M3uPlaylistParser.parse(
+                    rawContent = playlistText,
+                    sourceId = source.id,
+                    sourceName = source.name,
+                ),
+            )
+        }
+        return items
+    }
+
+    override suspend fun toggleWatchlist(item: StreamContent, currentlyInWatchlist: Boolean) {
+        if (currentlyInWatchlist) {
+            watchlistDao.deleteById(item.id)
+        } else {
+            watchlistDao.upsert(item.toWatchlistEntity(addedAt = clock()))
+        }
+    }
+
+    override suspend fun addM3uSource(name: String, rawUrl: String): Result<NativeSourceInfo> {
+        val validation = UrlValidator.validateAndNormalize(rawUrl)
+        if (validation is UrlValidationResult.Invalid) {
+            return Result.failure(IllegalArgumentException(validation.reason))
+        }
+        val normalizedUrl = (validation as UrlValidationResult.Valid).normalizedUrl
+        val resolvedName = name.trim().ifEmpty { UrlValidator.extractDisplayHost(normalizedUrl) }
+        val info = NativeSourceInfo(
+            id = "m3u-${UUID.randomUUID()}",
+            name = resolvedName,
+            playlistUrl = normalizedUrl,
+        )
+        nativeSourceDao.upsert(
+            NativeSourceEntity(
+                id = info.id,
+                name = info.name,
+                playlistUrl = info.playlistUrl,
+                addedAt = clock(),
+            ),
+        )
+        return Result.success(info)
+    }
+
+    override suspend fun deleteNativeSource(id: String) {
+        nativeSourceDao.deleteById(id)
+    }
+
+    private suspend fun fetchM3uTextBounded(urlString: String): String? = withContext(Dispatchers.IO) {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8_000
+                readTimeout = 10_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "StreamFlow/1.0")
+            }
+            if (connection.responseCode !in 200..299) return@withContext null
+
+            val sb = StringBuilder()
+            BufferedReader(InputStreamReader(connection.inputStream)).use { reader ->
+                val buffer = CharArray(4096)
+                var totalRead = 0
+                while (totalRead < MAX_PLAYLIST_CHARS) {
+                    val count = reader.read(buffer)
+                    if (count <= 0) break
+                    val toAppend = minOf(count, MAX_PLAYLIST_CHARS - totalRead)
+                    sb.append(buffer, 0, toAppend)
+                    totalRead += toAppend
+                }
+            }
+            sb.toString()
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    companion object {
+        private const val MAX_PLAYLIST_CHARS = 750_000
+    }
+}

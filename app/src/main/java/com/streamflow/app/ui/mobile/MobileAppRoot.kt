@@ -5,6 +5,7 @@ import android.webkit.WebStorage
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
@@ -21,12 +22,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -36,11 +40,19 @@ import coil.Coil
 import coil.annotation.ExperimentalCoilApi
 import com.streamflow.app.StreamFlowApp
 import com.streamflow.app.browser.BrowserLaunchRequest
+import com.streamflow.app.browser.BrowserPolicy
 import com.streamflow.app.browser.BrowserScreen
+import com.streamflow.app.browser.DetectedMediaStream
+import com.streamflow.app.browser.ExternalPlayerLauncher
 import com.streamflow.app.core.navigation.StreamFlowDestination
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.feature.home.StreamFlowViewModel
+import com.streamflow.app.integrations.core.StreamContent
+import com.streamflow.app.player.NativeVideoPlayerScreen
+import com.streamflow.app.ui.discover.NativeContentDetailsScreen
+import com.streamflow.app.ui.discover.NativeDiscoverScreen
 import com.streamflow.app.ui.theme.StreamFlowColors
+import kotlinx.coroutines.launch
 
 private sealed class MobilePendingConfirmation {
     data class DeleteWebsite(val website: WebsiteItem) : MobilePendingConfirmation()
@@ -65,8 +77,12 @@ fun MobileAppRoot() {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: StreamFlowDestination.HOME.route
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     var activeBrowserRequest by remember { mutableStateOf<BrowserLaunchRequest?>(null) }
+    var selectedNativeContent by remember { mutableStateOf<StreamContent?>(null) }
+    var activeDirectPlayback by remember { mutableStateOf<Pair<StreamContent, DetectedMediaStream>?>(null) }
+    var directPlaybackResumeMs by remember { mutableLongStateOf(0L) }
     var showAddEditDialog by remember { mutableStateOf(false) }
     var editingWebsite by remember { mutableStateOf<WebsiteItem?>(null) }
     var pendingConfirmation by remember { mutableStateOf<MobilePendingConfirmation?>(null) }
@@ -75,6 +91,58 @@ fun MobileAppRoot() {
         val message = uiState.statusMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         viewModel.clearStatusMessage()
+    }
+
+    activeDirectPlayback?.let { (content, stream) ->
+        NativeVideoPlayerScreen(
+            title = content.title,
+            stream = stream,
+            preferences = uiState.preferences,
+            initialPositionMs = directPlaybackResumeMs,
+            onProgressSaved = { posMs, durMs ->
+                viewModel.savePlaybackProgress(
+                    websiteId = null,
+                    title = content.title,
+                    pageUrl = stream.url,
+                    streamUrl = stream.url,
+                    positionMs = posMs,
+                    durationMs = durMs,
+                )
+            },
+            onOpenExternalPicker = {
+                ExternalPlayerLauncher.launch(context, stream, content.title)
+            },
+            onClose = { activeDirectPlayback = null },
+        )
+        return
+    }
+
+    selectedNativeContent?.let { content ->
+        val isSaved = uiState.watchlist.any { it.id == content.id }
+        NativeContentDetailsScreen(
+            content = content,
+            isInWatchlist = isSaved,
+            onPlay = {
+                val url = content.streamUrl
+                if (url.isNullOrBlank()) {
+                    viewModel.postStatusMessage("No playable stream URL for ${content.title}")
+                } else {
+                    scope.launch {
+                        directPlaybackResumeMs = viewModel.getSavedResumePositionMs(url)
+                        activeDirectPlayback = content to DetectedMediaStream(
+                            url = url,
+                            refererUrl = null,
+                            originUrl = null,
+                            cookieHeader = null,
+                            userAgent = BrowserPolicy.userAgentFor(uiState.preferences.userAgentMode),
+                        )
+                    }
+                }
+            },
+            onToggleWatchlist = { viewModel.toggleWatchlist(content) },
+            onBack = { selectedNativeContent = null },
+        )
+        return
     }
 
     val currentBrowser = activeBrowserRequest
@@ -140,8 +208,15 @@ fun MobileAppRoot() {
         containerColor = StreamFlowColors.Background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
+            val mobileBottomDestinations = listOf(
+                StreamFlowDestination.HOME,
+                StreamFlowDestination.DISCOVER,
+                StreamFlowDestination.LIBRARY,
+                StreamFlowDestination.HISTORY,
+                StreamFlowDestination.SETTINGS,
+            )
             NavigationBar(containerColor = StreamFlowColors.Surface) {
-                StreamFlowDestination.entries.forEach { destination ->
+                mobileBottomDestinations.forEach { destination ->
                     NavigationBarItem(
                         selected = currentRoute == destination.route,
                         onClick = { navigateTo(destination) },
@@ -177,21 +252,52 @@ fun MobileAppRoot() {
                         pendingConfirmation = MobilePendingConfirmation.DeleteWebsite(it)
                     },
                     onResumeContinueWatching = { item ->
-                        val linkedSite = item.websiteId?.let { id -> uiState.websites.find { it.id == id } }
-                        activeBrowserRequest = BrowserLaunchRequest(
-                            websiteId = item.websiteId,
-                            title = item.title,
-                            url = item.pageUrl,
-                            preferredUserAgent = linkedSite?.preferredUserAgent,
-                            renderMode = linkedSite?.renderMode ?: com.streamflow.app.data.model.WebsiteRenderMode.LITE_WEB,
-                            resumePositionMs = item.positionMs,
-                        )
+                        if (item.websiteId == null && !item.streamUrl.isNullOrBlank()) {
+                            directPlaybackResumeMs = item.positionMs
+                            val pseudo = StreamContent(
+                                id = item.mediaKey,
+                                title = item.title,
+                                sourceId = "continue",
+                                sourceName = "Continue Watching",
+                                streamUrl = item.streamUrl,
+                            )
+                            activeDirectPlayback = pseudo to DetectedMediaStream(
+                                url = item.streamUrl,
+                                refererUrl = null,
+                                originUrl = null,
+                                cookieHeader = null,
+                                userAgent = BrowserPolicy.userAgentFor(uiState.preferences.userAgentMode),
+                            )
+                        } else {
+                            val linkedSite = item.websiteId?.let { id -> uiState.websites.find { it.id == id } }
+                            activeBrowserRequest = BrowserLaunchRequest(
+                                websiteId = item.websiteId,
+                                title = item.title,
+                                url = item.pageUrl,
+                                preferredUserAgent = linkedSite?.preferredUserAgent,
+                                renderMode = linkedSite?.renderMode ?: com.streamflow.app.data.model.WebsiteRenderMode.LITE_WEB,
+                                resumePositionMs = item.positionMs,
+                            )
+                        }
                     },
                     onRemoveContinueWatching = { viewModel.removeContinueWatching(it) },
                     onAddWebsiteClick = {
                         editingWebsite = null
                         showAddEditDialog = true
                     },
+                )
+            }
+            composable(StreamFlowDestination.DISCOVER.route) {
+                NativeDiscoverScreen(
+                    catalog = uiState.nativeCatalog,
+                    watchlist = uiState.watchlist,
+                    nativeSources = uiState.nativeSources,
+                    isLoading = uiState.isLoadingCatalog,
+                    onSelectContent = { selectedNativeContent = it },
+                    onRefresh = { viewModel.refreshNativeCatalog() },
+                    onAddM3uSource = { name, url -> viewModel.addM3uSource(name, url) },
+                    onDeleteNativeSource = { viewModel.deleteNativeSource(it) },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                 )
             }
             composable(StreamFlowDestination.LIBRARY.route) {
@@ -376,6 +482,7 @@ fun MobileAppRoot() {
 
 private fun StreamFlowDestination.icon(): ImageVector = when (this) {
     StreamFlowDestination.HOME -> Icons.Filled.Home
+    StreamFlowDestination.DISCOVER -> Icons.Filled.Explore
     StreamFlowDestination.LIBRARY -> Icons.Filled.Language
     StreamFlowDestination.FAVORITES -> Icons.Filled.Favorite
     StreamFlowDestination.HISTORY -> Icons.Filled.History

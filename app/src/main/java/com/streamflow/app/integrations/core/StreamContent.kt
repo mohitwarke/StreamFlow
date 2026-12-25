@@ -1,9 +1,9 @@
 package com.streamflow.app.integrations.core
 
-enum class ContentType {
-    MOVIE,
-    SERIES,
-    LIVE_CHANNEL,
+enum class ContentType(val label: String) {
+    MOVIE("Movie"),
+    SERIES("Series"),
+    LIVE_CHANNEL("Live TV"),
 }
 
 data class StreamContent(
@@ -13,7 +13,10 @@ data class StreamContent(
     val description: String? = null,
     val contentType: ContentType = ContentType.MOVIE,
     val sourceId: String,
+    val sourceName: String = "Native",
+    val category: String = "Featured",
     val releaseYear: Int? = null,
+    val streamUrl: String? = null,
 )
 
 data class PlaybackSource(
