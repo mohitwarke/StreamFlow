@@ -48,6 +48,7 @@ fun TvSettingsScreen(
     onCyclePreferredSubtitle: () -> Unit,
     onCycleSubtitleScale: () -> Unit,
     onCycleSubtitleStyle: () -> Unit,
+    onToggleAutoLaunchPlayer: () -> Unit,
     onRequestClearHistory: () -> Unit,
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
@@ -147,6 +148,15 @@ fun TvSettingsScreen(
 
         item(key = "section-player") {
             SettingsSectionHeader("Native Player & Subtitles")
+        }
+        item(key = "setting-auto-launch-player") {
+            TvSettingsRow(
+                title = "Auto-Open Native ExoPlayer",
+                subtitle = "Automatically switches from WebView into smooth hardware ExoPlayer as soon as a movie stream starts",
+                badgeText = if (preferences.autoLaunchNativePlayer) "ON" else "OFF",
+                isActiveBadge = preferences.autoLaunchNativePlayer,
+                onClick = onToggleAutoLaunchPlayer,
+            )
         }
         item(key = "setting-default-quality") {
             TvSettingsRow(

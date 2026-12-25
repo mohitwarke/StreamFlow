@@ -65,4 +65,5 @@ data class BrowserPreferences(
     val preferredSubtitleLanguage: PreferredSubtitleLanguage = PreferredSubtitleLanguage.OFF,
     val subtitleTextScale: SubtitleTextScale = SubtitleTextScale.MEDIUM,
     val subtitleStylePreset: SubtitleStylePreset = SubtitleStylePreset.WHITE_TRANSLUCENT,
+    val autoLaunchNativePlayer: Boolean = true,
 )

@@ -370,6 +370,7 @@ fun MobileAppRoot() {
                     onCyclePreferredSubtitle = { viewModel.cyclePreferredSubtitleLanguage() },
                     onCycleSubtitleScale = { viewModel.cycleSubtitleTextScale() },
                     onCycleSubtitleStyle = { viewModel.cycleSubtitleStylePreset() },
+                    onToggleAutoLaunchPlayer = { viewModel.toggleAutoLaunchNativePlayer() },
                     onRequestClearHistory = {
                         pendingConfirmation = MobilePendingConfirmation.ClearHistory
                     },

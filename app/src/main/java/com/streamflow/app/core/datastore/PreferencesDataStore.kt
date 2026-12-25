@@ -78,6 +78,7 @@ class PreferencesDataStore(
                 preferredSubtitleLanguage = preferredSubtitle,
                 subtitleTextScale = subtitleScale,
                 subtitleStylePreset = subtitleStyle,
+                autoLaunchNativePlayer = prefs[KEY_AUTO_LAUNCH_NATIVE_PLAYER] ?: true,
             )
         }
 
@@ -141,6 +142,12 @@ class PreferencesDataStore(
         }
     }
 
+    suspend fun setAutoLaunchNativePlayer(enabled: Boolean) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_AUTO_LAUNCH_NATIVE_PLAYER] = enabled
+        }
+    }
+
     override suspend fun getPreloadedSeedVersion(): Int {
         return context.streamFlowDataStore.data
             .catch { emit(emptyPreferences()) }
@@ -169,6 +176,7 @@ class PreferencesDataStore(
         private val KEY_PREFERRED_SUBTITLE = stringPreferencesKey("preferred_subtitle_language")
         private val KEY_SUBTITLE_SCALE = stringPreferencesKey("subtitle_text_scale")
         private val KEY_SUBTITLE_STYLE = stringPreferencesKey("subtitle_style_preset")
+        private val KEY_AUTO_LAUNCH_NATIVE_PLAYER = booleanPreferencesKey("auto_launch_native_player")
         private val KEY_PRELOADED_SEEDED = booleanPreferencesKey("preloaded_seeded")
         private val KEY_PRELOADED_SEED_VERSION = intPreferencesKey("preloaded_seed_version")
     }

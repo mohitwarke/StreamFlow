@@ -122,6 +122,7 @@ fun BrowserScreen(
     var pointerY by remember { mutableFloatStateOf(0f) }
     var activeNativeStream by remember { mutableStateOf<DetectedMediaStream?>(null) }
     var nativeResumePositionMs by remember { mutableLongStateOf(request.resumePositionMs) }
+    var dismissedAutoLaunchPageUrl by remember(request.url) { mutableStateOf<String?>(null) }
     var externalPickerStream by remember { mutableStateOf<DetectedMediaStream?>(null) }
     var browserNotice by remember { mutableStateOf<String?>(null) }
     var lastBackAtRootMs by remember { mutableStateOf(0L) }
@@ -188,6 +189,27 @@ fun BrowserScreen(
                     activeNativeStream = stream
                 }
             }
+        }
+    }
+
+    // Automatically hand off detected video streams to Native Media3 ExoPlayer when enabled,
+    // with loop protection so pressing Back from Native Player returns cleanly to the website.
+    LaunchedEffect(
+        browserState.detectedMediaStream?.url,
+        preferences.autoLaunchNativePlayer,
+        isPointerMode,
+    ) {
+        val stream = browserState.detectedMediaStream ?: return@LaunchedEffect
+        if (!preferences.autoLaunchNativePlayer || activeNativeStream != null || isPointerMode) {
+            return@LaunchedEffect
+        }
+        val activePageUrl = browserState.currentUrl.ifBlank { request.url }
+        if (dismissedAutoLaunchPageUrl == activePageUrl) return@LaunchedEffect
+
+        // Brief settle delay so sidecar .vtt/.srt subtitles and master playlist arrive first
+        delay(650L)
+        if (activeNativeStream == null && !isPointerMode && dismissedAutoLaunchPageUrl != activePageUrl) {
+            openNativePlayer()
         }
     }
 
@@ -613,6 +635,7 @@ fun BrowserScreen(
                 },
                 onOpenExternalPicker = { externalPickerStream = stream },
                 onClose = {
+                    dismissedAutoLaunchPageUrl = currentPageUrl
                     activeNativeStream = null
                     engine.onResume()
                 },

@@ -254,4 +254,8 @@ private class FakePreferencesRepository : PreferencesRepository {
     override suspend fun setSubtitleStylePreset(preset: SubtitleStylePreset) {
         prefs.value = prefs.value.copy(subtitleStylePreset = preset)
     }
+
+    override suspend fun setAutoLaunchNativePlayer(enabled: Boolean) {
+        prefs.value = prefs.value.copy(autoLaunchNativePlayer = enabled)
+    }
 }

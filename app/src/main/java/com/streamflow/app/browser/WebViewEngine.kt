@@ -97,8 +97,12 @@ class WebViewEngine(
                 request: WebResourceRequest?,
             ): WebResourceResponse? {
                 val requestUrl = request?.url?.toString()
-                if (preferences.blockPopups && request != null && !request.isForMainFrame) {
-                    if (AdBlockFilter.shouldBlock(requestUrl)) {
+                if (request != null && !request.isForMainFrame) {
+                    val blockAd = preferences.blockPopups && AdBlockFilter.shouldBlock(requestUrl)
+                    val blockLiteBloat = renderMode != WebsiteRenderMode.ORIGINAL_WEB &&
+                        preferences.tvPerformanceMode &&
+                        AdBlockFilter.shouldBlockLiteWebBloat(requestUrl)
+                    if (blockAd || blockLiteBloat) {
                         return WebResourceResponse(
                             "text/plain",
                             "utf-8",

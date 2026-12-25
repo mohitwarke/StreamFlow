@@ -23,4 +23,13 @@ class AdBlockFilterTest {
         assertFalse(AdBlockFilter.shouldBlock(null))
         assertFalse(AdBlockFilter.shouldBlock(""))
     }
+
+    @Test
+    fun blocksHeavyWebFontsAndGifsInLiteWebModeOnly() {
+        assertTrue(AdBlockFilter.shouldBlockLiteWebBloat("https://fonts.googleapis.com/css2?family=Inter"))
+        assertTrue(AdBlockFilter.shouldBlockLiteWebBloat("https://cdn.site.com/assets/font.woff2"))
+        assertTrue(AdBlockFilter.shouldBlockLiteWebBloat("https://cdn.site.com/banners/promo.gif"))
+        assertFalse(AdBlockFilter.shouldBlockLiteWebBloat("https://cdn.site.com/posters/movie.jpg"))
+        assertFalse(AdBlockFilter.shouldBlockLiteWebBloat("https://cdn.site.com/hls/master.m3u8"))
+    }
 }

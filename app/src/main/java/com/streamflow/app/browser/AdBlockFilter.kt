@@ -73,6 +73,31 @@ object AdBlockFilter {
         return false
     }
 
+    private val FONT_HOSTS = hashSetOf(
+        "fonts.googleapis.com",
+        "fonts.gstatic.com",
+        "use.typekit.net",
+    )
+
+    private val BLOAT_EXTENSIONS = listOf(".woff2", ".woff", ".ttf", ".otf", ".eot", ".gif")
+
+    /**
+     * In Lite Web Mode on low-RAM TVs, blocks heavy third-party webfont files and animated GIF banners
+     * so text renders immediately with system fonts and Mali-470 MP GPU repaints drop sharply.
+     */
+    fun shouldBlockLiteWebBloat(requestUrl: String?): Boolean {
+        if (requestUrl.isNullOrBlank()) return false
+        val uri = try {
+            URI(requestUrl.trim())
+        } catch (_: Exception) {
+            return false
+        }
+        val host = uri.host?.lowercase()
+        if (host != null && host in FONT_HOSTS) return true
+        val path = uri.path?.lowercase().orEmpty()
+        return BLOAT_EXTENSIONS.any { ext -> path.endsWith(ext) }
+    }
+
     private fun extractHost(url: String): String? {
         return try {
             URI(url).host?.lowercase()

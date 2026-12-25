@@ -43,6 +43,7 @@ fun MobileSettingsScreen(
     onCyclePreferredSubtitle: () -> Unit,
     onCycleSubtitleScale: () -> Unit,
     onCycleSubtitleStyle: () -> Unit,
+    onToggleAutoLaunchPlayer: () -> Unit,
     onRequestClearHistory: () -> Unit,
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
@@ -116,6 +117,14 @@ fun MobileSettingsScreen(
         }
 
         item(key = "sec-player") { MobileSettingsHeader("Native Player & Subtitles") }
+        item(key = "row-auto-launch-player") {
+            MobileSettingsSwitchRow(
+                title = "Auto-Open Native ExoPlayer",
+                subtitle = "Automatically switches to smooth hardware ExoPlayer when a movie stream starts",
+                checked = preferences.autoLaunchNativePlayer,
+                onCheckedChange = { onToggleAutoLaunchPlayer() },
+            )
+        }
         item(key = "row-default-quality") {
             MobileSettingsActionRow(
                 title = "Default Video Quality",

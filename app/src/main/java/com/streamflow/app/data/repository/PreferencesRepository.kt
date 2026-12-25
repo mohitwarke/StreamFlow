@@ -23,6 +23,7 @@ interface PreferencesRepository {
     suspend fun setPreferredSubtitleLanguage(language: PreferredSubtitleLanguage)
     suspend fun setSubtitleTextScale(scale: SubtitleTextScale)
     suspend fun setSubtitleStylePreset(preset: SubtitleStylePreset)
+    suspend fun setAutoLaunchNativePlayer(enabled: Boolean)
 }
 
 class LocalPreferencesRepository(
@@ -69,5 +70,9 @@ class LocalPreferencesRepository(
 
     override suspend fun setSubtitleStylePreset(preset: SubtitleStylePreset) {
         dataStore.setSubtitleStylePreset(preset)
+    }
+
+    override suspend fun setAutoLaunchNativePlayer(enabled: Boolean) {
+        dataStore.setAutoLaunchNativePlayer(enabled)
     }
 }

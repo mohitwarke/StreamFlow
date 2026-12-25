@@ -395,6 +395,18 @@ class StreamFlowViewModel(
         }
     }
 
+    fun toggleAutoLaunchNativePlayer() {
+        viewModelScope.launch {
+            val next = !uiState.value.preferences.autoLaunchNativePlayer
+            preferencesRepository.setAutoLaunchNativePlayer(next)
+            statusMessage.value = if (next) {
+                "Auto-Open Native ExoPlayer enabled"
+            } else {
+                "Auto-Open Native ExoPlayer disabled"
+            }
+        }
+    }
+
     fun postStatusMessage(message: String) {
         statusMessage.value = message
     }

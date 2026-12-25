@@ -104,7 +104,7 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Current Phase**: **Plan 2 Phase 2 — Native Discover Catalogue, Multi-Server Stream Detection & Hold-to-Seek (`v0.9.1`, `versionCode = 15`)** — Fixed multi-server & proxied HLS/DASH stream detection (`flixer.gd` / `m3u8-proxy`, cross-server switching, auto `Origin` header fallback), added hold-to-repeat seeking on `-30s`/`-10s`/`+10s`/`+30s` (touch + TV remote OK hold) and hidden-bar double-tap left/right seeking on mobile + D-pad Left/Right hold-seeking on TV, plus Plan 2 Phase 2 Native Discover UI / Details / Watchlist / M3U loader, 7 unit test suites, Android Lint (0 errors), and signed `4.8 MB` universal release APK.
+- **Current Phase**: **Plan 2 Phase 2 — Ultra-Lite WebView Bloat Blocking, Auto-Open Native ExoPlayer & Native Discover UI (`v0.9.2`, `versionCode = 16`)** — Added Lite Web Mode webfont (`.woff2`/`.ttf`/Google Fonts) & `.gif` bloat blocking, Auto-Open Native ExoPlayer toggle (automatically hands off detected streams to hardware Media3 ExoPlayer with loop-safe Back handling), multi-server & proxied stream detection, hold-to-seek & hidden-bar seeking, Native Discover UI / Details / Watchlist / M3U loader, 7 unit test suites, Android Lint (0 errors), and signed `4.8 MB` universal release APK.
 - **Locked Product & Architecture Decisions**:
   - **Single Universal APK**: One APK supports both Android TV and smartphones via runtime `DeviceFormFactor` detection (`UiModeManager` + `FEATURE_LEANBACK`).
   - **Cursor-Free TV Navigation**: Netflix/Prime-style D-pad navigation on native screens and JS Spatial Navigation (focus ring + `MutationObserver` for SPAs, **no visible mouse cursor**) inside WebView pages, plus TV remote media-key forwarding.
