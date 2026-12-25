@@ -17,9 +17,16 @@ object ExternalPlayerLauncher {
 
     private val DIRECT_MEDIA_EXTENSIONS = listOf(".m3u8", ".mpd", ".mp4", ".webm", ".mkv")
     private val SEGMENT_HINTS = listOf("seg-", "segment", "chunk", "init.mp4", "frag", "bytestart=", "range=")
+    private val NON_VIDEO_PLAYLIST_HINTS = listOf("audio", "subtitle", "subtitles", "caption", "vtt", "thumb", "sprite")
+    private val VARIANT_PLAYLIST_HINTS = listOf(
+        "chunklist", "index-v", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p", "video_", "prog_index",
+    )
+    private val MASTER_PLAYLIST_HINTS = listOf("master", "playlist", "manifest")
+    private val THUMBNAIL_VTT_HINTS = listOf("thumb", "sprite", "preview", "storyboard", "trickplay", "bif")
 
     /**
-     * Returns true for playable direct HTTP(S) non-DRM media streams, excluding short HLS/DASH fragments.
+     * Returns true for playable direct HTTP(S) non-DRM media streams, excluding short HLS/DASH fragments
+     * and audio/subtitle-only sub-playlists.
      */
     fun isDirectMediaUrl(rawUrl: String?): Boolean {
         if (!BrowserPolicy.isNavigationAllowed(rawUrl)) return false
@@ -33,6 +40,13 @@ object ExternalPlayerLauncher {
             return false
         }
         val path = uri.path?.lowercase().orEmpty()
+        val fileName = path.substringAfterLast('/')
+        if ((path.contains(".m3u8") || path.contains(".mpd")) &&
+            NON_VIDEO_PLAYLIST_HINTS.any { hint -> fileName.contains(hint) }
+        ) {
+            return false
+        }
+
         val query = uri.query?.lowercase().orEmpty()
         if (DIRECT_MEDIA_EXTENSIONS.any { ext -> path.endsWith(ext) }) return true
         if (path.contains(".m3u8") || path.contains(".mpd")) return true
@@ -41,12 +55,85 @@ object ExternalPlayerLauncher {
     }
 
     /**
-     * Master playlists (.m3u8 / .mpd) take priority over standalone .mp4/.webm files so HLS/DASH
-     * sub-segments don't overwrite the main playable stream URL.
+     * Priority score for stream selection so a true adaptive master playlist (.m3u8/.mpd)
+     * with all video qualities is NEVER overwritten by a single-resolution variant sub-playlist.
      */
-    fun isMasterPlaylist(rawUrl: String?): Boolean {
-        val lower = rawUrl?.lowercase().orEmpty()
-        return lower.contains(".m3u8") || lower.contains(".mpd")
+    fun streamPriorityScore(rawUrl: String?): Int {
+        if (rawUrl.isNullOrBlank()) return 0
+        val lower = rawUrl.lowercase()
+        val path = try {
+            URI(rawUrl.trim()).path?.lowercase().orEmpty()
+        } catch (_: Exception) {
+            lower
+        }
+        val isPlaylist = path.contains(".m3u8") || path.contains(".mpd") || lower.contains("format=m3u8")
+        if (!isPlaylist) return 1
+        if (path.contains(".mpd") || MASTER_PLAYLIST_HINTS.any { path.contains(it) }) return 4
+        if (VARIANT_PLAYLIST_HINTS.any { path.contains(it) }) return 2
+        return 3
+    }
+
+    fun isMasterPlaylist(rawUrl: String?): Boolean = streamPriorityScore(rawUrl) >= 3
+
+    /**
+     * Detects external sidecar subtitle tracks (.vtt, .srt, .ass, .ssa, .ttml),
+     * excluding video scrubbing thumbnail VTT sprites.
+     */
+    fun detectSubtitleTrack(rawUrl: String?): DetectedSubtitleTrack? {
+        if (!BrowserPolicy.isNavigationAllowed(rawUrl)) return null
+        val trimmed = rawUrl!!.trim()
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return null
+        }
+        val path = uri.path?.lowercase().orEmpty()
+        val lower = trimmed.lowercase()
+        if (THUMBNAIL_VTT_HINTS.any { hint -> lower.contains(hint) }) return null
+
+        val mimeType = when {
+            path.endsWith(".vtt") || lower.contains(".vtt?") -> "text/vtt"
+            path.endsWith(".srt") || lower.contains(".srt?") -> "application/x-subrip"
+            path.endsWith(".ass") || path.endsWith(".ssa") -> "text/x-ssa"
+            path.endsWith(".ttml") || path.endsWith(".dfxp") -> "application/ttml+xml"
+            else -> return null
+        }
+
+        val fileName = path.substringAfterLast('/').substringBeforeLast('.')
+        val (langCode, label) = inferSubtitleLanguage(fileName, lower)
+        return DetectedSubtitleTrack(
+            url = trimmed,
+            label = label,
+            language = langCode,
+            mimeType = mimeType,
+        )
+    }
+
+    private fun inferSubtitleLanguage(fileName: String, fullLowerUrl: String): Pair<String?, String> {
+        val haystack = "$fileName $fullLowerUrl"
+        val patterns = listOf(
+            Triple("en", "English", Regex("(^|[^a-z])(en|eng|english)([^a-z]|$)")),
+            Triple("hi", "Hindi", Regex("(^|[^a-z])(hi|hin|hindi)([^a-z]|$)")),
+            Triple("ur", "Urdu", Regex("(^|[^a-z])(ur|urd|urdu)([^a-z]|$)")),
+            Triple("es", "Spanish", Regex("(^|[^a-z])(es|spa|spanish|espanol)([^a-z]|$)")),
+            Triple("ar", "Arabic", Regex("(^|[^a-z])(ar|ara|arabic)([^a-z]|$)")),
+            Triple("fr", "French", Regex("(^|[^a-z])(fr|fre|fra|french)([^a-z]|$)")),
+            Triple("de", "German", Regex("(^|[^a-z])(de|ger|deu|german)([^a-z]|$)")),
+            Triple("ja", "Japanese", Regex("(^|[^a-z])(ja|jpn|japanese)([^a-z]|$)")),
+            Triple("ko", "Korean", Regex("(^|[^a-z])(ko|kor|korean)([^a-z]|$)")),
+            Triple("pt", "Portuguese", Regex("(^|[^a-z])(pt|por|portuguese)([^a-z]|$)")),
+        )
+        for ((code, name, regex) in patterns) {
+            if (regex.containsMatchIn(haystack)) return code to name
+        }
+        val cleanName = fileName
+            .replace('_', ' ')
+            .replace('-', ' ')
+            .trim()
+            .take(20)
+            .replaceFirstChar { it.uppercase() }
+            .ifBlank { "External Subtitles" }
+        return null to cleanName
     }
 
     fun mimeTypeFor(url: String): String {

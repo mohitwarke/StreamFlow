@@ -1,6 +1,7 @@
 package com.streamflow.app.player
 
 import android.app.Activity
+import android.net.Uri
 import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -238,7 +239,19 @@ fun NativeVideoPlayerScreen(
                 }
                 trackSelectionParameters = trackParamsBuilder.build()
 
-                setMediaItem(MediaItem.fromUri(stream.url))
+                val subtitleConfigs = stream.subtitleTracks.map { sub ->
+                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                        .setMimeType(sub.mimeType)
+                        .setLanguage(sub.language)
+                        .setLabel(sub.label)
+                        .build()
+                }
+                val mediaItem = MediaItem.Builder()
+                    .setUri(stream.url)
+                    .setSubtitleConfigurations(subtitleConfigs)
+                    .build()
+
+                setMediaItem(mediaItem)
                 if (initialPositionMs >= 10_000L) {
                     seekTo(initialPositionMs)
                 }

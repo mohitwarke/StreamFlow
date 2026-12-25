@@ -25,12 +25,20 @@ data class BrowserLaunchRequest(
     val resumePositionMs: Long = 0L,
 )
 
+data class DetectedSubtitleTrack(
+    val url: String,
+    val label: String,
+    val language: String?,
+    val mimeType: String,
+)
+
 data class DetectedMediaStream(
     val url: String,
     val refererUrl: String?,
     val originUrl: String?,
     val cookieHeader: String?,
     val userAgent: String,
+    val subtitleTracks: List<DetectedSubtitleTrack> = emptyList(),
 )
 
 data class BrowserState(
@@ -44,4 +52,5 @@ data class BrowserState(
     val renderProcessCrashed: Boolean = false,
     val errorMessage: String? = null,
     val detectedMediaStream: DetectedMediaStream? = null,
+    val detectedSubtitles: List<DetectedSubtitleTrack> = emptyList(),
 )

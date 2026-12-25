@@ -106,24 +106,45 @@ class WebViewEngine(
                         )
                     }
                 }
+                val detectedSub = ExternalPlayerLauncher.detectSubtitleTrack(requestUrl)
+                if (detectedSub != null) {
+                    _state.update { current ->
+                        if (current.detectedSubtitles.any { it.url == detectedSub.url }) {
+                            current
+                        } else {
+                            val updatedSubs = current.detectedSubtitles + detectedSub
+                            current.copy(
+                                detectedSubtitles = updatedSubs,
+                                detectedMediaStream = current.detectedMediaStream?.copy(subtitleTracks = updatedSubs),
+                            )
+                        }
+                    }
+                }
                 if (ExternalPlayerLauncher.isDirectMediaUrl(requestUrl) && requestUrl != null) {
                     val reqHeaders = request?.requestHeaders.orEmpty()
                     val referer = reqHeaders["Referer"] ?: reqHeaders["referer"] ?: _state.value.currentUrl.takeIf { it.isNotBlank() }
                     val origin = reqHeaders["Origin"] ?: reqHeaders["origin"]
                     val cookie = runCatching { CookieManager.getInstance().getCookie(requestUrl) }.getOrNull()
-                    val detected = DetectedMediaStream(
-                        url = requestUrl,
-                        refererUrl = referer,
-                        originUrl = origin,
-                        cookieHeader = cookie,
-                        userAgent = effectiveUserAgent,
-                    )
                     _state.update { current ->
                         val prevUrl = current.detectedMediaStream?.url
-                        val shouldReplace = prevUrl == null ||
-                            ExternalPlayerLauncher.isMasterPlaylist(requestUrl) ||
-                            !ExternalPlayerLauncher.isMasterPlaylist(prevUrl)
-                        if (shouldReplace) current.copy(detectedMediaStream = detected) else current
+                        val newScore = ExternalPlayerLauncher.streamPriorityScore(requestUrl)
+                        val prevScore = ExternalPlayerLauncher.streamPriorityScore(prevUrl)
+                        // Strict '>' keeps the first adaptive master.m3u8 intact instead of letting
+                        // single-resolution variant playlists (e.g. 720p/index.m3u8) overwrite it.
+                        if (prevUrl == null || newScore > prevScore) {
+                            current.copy(
+                                detectedMediaStream = DetectedMediaStream(
+                                    url = requestUrl,
+                                    refererUrl = referer,
+                                    originUrl = origin,
+                                    cookieHeader = cookie,
+                                    userAgent = effectiveUserAgent,
+                                    subtitleTracks = current.detectedSubtitles,
+                                ),
+                            )
+                        } else {
+                            current
+                        }
                     }
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -146,6 +167,7 @@ class WebViewEngine(
                         progress = 10,
                         errorMessage = null,
                         detectedMediaStream = null,
+                        detectedSubtitles = emptyList(),
                         canGoBack = view?.canGoBack() ?: current.canGoBack,
                         canGoForward = view?.canGoForward() ?: current.canGoForward,
                     )
@@ -190,8 +212,9 @@ class WebViewEngine(
                     current.copy(
                         currentUrl = resolvedUrl,
                         pageTitle = resolvedTitle,
-                        // Clear stale detected stream when an SPA navigates to a different movie/page.
+                        // Clear stale detected stream & subtitles when an SPA navigates to a different movie/page.
                         detectedMediaStream = if (urlChanged) null else current.detectedMediaStream,
+                        detectedSubtitles = if (urlChanged) emptyList() else current.detectedSubtitles,
                         canGoBack = view?.canGoBack() ?: current.canGoBack,
                         canGoForward = view?.canGoForward() ?: current.canGoForward,
                     )
@@ -486,28 +509,59 @@ class WebViewEngine(
     }
 
     override fun resolveActiveVideoStream(onResult: (DetectedMediaStream?) -> Unit) {
-        val detected = _state.value.detectedMediaStream
-        if (detected != null) {
+        val currentState = _state.value
+        val detected = currentState.detectedMediaStream
+        if (isDestroyed) {
             onResult(detected)
             return
         }
-        if (isDestroyed) {
-            onResult(null)
-            return
-        }
-        webView.evaluateJavascript(
-            "(function(){ var v=document.querySelector('video'); return (v && (v.currentSrc || v.src)) || ''; })();",
-        ) { raw ->
-            val cleaned = raw?.trim('"')?.takeIf { BrowserPolicy.isNavigationAllowed(it) }
-            if (cleaned != null) {
-                val cookie = runCatching { CookieManager.getInstance().getCookie(cleaned) }.getOrNull()
+        // Inspect DOM <video> and <track> elements to capture any HTML5 sidecar subtitles too.
+        val js = """
+            (function(){
+              var v = document.querySelector('video');
+              var src = (v && (v.currentSrc || v.src)) || '';
+              var tracks = [];
+              var nodes = document.querySelectorAll('video track[src]');
+              for (var i = 0; i < nodes.length; i++) {
+                var t = nodes[i];
+                if (t.src) {
+                  tracks.push(t.src + '|' + (t.label || '') + '|' + (t.srclang || ''));
+                }
+              }
+              return src + ':::' + tracks.join(';;;');
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js) { raw ->
+            val cleaned = raw?.trim('"')?.replace("\\/", "/").orEmpty()
+            val parts = cleaned.split(":::", limit = 2)
+            val domVideoSrc = parts.getOrNull(0)?.takeIf { BrowserPolicy.isNavigationAllowed(it) }
+            val domTracksRaw = parts.getOrNull(1).orEmpty()
+
+            val domTracks = domTracksRaw.split(";;;").mapNotNull { entry ->
+                if (entry.isBlank()) return@mapNotNull null
+                val fields = entry.split("|")
+                val url = fields.getOrNull(0)?.takeIf { BrowserPolicy.isNavigationAllowed(it) } ?: return@mapNotNull null
+                val parsed = ExternalPlayerLauncher.detectSubtitleTrack(url)
+                val label = fields.getOrNull(1)?.takeIf { it.isNotBlank() } ?: parsed?.label ?: "Subtitles"
+                val lang = fields.getOrNull(2)?.takeIf { it.isNotBlank() } ?: parsed?.language
+                val mime = parsed?.mimeType ?: "text/vtt"
+                DetectedSubtitleTrack(url = url, label = label, language = lang, mimeType = mime)
+            }
+
+            val mergedSubs = (currentState.detectedSubtitles + domTracks).distinctBy { it.url }
+
+            if (detected != null) {
+                onResult(detected.copy(subtitleTracks = mergedSubs))
+            } else if (domVideoSrc != null) {
+                val cookie = runCatching { CookieManager.getInstance().getCookie(domVideoSrc) }.getOrNull()
                 onResult(
                     DetectedMediaStream(
-                        url = cleaned,
-                        refererUrl = _state.value.currentUrl.takeIf { it.isNotBlank() },
+                        url = domVideoSrc,
+                        refererUrl = currentState.currentUrl.takeIf { it.isNotBlank() },
                         originUrl = null,
                         cookieHeader = cookie,
                         userAgent = effectiveUserAgent,
+                        subtitleTracks = mergedSubs,
                     ),
                 )
             } else {

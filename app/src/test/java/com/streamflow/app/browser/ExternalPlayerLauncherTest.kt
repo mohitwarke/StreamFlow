@@ -22,6 +22,29 @@ class ExternalPlayerLauncherTest {
 
         assertTrue(ExternalPlayerLauncher.isMasterPlaylist("https://cdn.example.com/hls/master.m3u8"))
         assertFalse(ExternalPlayerLauncher.isMasterPlaylist("https://cdn.example.com/video/movie.mp4"))
+
+        // Master playlist must outrank single-resolution variant sub-playlists
+        assertTrue(
+            ExternalPlayerLauncher.streamPriorityScore("https://cdn.example.com/hls/master.m3u8") >
+                ExternalPlayerLauncher.streamPriorityScore("https://cdn.example.com/hls/720p/index.m3u8"),
+        )
+        assertFalse(ExternalPlayerLauncher.isDirectMediaUrl("https://cdn.example.com/hls/audio_en.m3u8"))
+    }
+
+    @Test
+    fun detectsExternalSubtitleTracksAndIgnoresThumbnailSprites() {
+        val enVtt = ExternalPlayerLauncher.detectSubtitleTrack("https://cdn.example.com/subs/english.vtt?token=1")
+        assertEquals("English", enVtt?.label)
+        assertEquals("en", enVtt?.language)
+        assertEquals("text/vtt", enVtt?.mimeType)
+
+        val hiSrt = ExternalPlayerLauncher.detectSubtitleTrack("https://cdn.example.com/tracks/hi.srt")
+        assertEquals("Hindi", hiSrt?.label)
+        assertEquals("hi", hiSrt?.language)
+        assertEquals("application/x-subrip", hiSrt?.mimeType)
+
+        assertEquals(null, ExternalPlayerLauncher.detectSubtitleTrack("https://cdn.example.com/thumbs/thumbnails.vtt"))
+        assertEquals(null, ExternalPlayerLauncher.detectSubtitleTrack("https://cdn.example.com/hls/master.m3u8"))
     }
 
     @Test
