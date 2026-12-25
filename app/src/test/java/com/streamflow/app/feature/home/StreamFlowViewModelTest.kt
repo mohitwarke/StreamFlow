@@ -1,10 +1,18 @@
 package com.streamflow.app.feature.home
 
+import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.data.model.BrowserPreferences
+import com.streamflow.app.data.model.DefaultVideoQuality
 import com.streamflow.app.data.model.HistoryEntry
+import com.streamflow.app.data.model.PlaybackProgress
+import com.streamflow.app.data.model.PreferredAudioLanguage
+import com.streamflow.app.data.model.PreferredSubtitleLanguage
+import com.streamflow.app.data.model.SubtitleStylePreset
+import com.streamflow.app.data.model.SubtitleTextScale
 import com.streamflow.app.data.model.UserAgentMode
 import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
+import com.streamflow.app.data.model.WebsiteRenderMode
 import com.streamflow.app.data.repository.PreferencesRepository
 import com.streamflow.app.data.repository.WebsiteRepository
 import kotlinx.coroutines.Dispatchers
@@ -68,16 +76,31 @@ class StreamFlowViewModelTest {
         viewModel.toggleUserAgentMode()
         viewModel.toggleBlockPopups()
         viewModel.toggleClearCacheOnExit()
+        viewModel.cycleDefaultVideoQuality()
+        viewModel.cyclePreferredAudioLanguage()
+        viewModel.cyclePreferredSubtitleLanguage()
+        viewModel.cycleSubtitleTextScale()
+        viewModel.cycleSubtitleStylePreset()
         advanceUntilIdle()
 
         val prefs = viewModel.uiState.value.preferences
         assertEquals(UserAgentMode.MOBILE, prefs.userAgentMode)
         assertFalse(prefs.blockPopups)
         assertTrue(prefs.clearCacheOnExit)
+        assertEquals(DefaultVideoQuality.Q_1080P, prefs.defaultVideoQuality)
+        assertEquals(PreferredAudioLanguage.ENGLISH, prefs.preferredAudioLanguage)
+        assertEquals(PreferredSubtitleLanguage.ENGLISH, prefs.preferredSubtitleLanguage)
+        assertEquals(SubtitleTextScale.LARGE, prefs.subtitleTextScale)
+        assertEquals(SubtitleStylePreset.YELLOW_BLACK, prefs.subtitleStylePreset)
+
+        viewModel.savePlaybackProgress(site.id, "Movie A", "https://cinejoy.pk/a", null, 30_000L, 120_000L)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.continueWatching.size)
 
         viewModel.clearHistory()
         advanceUntilIdle()
         assertTrue(viewModel.uiState.value.history.isEmpty())
+        assertTrue(viewModel.uiState.value.continueWatching.isEmpty())
 
         collectJob.cancel()
     }
@@ -87,9 +110,11 @@ private class FakeWebsiteRepository : WebsiteRepository {
     var preloadedCalled = false
     private val websites = MutableStateFlow<List<WebsiteItem>>(emptyList())
     private val history = MutableStateFlow<List<HistoryEntry>>(emptyList())
+    private val progress = MutableStateFlow<List<PlaybackProgress>>(emptyList())
 
     override fun observeWebsites(): Flow<List<WebsiteItem>> = websites
     override fun observeHistory(limit: Int): Flow<List<HistoryEntry>> = history
+    override fun observeContinueWatching(limit: Int): Flow<List<PlaybackProgress>> = progress
 
     override suspend fun ensurePreloadedWebsites() {
         preloadedCalled = true
@@ -101,6 +126,7 @@ private class FakeWebsiteRepository : WebsiteRepository {
         category: WebsiteCategory,
         isFavorite: Boolean,
         preferredUserAgent: UserAgentMode?,
+        renderMode: WebsiteRenderMode,
     ): Result<WebsiteItem> {
         val item = WebsiteItem(
             id = "id-${websites.value.size + 1}",
@@ -109,6 +135,7 @@ private class FakeWebsiteRepository : WebsiteRepository {
             category = category,
             isFavorite = isFavorite,
             preferredUserAgent = preferredUserAgent,
+            renderMode = renderMode,
         )
         websites.value = listOf(item) + websites.value
         return Result.success(item)
@@ -121,6 +148,7 @@ private class FakeWebsiteRepository : WebsiteRepository {
         category: WebsiteCategory,
         isFavorite: Boolean,
         preferredUserAgent: UserAgentMode?,
+        renderMode: WebsiteRenderMode,
     ): Result<WebsiteItem> {
         val updated = websites.value.first { it.id == id }.copy(
             name = name,
@@ -128,6 +156,7 @@ private class FakeWebsiteRepository : WebsiteRepository {
             category = category,
             isFavorite = isFavorite,
             preferredUserAgent = preferredUserAgent,
+            renderMode = renderMode,
         )
         websites.value = websites.value.map { if (it.id == id) updated else it }
         return Result.success(updated)
@@ -147,8 +176,37 @@ private class FakeWebsiteRepository : WebsiteRepository {
         ) + history.value.filterNot { it.url == url }
     }
 
+    override suspend fun savePlaybackProgress(
+        websiteId: String?,
+        title: String,
+        pageUrl: String,
+        streamUrl: String?,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        val entry = PlaybackProgress(
+            mediaKey = pageUrl,
+            websiteId = websiteId,
+            title = title,
+            pageUrl = pageUrl,
+            streamUrl = streamUrl,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            updatedAt = 2_000L,
+        )
+        progress.value = listOf(entry) + progress.value.filterNot { it.mediaKey == pageUrl }
+    }
+
+    override suspend fun getPlaybackProgress(pageUrl: String): PlaybackProgress? =
+        progress.value.find { it.mediaKey == pageUrl }
+
+    override suspend fun removePlaybackProgress(mediaKey: String) {
+        progress.value = progress.value.filterNot { it.mediaKey == mediaKey }
+    }
+
     override suspend fun clearHistory() {
         history.value = emptyList()
+        progress.value = emptyList()
     }
 }
 
@@ -173,7 +231,27 @@ private class FakePreferencesRepository : PreferencesRepository {
         prefs.value = prefs.value.copy(tvPerformanceMode = enabled)
     }
 
-    override suspend fun setThemeMode(mode: com.streamflow.app.data.model.AppThemeMode) {
+    override suspend fun setThemeMode(mode: AppThemeMode) {
         prefs.value = prefs.value.copy(themeMode = mode)
+    }
+
+    override suspend fun setDefaultVideoQuality(quality: DefaultVideoQuality) {
+        prefs.value = prefs.value.copy(defaultVideoQuality = quality)
+    }
+
+    override suspend fun setPreferredAudioLanguage(language: PreferredAudioLanguage) {
+        prefs.value = prefs.value.copy(preferredAudioLanguage = language)
+    }
+
+    override suspend fun setPreferredSubtitleLanguage(language: PreferredSubtitleLanguage) {
+        prefs.value = prefs.value.copy(preferredSubtitleLanguage = language)
+    }
+
+    override suspend fun setSubtitleTextScale(scale: SubtitleTextScale) {
+        prefs.value = prefs.value.copy(subtitleTextScale = scale)
+    }
+
+    override suspend fun setSubtitleStylePreset(preset: SubtitleStylePreset) {
+        prefs.value = prefs.value.copy(subtitleStylePreset = preset)
     }
 }

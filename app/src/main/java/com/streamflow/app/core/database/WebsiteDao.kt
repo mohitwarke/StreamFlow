@@ -32,7 +32,8 @@ interface WebsiteDao {
             category = :category,
             isFavorite = :isFavorite,
             faviconUrl = :faviconUrl,
-            preferredUserAgent = :preferredUserAgent
+            preferredUserAgent = :preferredUserAgent,
+            renderMode = :renderMode
         WHERE id = :id
         """,
     )
@@ -44,6 +45,7 @@ interface WebsiteDao {
         isFavorite: Boolean,
         faviconUrl: String?,
         preferredUserAgent: String?,
+        renderMode: String,
     )
 
     @Query("UPDATE websites SET isFavorite = :isFavorite WHERE id = :id")

@@ -6,10 +6,17 @@ import androidx.lifecycle.viewModelScope
 import com.streamflow.app.core.common.AppContainer
 import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.data.model.BrowserPreferences
+import com.streamflow.app.data.model.DefaultVideoQuality
 import com.streamflow.app.data.model.HistoryEntry
+import com.streamflow.app.data.model.PlaybackProgress
+import com.streamflow.app.data.model.PreferredAudioLanguage
+import com.streamflow.app.data.model.PreferredSubtitleLanguage
+import com.streamflow.app.data.model.SubtitleStylePreset
+import com.streamflow.app.data.model.SubtitleTextScale
 import com.streamflow.app.data.model.UserAgentMode
 import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
+import com.streamflow.app.data.model.WebsiteRenderMode
 import com.streamflow.app.data.repository.PreferencesRepository
 import com.streamflow.app.data.repository.WebsiteRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +29,7 @@ import kotlinx.coroutines.launch
 data class StreamFlowUiState(
     val websites: List<WebsiteItem> = emptyList(),
     val history: List<HistoryEntry> = emptyList(),
+    val continueWatching: List<PlaybackProgress> = emptyList(),
     val preferences: BrowserPreferences = BrowserPreferences(),
     val statusMessage: String? = null,
 ) {
@@ -49,12 +57,14 @@ class StreamFlowViewModel(
     val uiState: StateFlow<StreamFlowUiState> = combine(
         websiteRepository.observeWebsites(),
         websiteRepository.observeHistory(),
+        websiteRepository.observeContinueWatching(),
         preferencesRepository.observePreferences(),
         statusMessage,
-    ) { websites, history, preferences, message ->
+    ) { websites, history, continueWatching, preferences, message ->
         StreamFlowUiState(
             websites = websites,
             history = history,
+            continueWatching = continueWatching,
             preferences = preferences,
             statusMessage = message,
         )
@@ -76,6 +86,7 @@ class StreamFlowViewModel(
         category: WebsiteCategory,
         isFavorite: Boolean,
         preferredUserAgent: UserAgentMode? = null,
+        renderMode: WebsiteRenderMode = WebsiteRenderMode.LITE_WEB,
     ) {
         viewModelScope.launch {
             websiteRepository.addWebsite(
@@ -84,6 +95,7 @@ class StreamFlowViewModel(
                 category = category,
                 isFavorite = isFavorite,
                 preferredUserAgent = preferredUserAgent,
+                renderMode = renderMode,
             ).onSuccess { added ->
                 statusMessage.value = "Added ${added.name}"
             }.onFailure { error ->
@@ -99,6 +111,7 @@ class StreamFlowViewModel(
         category: WebsiteCategory,
         isFavorite: Boolean,
         preferredUserAgent: UserAgentMode? = null,
+        renderMode: WebsiteRenderMode = WebsiteRenderMode.LITE_WEB,
     ) {
         viewModelScope.launch {
             websiteRepository.updateWebsite(
@@ -108,6 +121,7 @@ class StreamFlowViewModel(
                 category = category,
                 isFavorite = isFavorite,
                 preferredUserAgent = preferredUserAgent,
+                renderMode = renderMode,
             ).onSuccess { updated ->
                 statusMessage.value = "Updated ${updated.name}"
             }.onFailure { error ->
@@ -152,6 +166,37 @@ class StreamFlowViewModel(
                 title = title,
                 url = url,
             )
+        }
+    }
+
+    fun savePlaybackProgress(
+        websiteId: String?,
+        title: String,
+        pageUrl: String,
+        streamUrl: String?,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        viewModelScope.launch {
+            websiteRepository.savePlaybackProgress(
+                websiteId = websiteId,
+                title = title,
+                pageUrl = pageUrl,
+                streamUrl = streamUrl,
+                positionMs = positionMs,
+                durationMs = durationMs,
+            )
+        }
+    }
+
+    suspend fun getSavedResumePositionMs(pageUrl: String): Long {
+        return websiteRepository.getPlaybackProgress(pageUrl)?.positionMs ?: 0L
+    }
+
+    fun removeContinueWatching(item: PlaybackProgress) {
+        viewModelScope.launch {
+            websiteRepository.removePlaybackProgress(item.mediaKey)
+            statusMessage.value = "Removed ${item.title} from Continue Watching"
         }
     }
 
@@ -217,6 +262,51 @@ class StreamFlowViewModel(
             }
             preferencesRepository.setThemeMode(next)
             statusMessage.value = "Theme set to ${next.label}"
+        }
+    }
+
+    fun cycleDefaultVideoQuality() {
+        viewModelScope.launch {
+            val entries = DefaultVideoQuality.entries
+            val next = entries[(entries.indexOf(uiState.value.preferences.defaultVideoQuality) + 1) % entries.size]
+            preferencesRepository.setDefaultVideoQuality(next)
+            statusMessage.value = "Default Quality: ${next.label}"
+        }
+    }
+
+    fun cyclePreferredAudioLanguage() {
+        viewModelScope.launch {
+            val entries = PreferredAudioLanguage.entries
+            val next = entries[(entries.indexOf(uiState.value.preferences.preferredAudioLanguage) + 1) % entries.size]
+            preferencesRepository.setPreferredAudioLanguage(next)
+            statusMessage.value = "Preferred Audio: ${next.label}"
+        }
+    }
+
+    fun cyclePreferredSubtitleLanguage() {
+        viewModelScope.launch {
+            val entries = PreferredSubtitleLanguage.entries
+            val next = entries[(entries.indexOf(uiState.value.preferences.preferredSubtitleLanguage) + 1) % entries.size]
+            preferencesRepository.setPreferredSubtitleLanguage(next)
+            statusMessage.value = "Preferred Subtitles: ${next.label}"
+        }
+    }
+
+    fun cycleSubtitleTextScale() {
+        viewModelScope.launch {
+            val entries = SubtitleTextScale.entries
+            val next = entries[(entries.indexOf(uiState.value.preferences.subtitleTextScale) + 1) % entries.size]
+            preferencesRepository.setSubtitleTextScale(next)
+            statusMessage.value = "Subtitle Size: ${next.label}"
+        }
+    }
+
+    fun cycleSubtitleStylePreset() {
+        viewModelScope.launch {
+            val entries = SubtitleStylePreset.entries
+            val next = entries[(entries.indexOf(uiState.value.preferences.subtitleStylePreset) + 1) % entries.size]
+            preferencesRepository.setSubtitleStylePreset(next)
+            statusMessage.value = "Subtitle Style: ${next.label}"
         }
     }
 

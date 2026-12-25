@@ -23,9 +23,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import com.streamflow.app.data.model.PlaybackProgress
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.feature.home.StreamFlowUiState
 import com.streamflow.app.ui.components.TvAddWebsiteCard
+import com.streamflow.app.ui.components.TvContinueWatchingCard
 import com.streamflow.app.ui.components.TvWebsiteCard
 import com.streamflow.app.ui.theme.StreamFlowColors
 
@@ -35,16 +37,20 @@ fun TvHomeScreen(
     uiState: StreamFlowUiState,
     onOpenWebsite: (WebsiteItem) -> Unit,
     onShowWebsiteOptions: (WebsiteItem) -> Unit,
+    onResumeContinueWatching: (PlaybackProgress) -> Unit,
+    onRemoveContinueWatching: (PlaybackProgress) -> Unit,
     onAddWebsiteClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val firstItemFocusRequester = remember { FocusRequester() }
 
+    val continueWatching = uiState.continueWatching
     val recentlyVisited = uiState.recentlyVisited
     val favorites = uiState.favorites
     val streaming = uiState.streamingWebsites
 
     val firstRowKey = when {
+        continueWatching.isNotEmpty() -> "continue"
         recentlyVisited.isNotEmpty() -> "recent"
         favorites.isNotEmpty() -> "favorites"
         streaming.isNotEmpty() -> "streaming"
@@ -84,6 +90,43 @@ fun TvHomeScreen(
                     isPrimary = true,
                     onClick = onAddWebsiteClick,
                 )
+            }
+        }
+
+        if (continueWatching.isNotEmpty()) {
+            item(key = "carousel-continue-watching") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Continue Watching",
+                        color = StreamFlowColors.OnBackground,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRestorer(),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        itemsIndexed(
+                            items = continueWatching,
+                            key = { _, item -> "cw-${item.mediaKey}" },
+                        ) { index, progressItem ->
+                            val cardModifier = if (index == 0 && firstRowKey == "continue") {
+                                Modifier.focusRequester(firstItemFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                            TvContinueWatchingCard(
+                                item = progressItem,
+                                onClick = { onResumeContinueWatching(progressItem) },
+                                onLongClick = { onRemoveContinueWatching(progressItem) },
+                                modifier = cardModifier,
+                            )
+                        }
+                    }
+                }
             }
         }
 

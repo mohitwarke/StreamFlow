@@ -4,15 +4,19 @@ import com.streamflow.app.core.common.UrlValidationResult
 import com.streamflow.app.core.common.UrlValidator
 import com.streamflow.app.core.database.HistoryDao
 import com.streamflow.app.core.database.HistoryEntity
+import com.streamflow.app.core.database.PlaybackProgressDao
+import com.streamflow.app.core.database.PlaybackProgressEntity
 import com.streamflow.app.core.database.WebsiteDao
 import com.streamflow.app.core.database.toEntity
 import com.streamflow.app.core.database.toModel
 import com.streamflow.app.core.datastore.SeedStateStore
 import com.streamflow.app.data.local.PreloadedWebsites
 import com.streamflow.app.data.model.HistoryEntry
+import com.streamflow.app.data.model.PlaybackProgress
 import com.streamflow.app.data.model.UserAgentMode
 import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
+import com.streamflow.app.data.model.WebsiteRenderMode
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -20,6 +24,7 @@ import kotlinx.coroutines.flow.map
 interface WebsiteRepository {
     fun observeWebsites(): Flow<List<WebsiteItem>>
     fun observeHistory(limit: Int = 50): Flow<List<HistoryEntry>>
+    fun observeContinueWatching(limit: Int = 20): Flow<List<PlaybackProgress>>
     suspend fun ensurePreloadedWebsites()
     suspend fun addWebsite(
         name: String,
@@ -27,6 +32,7 @@ interface WebsiteRepository {
         category: WebsiteCategory,
         isFavorite: Boolean,
         preferredUserAgent: UserAgentMode? = null,
+        renderMode: WebsiteRenderMode = WebsiteRenderMode.LITE_WEB,
     ): Result<WebsiteItem>
     suspend fun updateWebsite(
         id: String,
@@ -35,16 +41,28 @@ interface WebsiteRepository {
         category: WebsiteCategory,
         isFavorite: Boolean,
         preferredUserAgent: UserAgentMode? = null,
+        renderMode: WebsiteRenderMode = WebsiteRenderMode.LITE_WEB,
     ): Result<WebsiteItem>
     suspend fun deleteWebsite(id: String)
     suspend fun setFavorite(id: String, isFavorite: Boolean)
     suspend fun recordVisit(websiteId: String?, title: String, url: String)
+    suspend fun savePlaybackProgress(
+        websiteId: String?,
+        title: String,
+        pageUrl: String,
+        streamUrl: String?,
+        positionMs: Long,
+        durationMs: Long,
+    )
+    suspend fun getPlaybackProgress(pageUrl: String): PlaybackProgress?
+    suspend fun removePlaybackProgress(mediaKey: String)
     suspend fun clearHistory()
 }
 
 class LocalWebsiteRepository(
     private val websiteDao: WebsiteDao,
     private val historyDao: HistoryDao,
+    private val playbackProgressDao: PlaybackProgressDao,
     private val seedStateStore: SeedStateStore,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) : WebsiteRepository {
@@ -67,6 +85,12 @@ class LocalWebsiteRepository(
     override fun observeHistory(limit: Int): Flow<List<HistoryEntry>> {
         return historyDao.observeRecent(limit).map { entities ->
             entities.map { it.toModel() }
+        }
+    }
+
+    override fun observeContinueWatching(limit: Int): Flow<List<PlaybackProgress>> {
+        return playbackProgressDao.observeRecent(limit).map { entities ->
+            entities.map { it.toModel() }.filter { it.isInProgress }
         }
     }
 
@@ -96,6 +120,7 @@ class LocalWebsiteRepository(
         category: WebsiteCategory,
         isFavorite: Boolean,
         preferredUserAgent: UserAgentMode?,
+        renderMode: WebsiteRenderMode,
     ): Result<WebsiteItem> {
         val validation = UrlValidator.validateAndNormalize(rawUrl)
         if (validation is UrlValidationResult.Invalid) {
@@ -115,6 +140,7 @@ class LocalWebsiteRepository(
             faviconUrl = UrlValidator.buildFaviconUrl(normalizedUrl),
             isPreloaded = false,
             preferredUserAgent = preferredUserAgent,
+            renderMode = renderMode,
         )
         websiteDao.insert(item.toEntity(createdAt = clock()))
         return Result.success(item)
@@ -127,6 +153,7 @@ class LocalWebsiteRepository(
         category: WebsiteCategory,
         isFavorite: Boolean,
         preferredUserAgent: UserAgentMode?,
+        renderMode: WebsiteRenderMode,
     ): Result<WebsiteItem> {
         val validation = UrlValidator.validateAndNormalize(rawUrl)
         if (validation is UrlValidationResult.Invalid) {
@@ -147,6 +174,7 @@ class LocalWebsiteRepository(
             isFavorite = isFavorite,
             faviconUrl = faviconUrl,
             preferredUserAgent = preferredUserAgent?.name,
+            renderMode = renderMode.name,
         )
 
         val updated = existing.toModel().copy(
@@ -156,6 +184,7 @@ class LocalWebsiteRepository(
             isFavorite = isFavorite,
             faviconUrl = faviconUrl,
             preferredUserAgent = preferredUserAgent,
+            renderMode = renderMode,
         )
         return Result.success(updated)
     }
@@ -187,13 +216,62 @@ class LocalWebsiteRepository(
         historyDao.pruneOld(keepCount = MAX_HISTORY_ENTRIES)
     }
 
+    override suspend fun savePlaybackProgress(
+        websiteId: String?,
+        title: String,
+        pageUrl: String,
+        streamUrl: String?,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        val key = normalizeMediaKey(pageUrl)
+        if (key.isBlank()) return
+
+        // If user finished watching (>=94%), remove from Continue Watching cleanly.
+        if (durationMs > 0L && positionMs.toFloat() / durationMs.toFloat() >= PlaybackProgress.COMPLETED_THRESHOLD) {
+            playbackProgressDao.deleteByMediaKey(key)
+            return
+        }
+        if (positionMs < PlaybackProgress.MIN_RESUME_POSITION_MS) return
+
+        playbackProgressDao.upsert(
+            PlaybackProgressEntity(
+                mediaKey = key,
+                websiteId = websiteId,
+                title = title.trim().ifEmpty { UrlValidator.extractDisplayHost(pageUrl) },
+                pageUrl = pageUrl,
+                streamUrl = streamUrl,
+                positionMs = positionMs,
+                durationMs = durationMs.coerceAtLeast(0L),
+                updatedAt = clock(),
+            ),
+        )
+        playbackProgressDao.pruneOld(keepCount = MAX_CONTINUE_WATCHING)
+    }
+
+    override suspend fun getPlaybackProgress(pageUrl: String): PlaybackProgress? {
+        val key = normalizeMediaKey(pageUrl)
+        if (key.isBlank()) return null
+        return playbackProgressDao.getByMediaKey(key)?.toModel()?.takeIf { it.isInProgress }
+    }
+
+    override suspend fun removePlaybackProgress(mediaKey: String) {
+        playbackProgressDao.deleteByMediaKey(mediaKey)
+    }
+
     override suspend fun clearHistory() {
         historyDao.clearAll()
+        playbackProgressDao.clearAll()
         websiteDao.clearAllLastVisited()
+    }
+
+    private fun normalizeMediaKey(pageUrl: String): String {
+        return pageUrl.trim().substringBefore('#').trimEnd('/')
     }
 
     companion object {
         const val MAX_HISTORY_ENTRIES = 100
+        const val MAX_CONTINUE_WATCHING = 25
         const val CURRENT_SEED_VERSION = 2
     }
 }

@@ -56,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
@@ -88,8 +89,14 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.streamflow.app.browser.DetectedMediaStream
+import com.streamflow.app.core.common.DeviceFormFactor
+import com.streamflow.app.core.common.LocalDeviceFormFactor
+import com.streamflow.app.data.model.BrowserPreferences
+import com.streamflow.app.data.model.DefaultVideoQuality
+import com.streamflow.app.data.model.SubtitleStylePreset
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalDialogRow
 import com.streamflow.app.ui.components.UniversalIconButton
@@ -137,22 +144,36 @@ private val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 fun NativeVideoPlayerScreen(
     title: String,
     stream: DetectedMediaStream,
+    preferences: BrowserPreferences,
+    initialPositionMs: Long = 0L,
+    onProgressSaved: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     onOpenExternalPicker: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val formFactor = LocalDeviceFormFactor.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    val autoQualityLabel = if (preferences.defaultVideoQuality == DefaultVideoQuality.AUTO) {
+        "Auto"
+    } else {
+        "Auto (${preferences.defaultVideoQuality.label})"
+    }
+
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
-    var currentPosMs by remember { mutableLongStateOf(0L) }
+    var currentPosMs by remember { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
     var controlsVisible by remember { mutableStateOf(true) }
-    var seekHudText by remember { mutableStateOf<String?>(null) }
+    var seekHudText by remember {
+        mutableStateOf(
+            if (initialPositionMs >= 10_000L) "Resumed at ${formatMs(initialPositionMs)}" else null,
+        )
+    }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var activeTrackDialog by remember { mutableStateOf<TrackDialogType?>(null) }
 
@@ -160,7 +181,7 @@ fun NativeVideoPlayerScreen(
     var audioOptions by remember { mutableStateOf<List<AudioTrackOption>>(emptyList()) }
     var subtitleOptions by remember { mutableStateOf<List<SubtitleOption>>(emptyList()) }
 
-    var selectedQualityLabel by remember { mutableStateOf("Auto") }
+    var selectedQualityLabel by remember { mutableStateOf(autoQualityLabel) }
     var selectedAudioLabel by remember { mutableStateOf("Default") }
     var selectedSubtitleLabel by remember { mutableStateOf("Off") }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
@@ -200,7 +221,27 @@ fun NativeVideoPlayerScreen(
             .setLoadControl(loadControl)
             .build()
             .apply {
+                val trackParamsBuilder = trackSelectionParameters.buildUpon()
+                preferences.defaultVideoQuality.maxHeight?.let { maxHeight ->
+                    trackParamsBuilder.setMaxVideoSize(Int.MAX_VALUE, maxHeight)
+                }
+                preferences.preferredAudioLanguage.languageCode?.let { lang ->
+                    trackParamsBuilder.setPreferredAudioLanguage(lang)
+                }
+                val subLang = preferences.preferredSubtitleLanguage.languageCode
+                if (subLang == null) {
+                    trackParamsBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                } else {
+                    trackParamsBuilder
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setPreferredTextLanguage(subLang)
+                }
+                trackSelectionParameters = trackParamsBuilder.build()
+
                 setMediaItem(MediaItem.fromUri(stream.url))
+                if (initialPositionMs >= 10_000L) {
+                    seekTo(initialPositionMs)
+                }
                 playWhenReady = true
                 prepare()
             }
@@ -242,13 +283,15 @@ fun NativeVideoPlayerScreen(
 
             override fun onTracksChanged(tracks: Tracks) {
                 val qualities = mutableListOf(
-                    VideoQualityOption(label = "Auto", height = Int.MAX_VALUE, group = null, trackIndex = -1),
+                    VideoQualityOption(label = autoQualityLabel, height = Int.MAX_VALUE, group = null, trackIndex = -1),
                 )
                 val audios = mutableListOf<AudioTrackOption>()
                 val subtitles = mutableListOf(
                     SubtitleOption(label = "Off", group = null, trackIndex = -1),
                 )
 
+                var activeAudio: String? = null
+                var activeSubtitle: String? = null
                 val seenHeights = mutableSetOf<Int>()
                 tracks.groups.forEach { group ->
                     when (group.type) {
@@ -289,8 +332,8 @@ fun NativeVideoPlayerScreen(
                                         trackIndex = i,
                                     ),
                                 )
-                                if (group.isTrackSelected(i) && selectedAudioLabel == "Default") {
-                                    selectedAudioLabel = lang
+                                if (group.isTrackSelected(i)) {
+                                    activeAudio = lang
                                 }
                             }
                         }
@@ -307,6 +350,9 @@ fun NativeVideoPlayerScreen(
                                         trackIndex = i,
                                     ),
                                 )
+                                if (group.isTrackSelected(i)) {
+                                    activeSubtitle = label
+                                }
                             }
                         }
                     }
@@ -316,6 +362,8 @@ fun NativeVideoPlayerScreen(
                     qualities.drop(1).sortedByDescending { it.height }
                 audioOptions = audios
                 subtitleOptions = subtitles
+                if (activeAudio != null) selectedAudioLabel = activeAudio!!
+                selectedSubtitleLabel = activeSubtitle ?: "Off"
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -328,15 +376,35 @@ fun NativeVideoPlayerScreen(
 
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
+                onProgressSaved(
+                    exoPlayer.currentPosition.coerceAtLeast(0L),
+                    exoPlayer.duration.coerceAtLeast(0L),
+                )
                 exoPlayer.pause()
             }
         }
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
 
         onDispose {
+            onProgressSaved(
+                exoPlayer.currentPosition.coerceAtLeast(0L),
+                exoPlayer.duration.coerceAtLeast(0L),
+            )
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
+        }
+    }
+
+    // Periodically persist playback progress every 10s without triggering UI recomposition.
+    LaunchedEffect(exoPlayer, isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        while (true) {
+            delay(10_000L)
+            onProgressSaved(
+                exoPlayer.currentPosition.coerceAtLeast(0L),
+                exoPlayer.duration.coerceAtLeast(0L),
+            )
         }
     }
 
@@ -484,6 +552,10 @@ fun NativeVideoPlayerScreen(
                     useController = false
                     keepScreenOn = true
                     resizeMode = activeAspect.resizeMode
+                    subtitleView?.apply {
+                        setStyle(buildCaptionStyle(preferences.subtitleStylePreset))
+                        setFractionalTextSize(preferences.subtitleTextScale.fractionalSize)
+                    }
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -492,6 +564,10 @@ fun NativeVideoPlayerScreen(
             },
             update = { view ->
                 view.resizeMode = activeAspect.resizeMode
+                view.subtitleView?.apply {
+                    setStyle(buildCaptionStyle(preferences.subtitleStylePreset))
+                    setFractionalTextSize(preferences.subtitleTextScale.fractionalSize)
+                }
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -618,7 +694,9 @@ fun NativeVideoPlayerScreen(
                             activeTrackColor = StreamFlowColors.Primary,
                             inactiveTrackColor = StreamFlowColors.SurfaceVariant,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusProperties { canFocus = formFactor != DeviceFormFactor.TV },
                     )
 
                     // Row 1: Primary transport controls centered so they fit comfortably on every screen
@@ -778,7 +856,7 @@ fun NativeVideoPlayerScreen(
     when (activeTrackDialog) {
         TrackDialogType.QUALITY -> {
             val options = qualityOptions.ifEmpty {
-                listOf(VideoQualityOption("Auto", Int.MAX_VALUE, null, -1))
+                listOf(VideoQualityOption(autoQualityLabel, Int.MAX_VALUE, null, -1))
             }
             TrackPickerDialog(
                 title = "Select Video Quality",
@@ -789,9 +867,18 @@ fun NativeVideoPlayerScreen(
                     val builder = exoPlayer.trackSelectionParameters.buildUpon()
                         .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                     if (chosen.group != null && chosen.trackIndex >= 0) {
-                        builder.addOverride(
-                            TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.trackIndex),
-                        )
+                        builder
+                            .clearVideoSizeConstraints()
+                            .addOverride(
+                                TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.trackIndex),
+                            )
+                    } else {
+                        val maxHeight = preferences.defaultVideoQuality.maxHeight
+                        if (maxHeight != null) {
+                            builder.setMaxVideoSize(Int.MAX_VALUE, maxHeight)
+                        } else {
+                            builder.clearVideoSizeConstraints()
+                        }
                     }
                     exoPlayer.trackSelectionParameters = builder.build()
                     selectedQualityLabel = chosen.label
@@ -917,6 +1004,36 @@ private fun TrackPickerDialog(
                 )
             }
         }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun buildCaptionStyle(preset: SubtitleStylePreset): CaptionStyleCompat {
+    return when (preset) {
+        SubtitleStylePreset.WHITE_TRANSLUCENT -> CaptionStyleCompat(
+            android.graphics.Color.WHITE,
+            android.graphics.Color.argb(160, 0, 0, 0),
+            android.graphics.Color.TRANSPARENT,
+            CaptionStyleCompat.EDGE_TYPE_NONE,
+            android.graphics.Color.BLACK,
+            null,
+        )
+        SubtitleStylePreset.YELLOW_BLACK -> CaptionStyleCompat(
+            android.graphics.Color.rgb(253, 224, 71),
+            android.graphics.Color.argb(220, 0, 0, 0),
+            android.graphics.Color.TRANSPARENT,
+            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+            android.graphics.Color.BLACK,
+            null,
+        )
+        SubtitleStylePreset.WHITE_OUTLINE -> CaptionStyleCompat(
+            android.graphics.Color.WHITE,
+            android.graphics.Color.TRANSPARENT,
+            android.graphics.Color.TRANSPARENT,
+            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+            android.graphics.Color.BLACK,
+            null,
+        )
     }
 }
 

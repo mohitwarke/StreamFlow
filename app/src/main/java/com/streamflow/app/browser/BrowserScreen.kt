@@ -42,8 +42,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,6 +86,7 @@ import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalDialogRow
 import com.streamflow.app.ui.theme.StreamFlowColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun BrowserScreen(
@@ -93,6 +96,14 @@ fun BrowserScreen(
     canToggleFavorite: Boolean,
     onToggleFavorite: () -> Unit,
     onPageVisited: (title: String, url: String) -> Unit,
+    onLookupResumePosition: suspend (pageUrl: String) -> Long = { 0L },
+    onSavePlaybackProgress: (
+        title: String,
+        pageUrl: String,
+        streamUrl: String?,
+        positionMs: Long,
+        durationMs: Long,
+    ) -> Unit = { _, _, _, _, _ -> },
     onExitBrowser: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -100,6 +111,7 @@ fun BrowserScreen(
     val formFactor = LocalDeviceFormFactor.current
     val fullscreenController = LocalFullscreenVideoController.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
 
     // Incrementing sessionNonce cleanly recreates the single WebView after a renderer crash.
     var sessionNonce by remember(request.url) { mutableIntStateOf(0) }
@@ -109,6 +121,7 @@ fun BrowserScreen(
     var pointerX by remember { mutableFloatStateOf(0f) }
     var pointerY by remember { mutableFloatStateOf(0f) }
     var activeNativeStream by remember { mutableStateOf<DetectedMediaStream?>(null) }
+    var nativeResumePositionMs by remember { mutableLongStateOf(request.resumePositionMs) }
     var externalPickerStream by remember { mutableStateOf<DetectedMediaStream?>(null) }
     var browserNotice by remember { mutableStateOf<String?>(null) }
     var lastBackAtRootMs by remember { mutableStateOf(0L) }
@@ -123,6 +136,7 @@ fun BrowserScreen(
             formFactor = formFactor,
             preferences = preferences,
             userAgentOverride = request.preferredUserAgent,
+            renderMode = request.renderMode,
             fullscreenController = fullscreenController,
             onPageVisited = onPageVisited,
         )
@@ -159,10 +173,20 @@ fun BrowserScreen(
             if (stream == null) {
                 browserNotice = "Start playing a movie first so StreamFlow can detect the stream."
             } else {
-                engine.onPause()
-                isToolbarVisible = false
-                isPointerMode = false
-                activeNativeStream = stream
+                val activePageUrl = browserState.currentUrl.ifBlank { request.url }
+                scope.launch {
+                    val savedMs = onLookupResumePosition(activePageUrl)
+                    val sameAsLaunchUrl = activePageUrl.trimEnd('/') == request.url.trimEnd('/')
+                    nativeResumePositionMs = when {
+                        savedMs > 0L -> savedMs
+                        sameAsLaunchUrl -> request.resumePositionMs
+                        else -> 0L
+                    }
+                    engine.onPause()
+                    isToolbarVisible = false
+                    isPointerMode = false
+                    activeNativeStream = stream
+                }
             }
         }
     }
@@ -571,9 +595,22 @@ fun BrowserScreen(
         }
 
         activeNativeStream?.let { stream ->
+            val currentTitle = browserState.pageTitle.ifBlank { request.title }
+            val currentPageUrl = browserState.currentUrl.ifBlank { request.url }
             NativeVideoPlayerScreen(
-                title = browserState.pageTitle.ifBlank { request.title },
+                title = currentTitle,
                 stream = stream,
+                preferences = preferences,
+                initialPositionMs = nativeResumePositionMs,
+                onProgressSaved = { positionMs, durationMs ->
+                    onSavePlaybackProgress(
+                        currentTitle,
+                        currentPageUrl,
+                        stream.url,
+                        positionMs,
+                        durationMs,
+                    )
+                },
                 onOpenExternalPicker = { externalPickerStream = stream },
                 onClose = {
                     activeNativeStream = null

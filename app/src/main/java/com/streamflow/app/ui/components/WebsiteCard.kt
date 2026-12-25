@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +36,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.streamflow.app.data.model.PlaybackProgress
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.ui.theme.StreamFlowColors
 
@@ -235,6 +238,98 @@ fun TvAddWebsiteCard(
                 fontSize = 12.sp,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+@Composable
+fun TvContinueWatchingCard(
+    item: PlaybackProgress,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = modifier.size(width = 236.dp, height = 122.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(14.dp)),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = StreamFlowColors.Surface,
+            focusedContainerColor = StreamFlowColors.SurfaceVariant,
+            contentColor = StreamFlowColors.OnSurface,
+            focusedContentColor = StreamFlowColors.OnBackground,
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(
+                border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
+                shape = RoundedCornerShape(14.dp),
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(2.5.dp, StreamFlowColors.FocusBorder),
+                shape = RoundedCornerShape(14.dp),
+            ),
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Resume",
+                        tint = StreamFlowColors.Primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = item.displayHost,
+                        color = StreamFlowColors.Muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (item.remainingMinutes > 0) {
+                    Text(
+                        text = "${item.remainingMinutes}m left",
+                        color = StreamFlowColors.Primary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = item.title,
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                LinearProgressIndicator(
+                    progress = { item.progressFraction.coerceIn(0.03f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = StreamFlowColors.Primary,
+                    trackColor = StreamFlowColors.Background,
+                )
+            }
         }
     }
 }

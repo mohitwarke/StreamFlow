@@ -22,6 +22,7 @@ import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.DevicePerformanceDetector
 import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.data.model.UserAgentMode
+import com.streamflow.app.data.model.WebsiteRenderMode
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +34,7 @@ class WebViewEngine(
     private val formFactor: DeviceFormFactor,
     private val preferences: BrowserPreferences,
     private val userAgentOverride: UserAgentMode?,
+    private val renderMode: WebsiteRenderMode = WebsiteRenderMode.LITE_WEB,
     private val fullscreenController: FullscreenVideoController?,
     private val onPageVisited: (title: String, url: String) -> Unit,
 ) : BrowserEngine {
@@ -327,9 +329,10 @@ class WebViewEngine(
 
     private fun injectTvNavigationIfNeeded(view: WebView?) {
         if (isDestroyed || formFactor != DeviceFormFactor.TV || view == null) return
+        val applyGpuSaver = preferences.tvPerformanceMode && renderMode != WebsiteRenderMode.ORIGINAL_WEB
         val script = TvSpatialNavigationScript.buildInjectionScript(
-            tvPerformanceMode = preferences.tvPerformanceMode,
-            aggressiveGpuSaver = performanceProfile.aggressiveGpuSaver,
+            tvPerformanceMode = applyGpuSaver,
+            aggressiveGpuSaver = applyGpuSaver && performanceProfile.aggressiveGpuSaver,
         )
         view.evaluateJavascript(script, null)
     }

@@ -38,6 +38,11 @@ fun MobileSettingsScreen(
     onToggleBlockPopups: () -> Unit,
     onToggleClearCacheOnExit: () -> Unit,
     onToggleThemeMode: () -> Unit,
+    onCycleDefaultQuality: () -> Unit,
+    onCyclePreferredAudio: () -> Unit,
+    onCyclePreferredSubtitle: () -> Unit,
+    onCycleSubtitleScale: () -> Unit,
+    onCycleSubtitleStyle: () -> Unit,
     onRequestClearHistory: () -> Unit,
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
@@ -107,6 +112,48 @@ fun MobileSettingsScreen(
                 subtitle = "Frees temporary web cache when returning to Home",
                 checked = preferences.clearCacheOnExit,
                 onCheckedChange = { onToggleClearCacheOnExit() },
+            )
+        }
+
+        item(key = "sec-player") { MobileSettingsHeader("Native Player & Subtitles") }
+        item(key = "row-default-quality") {
+            MobileSettingsActionRow(
+                title = "Default Video Quality",
+                subtitle = "Maximum automatic resolution cap for Media3 ExoPlayer",
+                trailingText = preferences.defaultVideoQuality.label,
+                onClick = onCycleDefaultQuality,
+            )
+        }
+        item(key = "row-pref-audio") {
+            MobileSettingsActionRow(
+                title = "Preferred Audio Language",
+                subtitle = "Auto-selects matching audio track when available",
+                trailingText = preferences.preferredAudioLanguage.label,
+                onClick = onCyclePreferredAudio,
+            )
+        }
+        item(key = "row-pref-sub") {
+            MobileSettingsActionRow(
+                title = "Preferred Subtitle Language",
+                subtitle = "Auto-enables matching captions when available",
+                trailingText = preferences.preferredSubtitleLanguage.label,
+                onClick = onCyclePreferredSubtitle,
+            )
+        }
+        item(key = "row-sub-scale") {
+            MobileSettingsActionRow(
+                title = "Subtitle Text Size",
+                subtitle = "Caption text scaling inside the native player",
+                trailingText = preferences.subtitleTextScale.label,
+                onClick = onCycleSubtitleScale,
+            )
+        }
+        item(key = "row-sub-style") {
+            MobileSettingsActionRow(
+                title = "Subtitle Appearance",
+                subtitle = "Color & contrast style for embedded captions",
+                trailingText = preferences.subtitleStylePreset.label,
+                onClick = onCycleSubtitleStyle,
             )
         }
 

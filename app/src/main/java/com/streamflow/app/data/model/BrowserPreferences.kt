@@ -10,10 +10,59 @@ enum class AppThemeMode(val label: String, val description: String) {
     DARK_SLATE("Dark Slate", "Deep navy-slate dark theme"),
 }
 
+enum class WebsiteRenderMode(val label: String, val description: String) {
+    LITE_WEB("Lite Web", "Optimized WebView with Mali GPU saver & ad blocking (recommended for 2 GB RAM TVs)"),
+    ORIGINAL_WEB("Original Web", "Unmodified website layout, animations, and effects"),
+    NATIVE("Native", "Uses a native source adapter when available, falling back to Lite Web"),
+}
+
+enum class DefaultVideoQuality(val label: String, val maxHeight: Int?) {
+    AUTO("Auto", null),
+    Q_1080P("Up to 1080p", 1080),
+    Q_720P("Up to 720p (Low-RAM)", 720),
+    Q_480P("Up to 480p (Data Saver)", 480),
+}
+
+enum class PreferredAudioLanguage(val label: String, val languageCode: String?) {
+    AUTO("Auto (Stream Default)", null),
+    ENGLISH("English", "en"),
+    HINDI("Hindi", "hi"),
+    URDU("Urdu", "ur"),
+    SPANISH("Spanish", "es"),
+    JAPANESE("Japanese", "ja"),
+    ARABIC("Arabic", "ar"),
+}
+
+enum class PreferredSubtitleLanguage(val label: String, val languageCode: String?) {
+    OFF("Off", null),
+    ENGLISH("English", "en"),
+    HINDI("Hindi", "hi"),
+    URDU("Urdu", "ur"),
+    SPANISH("Spanish", "es"),
+    ARABIC("Arabic", "ar"),
+}
+
+enum class SubtitleTextScale(val label: String, val fractionalSize: Float) {
+    SMALL("Small", 0.042f),
+    MEDIUM("Medium", 0.055f),
+    LARGE("Large", 0.072f),
+}
+
+enum class SubtitleStylePreset(val label: String) {
+    WHITE_TRANSLUCENT("White on Dark"),
+    YELLOW_BLACK("Yellow on Black"),
+    WHITE_OUTLINE("White Outlined"),
+}
+
 data class BrowserPreferences(
     val userAgentMode: UserAgentMode = UserAgentMode.DESKTOP,
     val blockPopups: Boolean = true,
     val clearCacheOnExit: Boolean = false,
     val tvPerformanceMode: Boolean = true,
     val themeMode: AppThemeMode = AppThemeMode.AMOLED_BLACK,
+    val defaultVideoQuality: DefaultVideoQuality = DefaultVideoQuality.AUTO,
+    val preferredAudioLanguage: PreferredAudioLanguage = PreferredAudioLanguage.AUTO,
+    val preferredSubtitleLanguage: PreferredSubtitleLanguage = PreferredSubtitleLanguage.OFF,
+    val subtitleTextScale: SubtitleTextScale = SubtitleTextScale.MEDIUM,
+    val subtitleStylePreset: SubtitleStylePreset = SubtitleStylePreset.WHITE_TRANSLUCENT,
 )

@@ -20,6 +20,7 @@ data class WebsiteItem(
     val faviconUrl: String? = UrlValidator.buildFaviconUrl(url),
     val isPreloaded: Boolean = false,
     val preferredUserAgent: UserAgentMode? = null,
+    val renderMode: WebsiteRenderMode = WebsiteRenderMode.LITE_WEB,
 ) {
     val displayHost: String
         get() = UrlValidator.extractDisplayHost(url)

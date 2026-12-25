@@ -2,10 +2,13 @@ package com.streamflow.app.data.repository
 
 import com.streamflow.app.core.database.HistoryDao
 import com.streamflow.app.core.database.HistoryEntity
+import com.streamflow.app.core.database.PlaybackProgressDao
+import com.streamflow.app.core.database.PlaybackProgressEntity
 import com.streamflow.app.core.database.WebsiteDao
 import com.streamflow.app.core.database.WebsiteEntity
 import com.streamflow.app.core.datastore.SeedStateStore
 import com.streamflow.app.data.model.WebsiteCategory
+import com.streamflow.app.data.model.WebsiteRenderMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -23,9 +26,10 @@ class LocalWebsiteRepositoryTest {
     fun ensurePreloadedWebsitesSeedsOnceIncludingCineJoyAndDoesNotReseedAfterDeletion() = runTest {
         val websiteDao = FakeWebsiteDao()
         val historyDao = FakeHistoryDao()
+        val progressDao = FakePlaybackProgressDao()
         val seedStore = FakeSeedStateStore()
         var currentTime = 10_000L
-        val repository = LocalWebsiteRepository(websiteDao, historyDao, seedStore) { currentTime }
+        val repository = LocalWebsiteRepository(websiteDao, historyDao, progressDao, seedStore) { currentTime }
 
         repository.ensurePreloadedWebsites()
 
@@ -48,6 +52,7 @@ class LocalWebsiteRepositoryTest {
         val repository = LocalWebsiteRepository(
             websiteDao = FakeWebsiteDao(),
             historyDao = FakeHistoryDao(),
+            playbackProgressDao = FakePlaybackProgressDao(),
             seedStateStore = FakeSeedStateStore(),
         )
 
@@ -78,6 +83,7 @@ class LocalWebsiteRepositoryTest {
         val repository = LocalWebsiteRepository(
             websiteDao = FakeWebsiteDao(),
             historyDao = FakeHistoryDao(),
+            playbackProgressDao = FakePlaybackProgressDao(),
             seedStateStore = FakeSeedStateStore(),
             clock = { currentTime },
         )
@@ -121,6 +127,65 @@ class LocalWebsiteRepositoryTest {
         assertNull(repository.observeWebsites().first().single().lastVisitedAt)
         assertNotNull(repository.observeWebsites().first().single())
     }
+
+    @Test
+    fun continueWatchingSavesResumesAndRemovesWhenCompleted() = runTest {
+        var currentTime = 1_000L
+        val repository = LocalWebsiteRepository(
+            websiteDao = FakeWebsiteDao(),
+            historyDao = FakeHistoryDao(),
+            playbackProgressDao = FakePlaybackProgressDao(),
+            seedStateStore = FakeSeedStateStore(),
+            clock = { currentTime },
+        )
+
+        val movieUrl = "https://cinejoy.pk/movies/interstellar"
+        // Below 10s threshold should not pollute Continue Watching
+        repository.savePlaybackProgress("site-cinejoy", "Interstellar", movieUrl, null, 5_000L, 6_000_000L)
+        assertTrue(repository.observeContinueWatching().first().isEmpty())
+
+        // In-progress position should persist and be queryable for resume
+        currentTime = 2_000L
+        repository.savePlaybackProgress("site-cinejoy", "Interstellar", movieUrl, "https://cdn/master.m3u8", 1_200_000L, 6_000_000L)
+        val saved = repository.getPlaybackProgress("$movieUrl/")
+        assertNotNull(saved)
+        assertEquals(1_200_000L, saved!!.positionMs)
+        assertEquals(1, repository.observeContinueWatching().first().size)
+
+        // Watching >= 94% marks completed and removes from Continue Watching
+        currentTime = 3_000L
+        repository.savePlaybackProgress("site-cinejoy", "Interstellar", movieUrl, null, 5_800_000L, 6_000_000L)
+        assertTrue(repository.observeContinueWatching().first().isEmpty())
+        assertNull(repository.getPlaybackProgress(movieUrl))
+    }
+
+    @Test
+    fun websiteRenderModePersistsAcrossAddAndUpdate() = runTest {
+        val repository = LocalWebsiteRepository(
+            websiteDao = FakeWebsiteDao(),
+            historyDao = FakeHistoryDao(),
+            playbackProgressDao = FakePlaybackProgressDao(),
+            seedStateStore = FakeSeedStateStore(),
+        )
+        val added = repository.addWebsite(
+            name = "Original Site",
+            rawUrl = "example.com",
+            category = WebsiteCategory.STREAMING,
+            isFavorite = false,
+            renderMode = WebsiteRenderMode.ORIGINAL_WEB,
+        ).getOrThrow()
+        assertEquals(WebsiteRenderMode.ORIGINAL_WEB, repository.observeWebsites().first().single().renderMode)
+
+        repository.updateWebsite(
+            id = added.id,
+            name = "Lite Site",
+            rawUrl = "https://example.com",
+            category = WebsiteCategory.STREAMING,
+            isFavorite = false,
+            renderMode = WebsiteRenderMode.LITE_WEB,
+        )
+        assertEquals(WebsiteRenderMode.LITE_WEB, repository.observeWebsites().first().single().renderMode)
+    }
 }
 
 private class FakeSeedStateStore : SeedStateStore {
@@ -158,6 +223,7 @@ private class FakeWebsiteDao : WebsiteDao {
         isFavorite: Boolean,
         faviconUrl: String?,
         preferredUserAgent: String?,
+        renderMode: String,
     ) {
         items.value = items.value.map { entity ->
             if (entity.id == id) {
@@ -168,6 +234,7 @@ private class FakeWebsiteDao : WebsiteDao {
                     isFavorite = isFavorite,
                     faviconUrl = faviconUrl,
                     preferredUserAgent = preferredUserAgent,
+                    renderMode = renderMode,
                 )
             } else {
                 entity
@@ -212,5 +279,31 @@ private class FakeHistoryDao : HistoryDao {
 
     override suspend fun pruneOld(keepCount: Int) {
         entries.value = entries.value.sortedByDescending { it.visitedAt }.take(keepCount)
+    }
+}
+
+private class FakePlaybackProgressDao : PlaybackProgressDao {
+    private val items = MutableStateFlow<List<PlaybackProgressEntity>>(emptyList())
+
+    override fun observeRecent(limit: Int): Flow<List<PlaybackProgressEntity>> =
+        items.map { list -> list.sortedByDescending { it.updatedAt }.take(limit) }
+
+    override suspend fun getByMediaKey(mediaKey: String): PlaybackProgressEntity? =
+        items.value.find { it.mediaKey == mediaKey }
+
+    override suspend fun upsert(entry: PlaybackProgressEntity) {
+        items.value = items.value.filterNot { it.mediaKey == entry.mediaKey } + entry
+    }
+
+    override suspend fun deleteByMediaKey(mediaKey: String) {
+        items.value = items.value.filterNot { it.mediaKey == mediaKey }
+    }
+
+    override suspend fun clearAll() {
+        items.value = emptyList()
+    }
+
+    override suspend fun pruneOld(keepCount: Int) {
+        items.value = items.value.sortedByDescending { it.updatedAt }.take(keepCount)
     }
 }

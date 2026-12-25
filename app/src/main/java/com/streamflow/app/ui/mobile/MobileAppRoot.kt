@@ -97,6 +97,19 @@ fun MobileAppRoot() {
                     url = url,
                 )
             },
+            onLookupResumePosition = { pageUrl ->
+                viewModel.getSavedResumePositionMs(pageUrl)
+            },
+            onSavePlaybackProgress = { title, pageUrl, streamUrl, positionMs, durationMs ->
+                viewModel.savePlaybackProgress(
+                    websiteId = currentBrowser.websiteId,
+                    title = title,
+                    pageUrl = pageUrl,
+                    streamUrl = streamUrl,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                )
+            },
             onExitBrowser = {
                 activeBrowserRequest = null
             },
@@ -111,6 +124,7 @@ fun MobileAppRoot() {
             title = website.name,
             url = website.url,
             preferredUserAgent = website.preferredUserAgent,
+            renderMode = website.renderMode,
         )
     }
 
@@ -162,6 +176,18 @@ fun MobileAppRoot() {
                     onDeleteWebsite = {
                         pendingConfirmation = MobilePendingConfirmation.DeleteWebsite(it)
                     },
+                    onResumeContinueWatching = { item ->
+                        val linkedSite = item.websiteId?.let { id -> uiState.websites.find { it.id == id } }
+                        activeBrowserRequest = BrowserLaunchRequest(
+                            websiteId = item.websiteId,
+                            title = item.title,
+                            url = item.pageUrl,
+                            preferredUserAgent = linkedSite?.preferredUserAgent,
+                            renderMode = linkedSite?.renderMode ?: com.streamflow.app.data.model.WebsiteRenderMode.LITE_WEB,
+                            resumePositionMs = item.positionMs,
+                        )
+                    },
+                    onRemoveContinueWatching = { viewModel.removeContinueWatching(it) },
                     onAddWebsiteClick = {
                         editingWebsite = null
                         showAddEditDialog = true
@@ -205,10 +231,13 @@ fun MobileAppRoot() {
                 MobileHistoryScreen(
                     history = uiState.history,
                     onOpenHistoryEntry = { entry ->
+                        val linkedSite = entry.websiteId?.let { id -> uiState.websites.find { it.id == id } }
                         activeBrowserRequest = BrowserLaunchRequest(
                             websiteId = entry.websiteId,
                             title = entry.title,
                             url = entry.url,
+                            preferredUserAgent = linkedSite?.preferredUserAgent,
+                            renderMode = linkedSite?.renderMode ?: com.streamflow.app.data.model.WebsiteRenderMode.LITE_WEB,
                         )
                     },
                     onRequestClearHistory = {
@@ -230,6 +259,11 @@ fun MobileAppRoot() {
                     onToggleBlockPopups = { viewModel.toggleBlockPopups() },
                     onToggleClearCacheOnExit = { viewModel.toggleClearCacheOnExit() },
                     onToggleThemeMode = { viewModel.toggleThemeMode() },
+                    onCycleDefaultQuality = { viewModel.cycleDefaultVideoQuality() },
+                    onCyclePreferredAudio = { viewModel.cyclePreferredAudioLanguage() },
+                    onCyclePreferredSubtitle = { viewModel.cyclePreferredSubtitleLanguage() },
+                    onCycleSubtitleScale = { viewModel.cycleSubtitleTextScale() },
+                    onCycleSubtitleStyle = { viewModel.cycleSubtitleStylePreset() },
                     onRequestClearHistory = {
                         pendingConfirmation = MobilePendingConfirmation.ClearHistory
                     },
@@ -251,7 +285,7 @@ fun MobileAppRoot() {
                 showAddEditDialog = false
                 editingWebsite = null
             },
-            onSave = { name, normalizedUrl, category, isFavorite, preferredUserAgent ->
+            onSave = { name, normalizedUrl, category, isFavorite, preferredUserAgent, renderMode ->
                 val target = editingWebsite
                 if (target == null) {
                     viewModel.addWebsite(
@@ -260,6 +294,7 @@ fun MobileAppRoot() {
                         category = category,
                         isFavorite = isFavorite,
                         preferredUserAgent = preferredUserAgent,
+                        renderMode = renderMode,
                     )
                 } else {
                     viewModel.updateWebsite(
@@ -269,6 +304,7 @@ fun MobileAppRoot() {
                         category = category,
                         isFavorite = isFavorite,
                         preferredUserAgent = preferredUserAgent,
+                        renderMode = renderMode,
                     )
                 }
                 showAddEditDialog = false

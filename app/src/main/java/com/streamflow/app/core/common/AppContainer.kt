@@ -28,6 +28,7 @@ class AppContainer(context: Context) {
         LocalWebsiteRepository(
             websiteDao = database.websiteDao(),
             historyDao = database.historyDao(),
+            playbackProgressDao = database.playbackProgressDao(),
             seedStateStore = preferencesDataStore,
         )
     }

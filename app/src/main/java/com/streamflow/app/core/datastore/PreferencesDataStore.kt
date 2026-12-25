@@ -12,6 +12,11 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.data.model.BrowserPreferences
+import com.streamflow.app.data.model.DefaultVideoQuality
+import com.streamflow.app.data.model.PreferredAudioLanguage
+import com.streamflow.app.data.model.PreferredSubtitleLanguage
+import com.streamflow.app.data.model.SubtitleStylePreset
+import com.streamflow.app.data.model.SubtitleTextScale
 import com.streamflow.app.data.model.UserAgentMode
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
@@ -52,12 +57,27 @@ class PreferencesDataStore(
             val userAgent = UserAgentMode.entries.find { it.name == userAgentName } ?: defaultUserAgent
             val themeName = prefs[KEY_THEME_MODE]
             val themeMode = AppThemeMode.entries.find { it.name == themeName } ?: AppThemeMode.AMOLED_BLACK
+            val defaultQuality = DefaultVideoQuality.entries.find { it.name == prefs[KEY_DEFAULT_QUALITY] }
+                ?: DefaultVideoQuality.AUTO
+            val preferredAudio = PreferredAudioLanguage.entries.find { it.name == prefs[KEY_PREFERRED_AUDIO] }
+                ?: PreferredAudioLanguage.AUTO
+            val preferredSubtitle = PreferredSubtitleLanguage.entries.find { it.name == prefs[KEY_PREFERRED_SUBTITLE] }
+                ?: PreferredSubtitleLanguage.OFF
+            val subtitleScale = SubtitleTextScale.entries.find { it.name == prefs[KEY_SUBTITLE_SCALE] }
+                ?: SubtitleTextScale.MEDIUM
+            val subtitleStyle = SubtitleStylePreset.entries.find { it.name == prefs[KEY_SUBTITLE_STYLE] }
+                ?: SubtitleStylePreset.WHITE_TRANSLUCENT
             BrowserPreferences(
                 userAgentMode = userAgent,
                 blockPopups = prefs[KEY_BLOCK_POPUPS] ?: true,
                 clearCacheOnExit = prefs[KEY_CLEAR_CACHE_ON_EXIT] ?: false,
                 tvPerformanceMode = prefs[KEY_TV_PERFORMANCE_MODE] ?: defaultTvPerformanceMode,
                 themeMode = themeMode,
+                defaultVideoQuality = defaultQuality,
+                preferredAudioLanguage = preferredAudio,
+                preferredSubtitleLanguage = preferredSubtitle,
+                subtitleTextScale = subtitleScale,
+                subtitleStylePreset = subtitleStyle,
             )
         }
 
@@ -91,6 +111,36 @@ class PreferencesDataStore(
         }
     }
 
+    suspend fun setDefaultVideoQuality(quality: DefaultVideoQuality) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_DEFAULT_QUALITY] = quality.name
+        }
+    }
+
+    suspend fun setPreferredAudioLanguage(language: PreferredAudioLanguage) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_PREFERRED_AUDIO] = language.name
+        }
+    }
+
+    suspend fun setPreferredSubtitleLanguage(language: PreferredSubtitleLanguage) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_PREFERRED_SUBTITLE] = language.name
+        }
+    }
+
+    suspend fun setSubtitleTextScale(scale: SubtitleTextScale) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_SUBTITLE_SCALE] = scale.name
+        }
+    }
+
+    suspend fun setSubtitleStylePreset(preset: SubtitleStylePreset) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_SUBTITLE_STYLE] = preset.name
+        }
+    }
+
     override suspend fun getPreloadedSeedVersion(): Int {
         return context.streamFlowDataStore.data
             .catch { emit(emptyPreferences()) }
@@ -114,6 +164,11 @@ class PreferencesDataStore(
         private val KEY_CLEAR_CACHE_ON_EXIT = booleanPreferencesKey("clear_cache_on_exit")
         private val KEY_TV_PERFORMANCE_MODE = booleanPreferencesKey("tv_performance_mode")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        private val KEY_DEFAULT_QUALITY = stringPreferencesKey("default_video_quality")
+        private val KEY_PREFERRED_AUDIO = stringPreferencesKey("preferred_audio_language")
+        private val KEY_PREFERRED_SUBTITLE = stringPreferencesKey("preferred_subtitle_language")
+        private val KEY_SUBTITLE_SCALE = stringPreferencesKey("subtitle_text_scale")
+        private val KEY_SUBTITLE_STYLE = stringPreferencesKey("subtitle_style_preset")
         private val KEY_PRELOADED_SEEDED = booleanPreferencesKey("preloaded_seeded")
         private val KEY_PRELOADED_SEED_VERSION = intPreferencesKey("preloaded_seed_version")
     }

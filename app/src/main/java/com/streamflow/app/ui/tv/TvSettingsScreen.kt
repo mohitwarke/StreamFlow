@@ -43,6 +43,11 @@ fun TvSettingsScreen(
     onToggleClearCacheOnExit: () -> Unit,
     onToggleTvPerformanceMode: () -> Unit,
     onToggleThemeMode: () -> Unit,
+    onCycleDefaultQuality: () -> Unit,
+    onCyclePreferredAudio: () -> Unit,
+    onCyclePreferredSubtitle: () -> Unit,
+    onCycleSubtitleScale: () -> Unit,
+    onCycleSubtitleStyle: () -> Unit,
     onRequestClearHistory: () -> Unit,
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
@@ -137,6 +142,51 @@ fun TvSettingsScreen(
                 badgeText = if (preferences.clearCacheOnExit) "ON" else "OFF",
                 isActiveBadge = preferences.clearCacheOnExit,
                 onClick = onToggleClearCacheOnExit,
+            )
+        }
+
+        item(key = "section-player") {
+            SettingsSectionHeader("Native Player & Subtitles")
+        }
+        item(key = "setting-default-quality") {
+            TvSettingsRow(
+                title = "Default Video Quality",
+                subtitle = "Maximum automatic quality cap for Media3 ExoPlayer (720p recommended on slow Wi-Fi)",
+                badgeText = preferences.defaultVideoQuality.label,
+                isActiveBadge = true,
+                onClick = onCycleDefaultQuality,
+            )
+        }
+        item(key = "setting-preferred-audio") {
+            TvSettingsRow(
+                title = "Preferred Audio Language",
+                subtitle = "Automatically selects matching audio track when available in the stream",
+                badgeText = preferences.preferredAudioLanguage.label,
+                onClick = onCyclePreferredAudio,
+            )
+        }
+        item(key = "setting-preferred-subtitle") {
+            TvSettingsRow(
+                title = "Preferred Subtitle Language",
+                subtitle = "Automatically enables matching captions when available in the stream",
+                badgeText = preferences.preferredSubtitleLanguage.label,
+                onClick = onCyclePreferredSubtitle,
+            )
+        }
+        item(key = "setting-subtitle-scale") {
+            TvSettingsRow(
+                title = "Subtitle Text Size",
+                subtitle = "Adjusts caption readability from couch distance",
+                badgeText = preferences.subtitleTextScale.label,
+                onClick = onCycleSubtitleScale,
+            )
+        }
+        item(key = "setting-subtitle-style") {
+            TvSettingsRow(
+                title = "Subtitle Appearance",
+                subtitle = "Color and background contrast for embedded captions",
+                badgeText = preferences.subtitleStylePreset.label,
+                onClick = onCycleSubtitleStyle,
             )
         }
 

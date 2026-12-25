@@ -2,29 +2,23 @@
 
 ## 1. Project Vision
 
-Build StreamFlow, a lightweight native Android TV streaming application that integrates multiple supported streaming websites into one unified interface.
+Build StreamFlow, a lightweight universal streaming application (single APK for **Android TV** primary and **Android smartphones** secondary via runtime `DeviceFormFactor` detection) that combines a native-first streaming experience, a unified AndroidX Media3 ExoPlayer, and an optimized WebView fallback with hybrid D-pad/Pointer navigation.
 
 The application should provide:
 
-- A fully native Android TV interface.
-- Integration with multiple supported streaming websites.
-- Native video playback using AndroidX Media3 ExoPlayer.
-- Website-specific content displayed through StreamFlow's native UI wherever supported.
-- Optimized WebView fallback for websites that require their original interface.
-- Advanced video, audio and subtitle controls.
-- Efficient memory and CPU utilization.
-- Excellent Android TV remote navigation.
-- Compatibility with lower-end Android TVs.
+- A fully native Android TV & Smartphone interface (AMOLED Black default + Dark Slate theme).
+- Unified native playback using AndroidX Media3 ExoPlayer (`SurfaceView` hardware decoding, live session header forwarding, Quality/Audio/Subtitle/Speed/Aspect controls, and Resume Position).
+- Modular `ContentSourceAdapter` integration for legitimate, open, or user-supplied native sources (e.g., M3U/IPTV playlists, personal media servers, open/public APIs).
+- Optimized **Lite Web Mode** and **Original Web Mode** WebView fallback (with ad/tracker blocking, smart D-pad + on-demand Pointer Mode) for third-party websites that require their original interface.
+- Continue Watching, Watch History, Favorites, and Player/Subtitle preferences persisted locally via Room + DataStore.
+- Efficient memory and CPU utilization tailored for lower-end 2 GB RAM Android TVs.
 
 ### Target Device
 
-- Device: Hisense A71F (43-inch).
-- Operating System: Android 9 (Pie).
-- RAM: 2 GB.
-- Internal Storage: 16 GB (approximately 8 GB usable).
+- Primary TV: Hisense A71F (43-inch, Android 9 Pie / API 28, 2 GB RAM, Mali-470 MP GPU, 16 GB storage / ~8 GB usable).
+- Secondary target: Android smartphones (portrait & landscape touch UI in the same universal APK).
 - Primary development environment: VS Code.
-- Testing environment: Android Emulator on PC.
-- Final testing: Physical Hisense Android TV.
+- Testing environment: Android Emulator on PC & physical Hisense Android TV / smartphone.
 
 ---
 
@@ -33,19 +27,20 @@ The application should provide:
 | Component | Technology |
 |---|---|
 | Programming language | Kotlin |
-| Build system | Gradle |
-| UI framework | Native Android UI / compatible Jetpack Compose components |
-| Video playback | AndroidX Media3 ExoPlayer |
-| Website rendering | Android WebView |
-| Networking | OkHttp |
-| Local database | Room |
-| Preferences | DataStore |
-| Image loading | Coil |
-| Background tasks | WorkManager |
-| Debugging | Android Logcat |
-| Testing | Android Emulator and physical TV |
+| Build system | Gradle Kotlin DSL + Version Catalog (`gradle/libs.versions.toml`) |
+| UI framework | Jetpack Compose (`androidx.tv:tv-material` + `LazyRow`/`LazyColumn` on TV; Material 3 on Mobile; `UniversalControls` for shared overlays) |
+| Video playback | AndroidX Media3 ExoPlayer (`exoplayer`, `exoplayer-hls`, `exoplayer-dash`, `ui`) |
+| Website rendering | Android WebView (single active instance, strict teardown) |
+| Networking | AndroidX Media3 HTTP / optional singleton OkHttp only when Native Mode adapters require it |
+| Local database | Room (with versioned migrations — no destructive resets) |
+| Preferences | DataStore Preferences |
+| Image loading | Coil (RAM-tier bounded cache: 6 MB Low-RAM / 12 MB Standard) |
+| Background tasks | Kotlin Coroutines & Flow *(no WorkManager — avoids background DB/scheduler RAM overhead on 2 GB TVs)* |
+| Debugging | Android Logcat & ADB Wi-Fi (`dumpsys meminfo`) |
+| Testing | JVM unit tests, Android Lint, Emulator & physical Hisense TV |
 
 Ensure dependency and Android version compatibility with API 28 (Android 9).
+Evolve incrementally on top of the existing working universal APK codebase (`v0.7.1`+) rather than restarting from scratch.
 
 ---
 
@@ -202,12 +197,11 @@ Unsupported operations must be handled gracefully.
 
 Support:
 
-1. Official APIs.
-2. Documented feeds and endpoints.
-3. Permitted HTML parsing.
-4. WebView fallback.
+1. **Native Mode (`ContentSourceAdapter`)**: Official APIs, documented/public open feeds, personal media servers (e.g., Jellyfin/Plex), and user-supplied M3U/IPTV/JSON feeds.
+2. **Lite Web Mode**: Optimized WebView with low-RAM GPU CSS saver, ad/tracker blocking, smart D-pad + on-demand Pointer Mode, and one-tap Native ExoPlayer handoff.
+3. **Original Web Mode**: Unmodified WebView experience for websites that require their full original styling/animations.
 
-Respect website terms, authentication, access restrictions and DRM requirements.
+Never scrape, bypass Cloudflare/DRM, or violate third-party website access restrictions.
 
 ### Content Normalization
 
@@ -279,17 +273,21 @@ Implement:
 
 ### Playback Controls
 
-Implement:
+Core (Immediate):
 
 - Play/Pause.
-- Seek forward/backward.
+- Interactive seek scrubber + Seek forward/backward (-30s / -10s / +10s / +30s).
 - Playback speed (0.5x–2x).
-- Resume playback.
-- Next episode.
-- Aspect ratio adjustment.
-- Audio delay.
-- Subtitle delay.
-- Automatic quality selection.
+- Automatic Resume playback position & Continue Watching.
+- Aspect ratio adjustment (Fit / Zoom / Stretch).
+- Default video quality cap & manual quality selection.
+- Preferred audio language & audio track selection.
+- Preferred subtitle language & subtitle appearance styling (size, color, background opacity).
+
+Stretch Goals (Phase 2 — external SRT/VTT only):
+
+- Next episode auto-advance (for Native Mode series).
+- Audio delay & external subtitle sync offset.
 
 ### Important Capability Rules
 

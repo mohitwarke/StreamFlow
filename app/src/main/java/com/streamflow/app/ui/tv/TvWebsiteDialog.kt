@@ -50,6 +50,7 @@ import com.streamflow.app.core.common.UrlValidator
 import com.streamflow.app.data.model.UserAgentMode
 import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
+import com.streamflow.app.data.model.WebsiteRenderMode
 import com.streamflow.app.ui.theme.StreamFlowColors
 
 private val QuickUrlSuffixes = listOf(".com", ".tv", ".pk", ".org", ".net", ".io")
@@ -64,6 +65,7 @@ fun TvAddEditWebsiteDialog(
         category: WebsiteCategory,
         isFavorite: Boolean,
         preferredUserAgent: UserAgentMode?,
+        renderMode: WebsiteRenderMode,
     ) -> Unit,
 ) {
     var name by remember(editingWebsite) { mutableStateOf(editingWebsite?.name.orEmpty()) }
@@ -73,6 +75,9 @@ fun TvAddEditWebsiteDialog(
     }
     var preferredUserAgent by remember(editingWebsite) {
         mutableStateOf(editingWebsite?.preferredUserAgent)
+    }
+    var renderMode by remember(editingWebsite) {
+        mutableStateOf(editingWebsite?.renderMode ?: WebsiteRenderMode.LITE_WEB)
     }
     var isFavorite by remember(editingWebsite) { mutableStateOf(editingWebsite?.isFavorite ?: false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -217,6 +222,23 @@ fun TvAddEditWebsiteDialog(
                 }
             }
 
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Website Mode",
+                    color = StreamFlowColors.Muted,
+                    fontSize = 12.sp,
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(WebsiteRenderMode.entries) { mode ->
+                        TvChipButton(
+                            label = mode.label,
+                            selected = renderMode == mode,
+                            onClick = { renderMode = mode },
+                        )
+                    }
+                }
+            }
+
             TvChipButton(
                 label = if (isFavorite) "★ Pinned to Favorites" else "☆ Add to Favorites",
                 selected = isFavorite,
@@ -240,7 +262,14 @@ fun TvAddEditWebsiteDialog(
                     onClick = {
                         when (val result = UrlValidator.validateAndNormalize(urlInput)) {
                             is UrlValidationResult.Valid -> {
-                                onSave(name, result.normalizedUrl, selectedCategory, isFavorite, preferredUserAgent)
+                                onSave(
+                                    name,
+                                    result.normalizedUrl,
+                                    selectedCategory,
+                                    isFavorite,
+                                    preferredUserAgent,
+                                    renderMode,
+                                )
                             }
                             is UrlValidationResult.Invalid -> {
                                 errorMessage = result.reason

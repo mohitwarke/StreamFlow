@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.streamflow.app.data.model.PlaybackProgress
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.feature.home.StreamFlowUiState
 import com.streamflow.app.ui.theme.StreamFlowColors
@@ -34,12 +35,15 @@ fun MobileHomeScreen(
     onToggleFavorite: (WebsiteItem) -> Unit,
     onEditWebsite: (WebsiteItem) -> Unit,
     onDeleteWebsite: (WebsiteItem) -> Unit,
+    onResumeContinueWatching: (PlaybackProgress) -> Unit,
+    onRemoveContinueWatching: (PlaybackProgress) -> Unit,
     onAddWebsiteClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val columns = if (screenWidthDp >= 600) 3 else 2
 
+    val continueWatching = uiState.continueWatching
     val recentlyVisited = uiState.recentlyVisited
     val favorites = uiState.favorites
     val streamingRows = uiState.streamingWebsites.chunked(columns)
@@ -72,6 +76,29 @@ fun MobileHomeScreen(
                     Icon(Icons.Filled.Add, contentDescription = null)
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Add")
+                }
+            }
+        }
+
+        if (continueWatching.isNotEmpty()) {
+            item(key = "mobile-continue-watching") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Continue Watching",
+                        color = StreamFlowColors.OnBackground,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(continueWatching, key = { "cw-${it.mediaKey}" }) { progressItem ->
+                            MobileContinueWatchingCard(
+                                item = progressItem,
+                                onResume = { onResumeContinueWatching(progressItem) },
+                                onRemove = { onRemoveContinueWatching(progressItem) },
+                                modifier = Modifier.width(210.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

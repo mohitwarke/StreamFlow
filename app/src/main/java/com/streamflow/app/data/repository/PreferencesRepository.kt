@@ -3,6 +3,11 @@ package com.streamflow.app.data.repository
 import com.streamflow.app.core.datastore.PreferencesDataStore
 import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.data.model.BrowserPreferences
+import com.streamflow.app.data.model.DefaultVideoQuality
+import com.streamflow.app.data.model.PreferredAudioLanguage
+import com.streamflow.app.data.model.PreferredSubtitleLanguage
+import com.streamflow.app.data.model.SubtitleStylePreset
+import com.streamflow.app.data.model.SubtitleTextScale
 import com.streamflow.app.data.model.UserAgentMode
 import kotlinx.coroutines.flow.Flow
 
@@ -13,6 +18,11 @@ interface PreferencesRepository {
     suspend fun setClearCacheOnExit(enabled: Boolean)
     suspend fun setTvPerformanceMode(enabled: Boolean)
     suspend fun setThemeMode(mode: AppThemeMode)
+    suspend fun setDefaultVideoQuality(quality: DefaultVideoQuality)
+    suspend fun setPreferredAudioLanguage(language: PreferredAudioLanguage)
+    suspend fun setPreferredSubtitleLanguage(language: PreferredSubtitleLanguage)
+    suspend fun setSubtitleTextScale(scale: SubtitleTextScale)
+    suspend fun setSubtitleStylePreset(preset: SubtitleStylePreset)
 }
 
 class LocalPreferencesRepository(
@@ -39,5 +49,25 @@ class LocalPreferencesRepository(
 
     override suspend fun setThemeMode(mode: AppThemeMode) {
         dataStore.setThemeMode(mode)
+    }
+
+    override suspend fun setDefaultVideoQuality(quality: DefaultVideoQuality) {
+        dataStore.setDefaultVideoQuality(quality)
+    }
+
+    override suspend fun setPreferredAudioLanguage(language: PreferredAudioLanguage) {
+        dataStore.setPreferredAudioLanguage(language)
+    }
+
+    override suspend fun setPreferredSubtitleLanguage(language: PreferredSubtitleLanguage) {
+        dataStore.setPreferredSubtitleLanguage(language)
+    }
+
+    override suspend fun setSubtitleTextScale(scale: SubtitleTextScale) {
+        dataStore.setSubtitleTextScale(scale)
+    }
+
+    override suspend fun setSubtitleStylePreset(preset: SubtitleStylePreset) {
+        dataStore.setSubtitleStylePreset(preset)
     }
 }

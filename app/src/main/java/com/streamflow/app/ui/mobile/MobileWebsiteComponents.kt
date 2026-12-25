@@ -17,7 +17,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
@@ -30,6 +32,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -48,9 +51,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.streamflow.app.core.common.UrlValidationResult
 import com.streamflow.app.core.common.UrlValidator
+import com.streamflow.app.data.model.PlaybackProgress
 import com.streamflow.app.data.model.UserAgentMode
 import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
+import com.streamflow.app.data.model.WebsiteRenderMode
 import com.streamflow.app.ui.components.WebsiteAvatarBadge
 import com.streamflow.app.ui.theme.StreamFlowColors
 
@@ -166,6 +171,90 @@ fun MobileWebsiteCard(
 }
 
 @Composable
+fun MobileContinueWatchingCard(
+    item: PlaybackProgress,
+    onResume: () -> Unit,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier.clickable(onClick = onResume),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = StreamFlowColors.Surface),
+        border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Resume",
+                        tint = StreamFlowColors.Primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = item.displayHost,
+                        color = StreamFlowColors.Muted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.size(26.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Remove from Continue Watching",
+                        tint = StreamFlowColors.Muted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = item.title,
+                color = StreamFlowColors.OnBackground,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            if (item.remainingMinutes > 0) {
+                Text(
+                    text = "${item.remainingMinutes} min left",
+                    color = StreamFlowColors.Primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            LinearProgressIndicator(
+                progress = { item.progressFraction.coerceIn(0.03f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp),
+                color = StreamFlowColors.Primary,
+                trackColor = StreamFlowColors.Background,
+            )
+        }
+    }
+}
+
+@Composable
 fun MobileAddEditWebsiteDialog(
     editingWebsite: WebsiteItem?,
     onDismiss: () -> Unit,
@@ -175,6 +264,7 @@ fun MobileAddEditWebsiteDialog(
         category: WebsiteCategory,
         isFavorite: Boolean,
         preferredUserAgent: UserAgentMode?,
+        renderMode: WebsiteRenderMode,
     ) -> Unit,
 ) {
     var name by remember(editingWebsite) { mutableStateOf(editingWebsite?.name.orEmpty()) }
@@ -184,6 +274,9 @@ fun MobileAddEditWebsiteDialog(
     }
     var preferredUserAgent by remember(editingWebsite) {
         mutableStateOf(editingWebsite?.preferredUserAgent)
+    }
+    var renderMode by remember(editingWebsite) {
+        mutableStateOf(editingWebsite?.renderMode ?: WebsiteRenderMode.LITE_WEB)
     }
     var isFavorite by remember(editingWebsite) { mutableStateOf(editingWebsite?.isFavorite ?: false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -277,6 +370,17 @@ fun MobileAddEditWebsiteDialog(
                     }
                 }
 
+                Text("Website Mode", color = StreamFlowColors.Muted, fontSize = 12.sp)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(WebsiteRenderMode.entries) { mode ->
+                        FilterChip(
+                            selected = renderMode == mode,
+                            onClick = { renderMode = mode },
+                            label = { Text(mode.label) },
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -293,7 +397,14 @@ fun MobileAddEditWebsiteDialog(
                 onClick = {
                     when (val result = UrlValidator.validateAndNormalize(urlInput)) {
                         is UrlValidationResult.Valid -> {
-                            onSave(name, result.normalizedUrl, selectedCategory, isFavorite, preferredUserAgent)
+                            onSave(
+                                name,
+                                result.normalizedUrl,
+                                selectedCategory,
+                                isFavorite,
+                                preferredUserAgent,
+                                renderMode,
+                            )
                         }
                         is UrlValidationResult.Invalid -> {
                             errorMessage = result.reason
