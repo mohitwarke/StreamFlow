@@ -62,6 +62,8 @@ import com.streamflow.app.core.navigation.StreamFlowDestination
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.feature.home.StreamFlowViewModel
 import com.streamflow.app.integrations.core.StreamContent
+import com.streamflow.app.integrations.embeds.EmbedRequest
+import com.streamflow.app.integrations.embeds.EmbedUrlResolver
 import com.streamflow.app.player.NativeVideoPlayerScreen
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
@@ -135,6 +137,48 @@ fun TvAppRoot() {
         return
     }
 
+    // BrowserScreen must render ABOVE NativeContentDetailsScreen so launching an embed
+    // player opens immediately and pressing Back returns cleanly to the movie details screen.
+    val currentBrowser = activeBrowserRequest
+    if (currentBrowser != null) {
+        val linkedWebsite = currentBrowser.websiteId?.let { id ->
+            uiState.websites.find { it.id == id }
+        }
+        BrowserScreen(
+            request = currentBrowser,
+            preferences = uiState.preferences,
+            isFavorite = linkedWebsite?.isFavorite == true,
+            canToggleFavorite = linkedWebsite != null,
+            onToggleFavorite = {
+                linkedWebsite?.let { viewModel.toggleFavorite(it) }
+            },
+            onPageVisited = { title, url ->
+                viewModel.recordPageVisit(
+                    websiteId = currentBrowser.websiteId,
+                    title = title,
+                    url = url,
+                )
+            },
+            onLookupResumePosition = { pageUrl ->
+                viewModel.getSavedResumePositionMs(pageUrl)
+            },
+            onSavePlaybackProgress = { title, pageUrl, streamUrl, positionMs, durationMs ->
+                viewModel.savePlaybackProgress(
+                    websiteId = currentBrowser.websiteId,
+                    title = title,
+                    pageUrl = pageUrl,
+                    streamUrl = streamUrl,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                )
+            },
+            onExitBrowser = {
+                activeBrowserRequest = null
+            },
+        )
+        return
+    }
+
     selectedNativeContent?.let { content ->
         val isSaved = uiState.watchlist.any { it.id == content.id }
         NativeContentDetailsScreen(
@@ -173,6 +217,28 @@ fun TvAppRoot() {
                     }
                 }
             },
+            onLaunchEmbed = { provider, season, episode ->
+                val url = EmbedUrlResolver.resolve(
+                    provider = provider,
+                    request = EmbedRequest(
+                        contentType = content.contentType,
+                        tmdbId = content.tmdbId,
+                        imdbId = content.imdbId,
+                        season = season,
+                        episode = episode,
+                    ),
+                )
+                if (url != null) {
+                    activeBrowserRequest = BrowserLaunchRequest(
+                        websiteId = null,
+                        title = "${content.title} — ${provider.name}",
+                        url = url,
+                        renderMode = provider.renderMode,
+                    )
+                } else {
+                    viewModel.postStatusMessage("${provider.name} is unavailable for ${content.title}")
+                }
+            },
             onOpenWebsite = { site ->
                 selectedNativeContent = null
                 viewModel.recordVisit(site)
@@ -186,46 +252,6 @@ fun TvAppRoot() {
             },
             onToggleWatchlist = { viewModel.toggleWatchlist(content) },
             onBack = { selectedNativeContent = null },
-        )
-        return
-    }
-
-    val currentBrowser = activeBrowserRequest
-    if (currentBrowser != null) {
-        val linkedWebsite = currentBrowser.websiteId?.let { id ->
-            uiState.websites.find { it.id == id }
-        }
-        BrowserScreen(
-            request = currentBrowser,
-            preferences = uiState.preferences,
-            isFavorite = linkedWebsite?.isFavorite == true,
-            canToggleFavorite = linkedWebsite != null,
-            onToggleFavorite = {
-                linkedWebsite?.let { viewModel.toggleFavorite(it) }
-            },
-            onPageVisited = { title, url ->
-                viewModel.recordPageVisit(
-                    websiteId = currentBrowser.websiteId,
-                    title = title,
-                    url = url,
-                )
-            },
-            onLookupResumePosition = { pageUrl ->
-                viewModel.getSavedResumePositionMs(pageUrl)
-            },
-            onSavePlaybackProgress = { title, pageUrl, streamUrl, positionMs, durationMs ->
-                viewModel.savePlaybackProgress(
-                    websiteId = currentBrowser.websiteId,
-                    title = title,
-                    pageUrl = pageUrl,
-                    streamUrl = streamUrl,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                )
-            },
-            onExitBrowser = {
-                activeBrowserRequest = null
-            },
         )
         return
     }

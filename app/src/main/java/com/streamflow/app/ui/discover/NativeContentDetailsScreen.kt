@@ -30,7 +30,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,7 +47,10 @@ import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.streamflow.app.data.model.WebsiteItem
+import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
+import com.streamflow.app.integrations.embeds.EmbedProvider
+import com.streamflow.app.integrations.embeds.EmbedProviderRegistry
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.theme.StreamFlowColors
@@ -56,6 +62,7 @@ fun NativeContentDetailsScreen(
     savedWebsites: List<WebsiteItem>,
     onPlay: () -> Unit,
     onWatchTrailer: () -> Unit,
+    onLaunchEmbed: (provider: EmbedProvider, season: Int, episode: Int) -> Unit = { _, _, _ -> },
     onOpenWebsite: (WebsiteItem) -> Unit,
     onToggleWatchlist: () -> Unit,
     onBack: () -> Unit,
@@ -70,6 +77,11 @@ fun NativeContentDetailsScreen(
 
     val heroImageUrl = content.backdropUrl ?: content.posterUrl
     val hasDirectStream = !content.streamUrl.isNullOrBlank()
+    val embedProviders = remember(content.id, content.tmdbId, content.imdbId, content.contentType) {
+        EmbedProviderRegistry.forContent(content)
+    }
+    var selectedSeason by remember(content.id) { mutableIntStateOf(1) }
+    var selectedEpisode by remember(content.id) { mutableIntStateOf(1) }
 
     Column(
         modifier = modifier
@@ -198,6 +210,62 @@ fun NativeContentDetailsScreen(
                         Modifier
                     },
                 )
+            }
+
+            if (!hasDirectStream && embedProviders.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.padding(top = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = if (content.contentType == ContentType.SERIES) {
+                            "Play Episode via Embed Player (S$selectedSeason • E$selectedEpisode)"
+                        } else {
+                            "Play via Embed Player"
+                        },
+                        color = StreamFlowColors.Primary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (content.contentType == ContentType.SERIES) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                UniversalActionButton(
+                                    label = "S−",
+                                    onClick = { if (selectedSeason > 1) selectedSeason-- },
+                                )
+                            }
+                            item {
+                                UniversalActionButton(
+                                    label = "S$selectedSeason +",
+                                    onClick = { selectedSeason++ },
+                                )
+                            }
+                            item {
+                                UniversalActionButton(
+                                    label = "E−",
+                                    onClick = { if (selectedEpisode > 1) selectedEpisode-- },
+                                )
+                            }
+                            item {
+                                UniversalActionButton(
+                                    label = "E$selectedEpisode +",
+                                    onClick = { selectedEpisode++ },
+                                )
+                            }
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(embedProviders, key = { it.id }) { provider ->
+                            UniversalActionButton(
+                                label = provider.name,
+                                icon = Icons.Filled.PlayArrow,
+                                isPrimary = provider == embedProviders.first(),
+                                onClick = { onLaunchEmbed(provider, selectedSeason, selectedEpisode) },
+                            )
+                        }
+                    }
+                }
             }
 
             if (!hasDirectStream && savedWebsites.isNotEmpty()) {

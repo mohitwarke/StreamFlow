@@ -142,8 +142,10 @@ class WebViewEngine(
                     }
                 }
 
-                if (ExternalPlayerLauncher.isDirectMediaUrl(requestUrl) && requestUrl != null) {
-                    val reqHeaders = request?.requestHeaders.orEmpty()
+                val reqHeaders = request?.requestHeaders.orEmpty()
+                val acceptHeader = (reqHeaders["Accept"] ?: reqHeaders["accept"]).orEmpty().lowercase()
+                val isMediaAccept = acceptHeader.contains("mpegurl") || acceptHeader.contains("dash+xml")
+                if ((ExternalPlayerLauncher.isDirectMediaUrl(requestUrl) || isMediaAccept) && requestUrl != null) {
                     val referer = reqHeaders["Referer"] ?: reqHeaders["referer"] ?: _state.value.currentUrl.takeIf { it.isNotBlank() }
                     val origin = reqHeaders["Origin"] ?: reqHeaders["origin"] ?: referer?.let { ref ->
                         runCatching {
@@ -230,19 +232,26 @@ class WebViewEngine(
                 if (isDestroyed) return
                 val resolvedUrl = url ?: return
                 val resolvedTitle = view?.title?.takeIf { it.isNotBlank() } ?: resolvedUrl
-                val urlChanged = resolvedUrl != _state.value.currentUrl
+                val previousUrl = _state.value.currentUrl
+                val urlChanged = resolvedUrl != previousUrl
+                val pathChanged = runCatching {
+                    val prevUri = java.net.URI(previousUrl)
+                    val nextUri = java.net.URI(resolvedUrl)
+                    prevUri.host != nextUri.host || prevUri.path != nextUri.path
+                }.getOrDefault(urlChanged)
                 _state.update { current ->
                     current.copy(
                         currentUrl = resolvedUrl,
                         pageTitle = resolvedTitle,
-                        // Clear stale detected stream & subtitles when an SPA navigates to a different movie/page.
-                        detectedMediaStream = if (urlChanged) null else current.detectedMediaStream,
-                        detectedSubtitles = if (urlChanged) emptyList() else current.detectedSubtitles,
+                        // Only clear detected stream when navigating to a different host/path, not
+                        // when an embed player updates query/hash params on the same movie page.
+                        detectedMediaStream = if (pathChanged) null else current.detectedMediaStream,
+                        detectedSubtitles = if (pathChanged) emptyList() else current.detectedSubtitles,
                         canGoBack = view?.canGoBack() ?: current.canGoBack,
                         canGoForward = view?.canGoForward() ?: current.canGoForward,
                     )
                 }
-                if (urlChanged) {
+                if (pathChanged) {
                     view?.evaluateJavascript("window.__streamFlowNav && window.__streamFlowNav.resetFocus();", null)
                 }
                 if (!isReload) {

@@ -19,6 +19,7 @@ data class StreamContent(
     val releaseYear: Int? = null,
     val rating: Double? = null,
     val tmdbId: Int? = null,
+    val imdbId: String? = null,
     val streamUrl: String? = null,
 )
 

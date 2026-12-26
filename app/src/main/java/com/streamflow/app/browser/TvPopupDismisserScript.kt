@@ -42,7 +42,7 @@ object TvPopupDismisserScript {
               return false;
             }
             if (el.id && el.id.indexOf('__streamflow_') === 0) return false;
-            if (el.querySelector && el.querySelector('video, input[type="search"], input[name*="search" i]')) {
+            if (el.querySelector && el.querySelector('video, iframe[src], input[type="search"], input[name*="search" i]')) {
               return false;
             }
             return true;

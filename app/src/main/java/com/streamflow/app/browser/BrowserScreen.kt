@@ -176,7 +176,7 @@ fun BrowserScreen(
         if (!isPreparingNativePlayer && activeNativeStream == null) {
             engine.resolveActiveVideoStream { stream ->
                 if (stream == null) {
-                    browserNotice = "Start playing a movie first so StreamFlow can detect the stream."
+                    browserNotice = "No direct HLS/DASH/MP4 stream detected yet. Press Play inside the video, or this embed uses protected/obfuscated playback (use WebView fullscreen)."
                 } else {
                     val activePageUrl = browserState.currentUrl.ifBlank { request.url }
                     isPreparingNativePlayer = true

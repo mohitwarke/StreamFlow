@@ -56,6 +56,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.streamflow.app.core.common.DeviceFormFactor
+import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.core.common.UrlValidationResult
 import com.streamflow.app.core.common.UrlValidator
 import com.streamflow.app.data.repository.NativeSourceInfo
@@ -100,6 +102,7 @@ fun NativeDiscoverScreen(
 
     val selectedFilter = DiscoverFilter.entries.find { it.name == selectedFilterName } ?: DiscoverFilter.ALL
     val hasTmdbKey = tmdbApiKey.isNotBlank()
+    val formFactor = LocalDeviceFormFactor.current
 
     LaunchedEffect(searchQuery, tmdbApiKey) {
         val q = searchQuery.trim()
@@ -149,49 +152,103 @@ fun NativeDiscoverScreen(
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item(key = "discover-header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+            if (formFactor == DeviceFormFactor.TV) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "Discover",
-                        color = StreamFlowColors.OnBackground,
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = if (hasTmdbKey) {
-                            "100% Native 60 FPS Catalogue • TMDB Connected"
-                        } else {
-                            "100% Native UI • Connect your free TMDB key for full Movies & TV catalog"
-                        },
-                        color = StreamFlowColors.Muted,
-                        fontSize = 13.sp,
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Discover",
+                            color = StreamFlowColors.OnBackground,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (hasTmdbKey) {
+                                "100% Native 60 FPS Catalogue • TMDB Connected"
+                            } else {
+                                "100% Native UI • Connect your free TMDB key for full Movies & TV catalog"
+                            },
+                            color = StreamFlowColors.Muted,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        UniversalIconButton(
+                            icon = Icons.Filled.Refresh,
+                            contentDescription = "Refresh catalog",
+                            onClick = onRefresh,
+                        )
+                        UniversalActionButton(
+                            label = if (hasTmdbKey) "TMDB ✓" else "TMDB Key",
+                            icon = Icons.Filled.Key,
+                            isPrimary = !hasTmdbKey,
+                            isHighlighted = hasTmdbKey,
+                            onClick = { showTmdbKeyDialog = true },
+                        )
+                        UniversalActionButton(
+                            label = "Add M3U",
+                            icon = Icons.Filled.Add,
+                            onClick = { showAddM3uDialog = true },
+                        )
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    UniversalIconButton(
-                        icon = Icons.Filled.Refresh,
-                        contentDescription = "Refresh catalog",
-                        onClick = onRefresh,
-                    )
-                    UniversalActionButton(
-                        label = if (hasTmdbKey) "TMDB ✓" else "TMDB Key",
-                        icon = Icons.Filled.Key,
-                        isPrimary = !hasTmdbKey,
-                        isHighlighted = hasTmdbKey,
-                        onClick = { showTmdbKeyDialog = true },
-                    )
-                    UniversalActionButton(
-                        label = "Add M3U",
-                        icon = Icons.Filled.Add,
-                        onClick = { showAddM3uDialog = true },
-                    )
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Discover",
+                            color = StreamFlowColors.OnBackground,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (hasTmdbKey) {
+                                "Native Catalogue • TMDB Connected"
+                            } else {
+                                "Connect your TMDB key for Movies & TV catalog"
+                            },
+                            color = StreamFlowColors.Muted,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        item {
+                            UniversalIconButton(
+                                icon = Icons.Filled.Refresh,
+                                contentDescription = "Refresh catalog",
+                                onClick = onRefresh,
+                            )
+                        }
+                        item {
+                            UniversalActionButton(
+                                label = if (hasTmdbKey) "TMDB ✓" else "TMDB Key",
+                                icon = Icons.Filled.Key,
+                                isPrimary = !hasTmdbKey,
+                                isHighlighted = hasTmdbKey,
+                                onClick = { showTmdbKeyDialog = true },
+                            )
+                        }
+                        item {
+                            UniversalActionButton(
+                                label = "Add M3U",
+                                icon = Icons.Filled.Add,
+                                onClick = { showAddM3uDialog = true },
+                            )
+                        }
+                    }
                 }
             }
         }

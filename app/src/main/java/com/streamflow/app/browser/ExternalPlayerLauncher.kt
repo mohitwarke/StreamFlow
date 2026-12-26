@@ -63,8 +63,15 @@ object ExternalPlayerLauncher {
         if (DIRECT_MEDIA_EXTENSIONS.any { ext -> path.endsWith(ext) }) return true
         if (path.contains(".m3u8") || path.contains(".mpd")) return true
         if (path.contains("m3u8-proxy") || path.contains("hls-proxy")) return true
+        if (path.contains("/hls/") && (fileName.contains("master") || fileName.contains("playlist") || fileName.contains("index"))) return true
+        if (path.contains("/playlist") || path.contains("/manifest")) return true
         if (decodedLower.contains(".m3u8") || decodedLower.contains(".mpd")) return true
-        if (query.contains("format=m3u8") || query.contains("mime=video") || query.contains("type=hls")) return true
+        if (query.contains("format=m3u8") || query.contains("ext=m3u8") ||
+            query.contains("mime=video") || query.contains("type=hls") ||
+            query.contains("mpegurl") || query.contains("dash+xml")
+        ) {
+            return true
+        }
         return false
     }
 

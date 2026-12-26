@@ -33,6 +33,10 @@ class ExternalPlayerLauncherTest {
         // Proxied HLS endpoints (e.g. flixer.gd / multi-server embeds) must be detected
         val proxied = "https://proxy.example.com/m3u8-proxy?url=https%3A%2F%2Fserver2.cdn%2Fmaster.m3u8"
         assertTrue(ExternalPlayerLauncher.isDirectMediaUrl(proxied))
+        assertTrue(ExternalPlayerLauncher.isDirectMediaUrl("https://cdn.example.com/hls/master"))
+        assertTrue(ExternalPlayerLauncher.isDirectMediaUrl("https://cdn.example.com/stream?type=application/x-mpegurl"))
+        assertTrue(ExternalPlayerLauncher.isDirectMediaUrl("https://cdn.example.com/api/playlist?id=42"))
+        assertTrue(ExternalPlayerLauncher.isDirectMediaUrl("https://cdn.example.com/v/99?ext=m3u8"))
 
         // Multi-server switching must replace Server 1's stream with Server 2's stream,
         // while still protecting Server 1's master.m3u8 from Server 1's own 720p sub-playlist
