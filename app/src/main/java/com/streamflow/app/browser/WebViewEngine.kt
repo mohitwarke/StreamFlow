@@ -460,7 +460,17 @@ class WebViewEngine(
             onAtRoot()
             return
         }
-        if (webView.canGoBack()) {
+        val currentUrl = webView.url.orEmpty().trimEnd('/')
+        val startUrl = initialUrl.trimEnd('/')
+        // Avoid redirect-loop traps: if we're already back on the initial site URL (same host & path),
+        // don't keep calling webView.goBack() through bounce entries.
+        val atInitialPath = runCatching {
+            val cur = java.net.URI(currentUrl)
+            val init = java.net.URI(startUrl)
+            cur.host.equals(init.host, ignoreCase = true) && cur.path.orEmpty().trimEnd('/') == init.path.orEmpty().trimEnd('/')
+        }.getOrDefault(currentUrl.isNotEmpty() && currentUrl == startUrl)
+
+        if (!atInitialPath && webView.canGoBack()) {
             webView.goBack()
             return
         }
@@ -480,9 +490,22 @@ class WebViewEngine(
               return 'at_root';
             })();
         """.trimIndent()
-        webView.evaluateJavascript(js) { raw ->
-            if (raw?.trim('"') == "at_root") {
+        var handled = false
+        val fallbackExit = {
+            if (!handled) {
+                handled = true
                 onAtRoot()
+            }
+        }
+        // Fail-open timeout so a hung/blocked page can never trap the user inside WebView.
+        webView.postDelayed({ fallbackExit() }, 250L)
+        webView.evaluateJavascript(js) { raw ->
+            if (handled) return@evaluateJavascript
+            val token = raw?.trim('"')
+            if (token == "exited_fs" || token == "spa_back") {
+                handled = true
+            } else {
+                fallbackExit()
             }
         }
     }
@@ -672,40 +695,35 @@ class WebViewEngine(
 
     private fun showSoftKeyboardForWebInput(resultToken: String) {
         if (isDestroyed) return
-        webView.requestFocus(View.FOCUS_FORWARD)
-        webView.requestFocusFromTouch()
-
+        if (!webView.hasFocus()) {
+            webView.requestFocus(View.FOCUS_FORWARD)
+        }
         val imm = webView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
         imm.restartInput(webView)
-        val opened = imm.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT)
-        if (opened) return
+        if (imm.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT)) return
 
         val parts = resultToken.split(":")
         val cssX = parts.getOrNull(1)?.toFloatOrNull()
         val cssY = parts.getOrNull(2)?.toFloatOrNull()
         val density = webView.resources.displayMetrics.density.coerceAtLeast(1f)
 
-        fun performTapAt(cx: Float, cy: Float) {
-            val vx = cx.coerceIn(8f, (webView.width - 8).coerceAtLeast(16).toFloat())
-            val vy = cy.coerceIn(8f, (webView.height - 8).coerceAtLeast(16).toFloat())
-            dispatchNativeTap(vx, vy)
-        }
-
         // Only synthesize a native tap if SHOW_IMPLICIT was rejected (avoids toggling overlays closed).
         if (cssX != null && cssY != null && webView.width > 0 && webView.height > 0) {
-            performTapAt(cssX * density, cssY * density)
+            val vx = (cssX * density).coerceIn(8f, (webView.width - 8).coerceAtLeast(16).toFloat())
+            val vy = (cssY * density).coerceIn(8f, (webView.height - 8).coerceAtLeast(16).toFloat())
+            dispatchNativeTap(vx, vy)
         }
         webView.postDelayed({
             if (isDestroyed) return@postDelayed
             if (!imm.isActive(webView)) {
-                webView.requestFocus()
+                webView.requestFocusFromTouch()
                 imm.restartInput(webView)
             }
             if (!imm.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT)) {
                 @Suppress("DEPRECATION")
                 imm.showSoftInput(webView, InputMethodManager.SHOW_FORCED)
             }
-        }, 160L)
+        }, 80L)
     }
 
     override fun hideSpatialFocusRing() {

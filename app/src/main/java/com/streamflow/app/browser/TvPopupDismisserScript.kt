@@ -14,15 +14,24 @@ object TvPopupDismisserScript {
             return "function dismissPopups() { return 0; } function schedulePopupSweep() {}"
         }
         return """
+          // Suppress browser notification permission prompts on TV startup.
+          try {
+            if (window.Notification && typeof window.Notification.requestPermission === 'function') {
+              window.Notification.requestPermission = function() { return Promise.resolve('denied'); };
+            }
+          } catch (e) {}
+
           var popupTimer = null;
-          var POPUP_HINT_RE = /cookie|consent|gdpr|popup|pop-up|overlay|modal|notif|newsletter|ad-banner|advertisement/i;
+          var POPUP_HINT_RE = /cookie|consent|gdpr|popup|pop-up|overlay|modal|notif|newsletter|push|subscribe|toast|ad-banner|advertisement/i;
           var POPUP_SELECTORS = [
             '[class*="cookie"]', '[id*="cookie"]',
             '[class*="consent"]', '[id*="consent"]',
             '[class*="gdpr"]', '[id*="gdpr"]',
             '[class*="newsletter"]', '[class*="ad-banner"]',
             '[class*="advertisement"]', '[class*="popup"]',
-            '[class*="notification-prompt"]', '[class*="age-gate"]'
+            '[class*="notification-prompt"]', '[class*="age-gate"]',
+            '[class*="push-notif"]', '[id*="notif"]',
+            '[class*="telegram"]', '[class*="discord-banner"]'
           ];
           var CLOSE_BTN_SELECTOR = [
             '[aria-label*="close" i]',
@@ -44,6 +53,17 @@ object TvPopupDismisserScript {
             if (el.id && el.id.indexOf('__streamflow_') === 0) return false;
             if (el.querySelector && el.querySelector('video, iframe[src], input[type="search"], input[name*="search" i]')) {
               return false;
+            }
+            // Protect movie detail modals (e.g. Flixer popup containing a Play/Watch button).
+            if (el.querySelector && el.querySelector('[aria-label*="play" i], [title*="play" i], [class*="play-btn" i], [class*="watch-btn" i]')) {
+              return false;
+            }
+            var btns = el.querySelectorAll ? el.querySelectorAll('a, button') : [];
+            for (var b = 0; b < btns.length && b < 12; b++) {
+              var txt = (btns[b].textContent || '').trim();
+              if (txt.length > 0 && txt.length <= 24 && /^(play|watch|resume|stream)(\s+now)?$/i.test(txt)) {
+                return false;
+              }
             }
             return true;
           }

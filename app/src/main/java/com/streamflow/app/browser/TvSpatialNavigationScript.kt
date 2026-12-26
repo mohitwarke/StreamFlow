@@ -77,8 +77,9 @@ object TvSpatialNavigationScript {
                 '[contenteditable="true"]'
               ].join(',');
 
-              var CONTENT_CLASS_RE = /poster|movie|show|series|film|anime|tile|thumb|card|episode|season|server|play|watch/i;
-              var CHROME_CLASS_RE = /close|dismiss|cookie|consent|share|social|footer|copyright|theme|lang/i;
+              var CONTENT_CLASS_RE = /poster|movie|show|series|film|anime|tile|thumb|card|episode|season|server|play|watch|start/i;
+              var CHROME_CLASS_RE = /close|dismiss|cookie|consent|share|social|footer|copyright|theme|lang|telegram|discord|donate|login|signup/i;
+              var PLAY_TEXT_RE = /^(play|watch|start|resume|stream|search|next\s*ep|episode)(\s+(now|movie|show|trailer))?$/i;
 
               var currentEl = null;
               var lastCenterX = (window.innerWidth || 1280) * 0.25;
@@ -217,11 +218,15 @@ object TvSpatialNavigationScript {
                 if (el.getAttribute('aria-hidden') === 'true' || el.getAttribute('role') === 'presentation') {
                   return 3;
                 }
-                if (isEditableInput(el) || el.tagName === 'VIDEO') {
+                if (isEditableInput(el) || el.tagName === 'VIDEO' || el.tagName === 'IFRAME') {
                   return 1;
                 }
-                var ariaLabel = (el.getAttribute('aria-label') || '').toLowerCase();
-                if (ariaLabel.indexOf('search') >= 0) {
+                var ariaLabel = (el.getAttribute('aria-label') || el.getAttribute('title') || '').toLowerCase();
+                if (ariaLabel.indexOf('search') >= 0 || ariaLabel.indexOf('play') >= 0 || ariaLabel.indexOf('watch') >= 0) {
+                  return 1;
+                }
+                var shortText = (el.textContent || '').trim();
+                if (shortText.length > 0 && shortText.length <= 28 && PLAY_TEXT_RE.test(shortText)) {
                   return 1;
                 }
                 var cls = (typeof el.className === 'string' ? el.className : '');
@@ -231,7 +236,7 @@ object TvSpatialNavigationScript {
                 if (el.querySelector && el.querySelector('img') && rect.width >= 64 && rect.height >= 64) {
                   return 1;
                 }
-                if (CONTENT_CLASS_RE.test(cls) && rect.width >= 48 && rect.height >= 36) {
+                if (CONTENT_CLASS_RE.test(cls) && rect.width >= 44 && rect.height >= 32) {
                   return 1;
                 }
                 var inChromeContainer = el.closest && el.closest('footer, [role="contentinfo"]');
@@ -242,6 +247,8 @@ object TvSpatialNavigationScript {
               }
 
               function findActiveRoot() {
+                var vw = window.innerWidth || 1280;
+                var vh = window.innerHeight || 720;
                 var modals = document.querySelectorAll('dialog[open], [role="dialog"], [aria-modal="true"]');
                 for (var i = modals.length - 1; i >= 0; i--) {
                   var m = modals[i];
@@ -252,7 +259,34 @@ object TvSpatialNavigationScript {
                     }
                   }
                 }
-                return document;
+                // Universal fallback for React/Tailwind/Svelte popups (e.g. flixer.gd) that render
+                // a high-z-index position:fixed overlay without role="dialog".
+                var fixedCandidates = document.querySelectorAll('div, section, aside');
+                var topModal = null;
+                var topZ = -1;
+                for (var j = fixedCandidates.length - 1; j >= 0; j--) {
+                  var el = fixedCandidates[j];
+                  if (!el || (el.id && el.id.indexOf('__streamflow_') === 0)) continue;
+                  var r = el.getBoundingClientRect();
+                  if (r.width < vw * 0.28 || r.height < vh * 0.22) continue;
+                  if (r.width > vw * 0.99 && r.height > vh * 0.99) {
+                    // Full-screen backdrop: only treat as modal root if it holds interactive controls
+                    // and doesn't wrap the whole app body.
+                    if (el.parentElement === document.body && el.querySelectorAll('a, button').length > 25) continue;
+                  }
+                  var fcs = window.getComputedStyle(el);
+                  if (!fcs || fcs.position !== 'fixed' || fcs.display === 'none' || fcs.visibility === 'hidden' || parseFloat(fcs.opacity) < 0.1) {
+                    continue;
+                  }
+                  var z = parseInt(fcs.zIndex, 10);
+                  if (isNaN(z) || z < 20) continue;
+                  if (!el.querySelector('button, a[href], input, iframe')) continue;
+                  if (z >= topZ) {
+                    topZ = z;
+                    topModal = el;
+                  }
+                }
+                return topModal || document;
               }
 
               function findScrollContainer(el, axis) {
@@ -685,17 +719,48 @@ object TvSpatialNavigationScript {
                 if (nestedInput && isVisibleQuick(nestedInput)) {
                   return focusEditableResult(nestedInput);
                 }
+                var prevRoot = findActiveRoot();
+                var clickTarget = currentEl;
                 try {
-                  currentEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-                  currentEl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-                  currentEl.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                  if (typeof PointerEvent === 'function') {
+                    clickTarget.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, view: window }));
+                  }
+                  clickTarget.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+                  if (typeof PointerEvent === 'function') {
+                    clickTarget.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, view: window }));
+                  }
+                  clickTarget.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+                  if (typeof clickTarget.click === 'function') {
+                    clickTarget.click();
+                  } else {
+                    clickTarget.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                  }
                 } catch (e) {
-                  try { currentEl.click(); } catch (e2) {}
+                  try { clickTarget.click(); } catch (e2) {}
                 }
                 cacheDirty = true;
                 if (isEditableInput(document.activeElement)) {
                   return focusEditableResult(document.activeElement);
                 }
+                // After clicking a card on SPA sites (e.g. flixer.gd), if a modal opened,
+                // automatically jump focus into the modal's Play/Watch button.
+                setTimeout(function() {
+                  cacheDirty = true;
+                  var nextRoot = findActiveRoot();
+                  if (nextRoot && nextRoot !== document && nextRoot !== prevRoot) {
+                    var items = getCandidates();
+                    var playItem = null;
+                    for (var i = 0; i < items.length; i++) {
+                      var t = (items[i].el.textContent || '').trim();
+                      var lb = (items[i].el.getAttribute('aria-label') || items[i].el.getAttribute('title') || '').toLowerCase();
+                      if ((t.length > 0 && t.length <= 28 && PLAY_TEXT_RE.test(t)) || lb.indexOf('play') >= 0 || lb.indexOf('watch') >= 0) {
+                        playItem = items[i].el;
+                        break;
+                      }
+                    }
+                    setFocus(playItem || (items[0] && items[0].el) || null);
+                  }
+                }, 220);
                 return 'clicked';
               }
 
@@ -777,7 +842,8 @@ object TvSpatialNavigationScript {
               };
 
               dismissPopups();
-              schedulePopupSweep(1200);
+              schedulePopupSweep(250);
+              schedulePopupSweep(1500);
               ensureRing();
               optimizeOffscreenImages();
               recoverNearestFocus();

@@ -116,7 +116,11 @@ fun BrowserScreen(
     // Incrementing sessionNonce cleanly recreates the single WebView after a renderer crash.
     var sessionNonce by remember(request.url) { mutableIntStateOf(0) }
     var isToolbarVisible by remember(request.url) { mutableStateOf(false) }
-    var isPointerMode by remember(request.url) { mutableStateOf(false) }
+    // Embed players render inside cross-origin iframes where JS spatial nav cannot reach,
+    // so start TV embed sessions directly in Pointer Mode with cursor centered on Play.
+    var isPointerMode by remember(request.url) {
+        mutableStateOf(formFactor == DeviceFormFactor.TV && request.isEmbedPlayer)
+    }
     var webViewSize by remember { mutableStateOf(IntSize.Zero) }
     var pointerX by remember { mutableFloatStateOf(0f) }
     var pointerY by remember { mutableFloatStateOf(0f) }
@@ -127,6 +131,8 @@ fun BrowserScreen(
     var externalPickerStream by remember { mutableStateOf<DetectedMediaStream?>(null) }
     var browserNotice by remember { mutableStateOf<String?>(null) }
     var lastBackAtRootMs by remember { mutableStateOf(0L) }
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
+    var rapidBackCount by remember { mutableIntStateOf(0) }
 
     val toolbarFocusRequester = remember { FocusRequester() }
     val pageSurfaceFocusRequester = remember { FocusRequester() }
@@ -284,17 +290,29 @@ fun BrowserScreen(
         }
     }
 
-    // Predictable Back hierarchy: Close Dialog -> Exit Pointer -> Exit Fullscreen -> Hide Toolbar -> Smart Site Back -> Double-Back Home
+    // Predictable Back hierarchy: Close Dialog -> Exit Fullscreen -> Hide Toolbar ->
+    // Embed Direct Exit / Exit Pointer -> Rapid 3-Back Escape Hatch -> Smart Site Back -> Double-Back Home
     BackHandler(enabled = activeNativeStream == null) {
+        val now = System.currentTimeMillis()
+        if (now - lastBackPressMs <= 1_200L) {
+            rapidBackCount++
+        } else {
+            rapidBackCount = 1
+        }
+        lastBackPressMs = now
+
         when {
             externalPickerStream != null -> externalPickerStream = null
-            isPointerMode -> isPointerMode = false
             browserState.isFullscreenVideo -> engine.exitFullscreen()
             isToolbarVisible -> isToolbarVisible = false
             browserState.renderProcessCrashed -> onExitBrowser()
+            // On embed players, pressing Back should return straight to the movie details screen.
+            request.isEmbedPlayer -> onExitBrowser()
+            isPointerMode -> isPointerMode = false
+            // Universal escape hatch: 3 rapid Back presses always exit even on redirect loops.
+            rapidBackCount >= 3 -> onExitBrowser()
             else -> {
                 engine.goBackSmart(request.url) {
-                    val now = System.currentTimeMillis()
                     if (now - lastBackAtRootMs <= 2_500L) {
                         onExitBrowser()
                     } else {
@@ -550,10 +568,10 @@ fun BrowserScreen(
             )
         }
 
-        if (formFactor == DeviceFormFactor.MOBILE && !browserState.isFullscreenVideo && !isRecoveryVisible && activeNativeStream == null) {
+        if (formFactor == DeviceFormFactor.MOBILE && !isToolbarVisible && !browserState.isFullscreenVideo && !isRecoveryVisible && activeNativeStream == null) {
             val streamReady = browserState.detectedMediaStream != null
             SmallFloatingActionButton(
-                onClick = { isToolbarVisible = !isToolbarVisible },
+                onClick = { isToolbarVisible = true },
                 containerColor = if (streamReady) {
                     StreamFlowColors.Primary.copy(alpha = 0.90f)
                 } else {
@@ -561,9 +579,9 @@ fun BrowserScreen(
                 },
                 contentColor = if (streamReady) StreamFlowColors.OnPrimary else StreamFlowColors.OnSurface,
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(14.dp),
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(12.dp),
             ) {
                 MobileIcon(
                     imageVector = Icons.Filled.MoreVert,

@@ -23,6 +23,7 @@ data class BrowserLaunchRequest(
     val preferredUserAgent: UserAgentMode? = null,
     val renderMode: WebsiteRenderMode = WebsiteRenderMode.LITE_WEB,
     val resumePositionMs: Long = 0L,
+    val isEmbedPlayer: Boolean = false,
 )
 
 data class DetectedSubtitleTrack(

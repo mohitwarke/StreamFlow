@@ -53,5 +53,16 @@ class TvBrowserScriptsTest {
         assertTrue(js.contains("function findTieredBest("))
         assertTrue(js.contains("function getCandidates("))
         assertTrue(js.contains("invalidateCache"))
+        assertTrue(js.contains("PLAY_TEXT_RE"))
+        assertTrue(js.contains("PointerEvent"))
+        assertTrue(js.contains("fcs.position !== 'fixed'"))
+    }
+
+    @Test
+    fun popupDismisserBlocksNotificationsAndProtectsMediaModals() {
+        val enabled = TvPopupDismisserScript.buildScript(enabled = true)
+        assertTrue(enabled.contains("Notification.requestPermission"))
+        assertTrue(enabled.contains("iframe[src]"))
+        assertTrue(enabled.contains("play-btn"))
     }
 }

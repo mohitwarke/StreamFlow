@@ -218,6 +218,7 @@ fun MobileAppRoot() {
                         title = "${content.title} — ${provider.name}",
                         url = url,
                         renderMode = provider.renderMode,
+                        isEmbedPlayer = true,
                     )
                 } else {
                     viewModel.postStatusMessage("${provider.name} is unavailable for ${content.title}")
