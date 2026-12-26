@@ -14,6 +14,10 @@ interface BrowserEngine {
     fun stopLoading()
     fun onPause()
     fun onResume()
+    fun suspendWebMediaForNativePlayer(onSuspended: () -> Unit)
+    fun resumeFromNativePlayer(restoreEmbeddedPlayers: Boolean = false)
+    /** Strips all <video>/<audio> src and blanks every <iframe> so the web player is fully stopped. */
+    fun stopWebMediaPermanently()
     fun exitFullscreen()
     fun navigateSpatial(direction: SpatialDirection, onAtTopEdge: () -> Unit = {})
     fun activateFocusedElement()

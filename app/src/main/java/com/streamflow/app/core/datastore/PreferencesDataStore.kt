@@ -72,6 +72,7 @@ class PreferencesDataStore(
                 blockPopups = prefs[KEY_BLOCK_POPUPS] ?: true,
                 clearCacheOnExit = prefs[KEY_CLEAR_CACHE_ON_EXIT] ?: false,
                 tvPerformanceMode = prefs[KEY_TV_PERFORMANCE_MODE] ?: defaultTvPerformanceMode,
+                lowRenderMode = prefs[KEY_LOW_RENDER_MODE] ?: false,
                 themeMode = themeMode,
                 defaultVideoQuality = defaultQuality,
                 preferredAudioLanguage = preferredAudio,
@@ -104,6 +105,12 @@ class PreferencesDataStore(
     suspend fun setTvPerformanceMode(enabled: Boolean) {
         context.streamFlowDataStore.edit { prefs ->
             prefs[KEY_TV_PERFORMANCE_MODE] = enabled
+        }
+    }
+
+    suspend fun setLowRenderMode(enabled: Boolean) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_LOW_RENDER_MODE] = enabled
         }
     }
 
@@ -185,6 +192,7 @@ class PreferencesDataStore(
         private val KEY_SUBTITLE_STYLE = stringPreferencesKey("subtitle_style_preset")
         private val KEY_AUTO_LAUNCH_NATIVE_PLAYER = booleanPreferencesKey("auto_launch_native_player")
         private val KEY_TMDB_API_KEY = stringPreferencesKey("tmdb_api_key")
+        private val KEY_LOW_RENDER_MODE = booleanPreferencesKey("low_render_mode")
         private val KEY_PRELOADED_SEEDED = booleanPreferencesKey("preloaded_seeded")
         private val KEY_PRELOADED_SEED_VERSION = intPreferencesKey("preloaded_seed_version")
     }

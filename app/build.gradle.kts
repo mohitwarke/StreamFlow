@@ -22,8 +22,8 @@ android {
         applicationId = "com.streamflow.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.10.1"
+        versionCode = 20
+        versionName = "0.10.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

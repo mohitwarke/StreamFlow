@@ -32,4 +32,18 @@ class AdBlockFilterTest {
         assertFalse(AdBlockFilter.shouldBlockLiteWebBloat("https://cdn.site.com/posters/movie.jpg"))
         assertFalse(AdBlockFilter.shouldBlockLiteWebBloat("https://cdn.site.com/hls/master.m3u8"))
     }
+
+    @Test
+    fun lowRenderImageFilterPreservesPostersAndBlocksThirdPartyBloat() {
+        // Same-origin images stay allowed.
+        assertFalse(AdBlockFilter.shouldBlockLowRenderImage("https://flixer.example/assets/banner.png", "flixer.example"))
+        // Known metadata CDNs with hashed filenames stay allowed.
+        assertFalse(AdBlockFilter.shouldBlockLowRenderImage("https://image.tmdb.org/t/p/w500/abc123.jpg", "flixer.example"))
+        // Cross-origin poster/thumb hints stay allowed.
+        assertFalse(AdBlockFilter.shouldBlockLowRenderImage("https://cdn.other.net/posters/xyz.webp", "flixer.example"))
+        // Cross-origin animated GIFs and ad/banner/tracker images are blocked.
+        assertTrue(AdBlockFilter.shouldBlockLowRenderImage("https://cdn.other.net/anim/spin.gif", "flixer.example"))
+        assertTrue(AdBlockFilter.shouldBlockLowRenderImage("https://ads.other.net/banner/top.png", "flixer.example"))
+        assertTrue(AdBlockFilter.shouldBlockLowRenderImage("https://track.other.net/pixel.png", "flixer.example"))
+    }
 }

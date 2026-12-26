@@ -2,42 +2,34 @@ package com.streamflow.app.browser
 
 /**
  * Adaptive, cursor-free JavaScript spatial navigation engine for Android TV WebView pages.
- * - Uses a floating position:fixed overlay focus ring (z-index: 2147483647) so website
- *   overflow:hidden or z-index rules can NEVER clip or hide the focus indicator.
- * - Zero background MutationObserver/timers (0% idle CPU during movie playback).
- * - Adapts to both standard semantic HTML and JS/SPA card layouts (SvelteKit, React, Vue).
+ *
+ * Key design choices:
+ * - Floating `position: fixed` focus ring (`z-index: 2147483647`) never clipped by `overflow: hidden`.
+ * - Content-first 3-tier navigation (Tier 1: search inputs, movie/poster cards, video, play actions;
+ *   Tier 2: regular links/buttons; Tier 3: small icon chrome < 48x48 or hidden/decorative controls).
+ * - Cached candidate list invalidated on scroll (>60px), resize, SPA route change, or debounced DOM updates.
+ * - Composes [TvPerfCssBuilder] and [TvPopupDismisserScript] to keep each module focused and maintainable.
  */
 object TvSpatialNavigationScript {
 
     fun buildInjectionScript(
         tvPerformanceMode: Boolean,
         aggressiveGpuSaver: Boolean = false,
+        lowRenderMode: Boolean = false,
+        blockPopups: Boolean = true,
     ): String {
-        val perfCss = when {
-            tvPerformanceMode && aggressiveGpuSaver -> """
-              '*, *::before, *::after {',
-              '  backdrop-filter: none !important;',
-              '  -webkit-backdrop-filter: none !important;',
-              '  box-shadow: none !important;',
-              '  animation-duration: 0.001ms !important;',
-              '  transition-duration: 0.001ms !important;',
-              '  scroll-behavior: auto !important;',
-              '}',
-            """.trimIndent()
-            tvPerformanceMode -> """
-              '*, *::before, *::after {',
-              '  backdrop-filter: none !important;',
-              '  -webkit-backdrop-filter: none !important;',
-              '  scroll-behavior: auto !important;',
-              '}',
-            """.trimIndent()
-            else -> ""
-        }
+        val styleLines = TvPerfCssBuilder.buildStyleRules(
+            tvPerformanceMode = tvPerformanceMode,
+            aggressiveGpuSaver = aggressiveGpuSaver,
+            lowRenderMode = lowRenderMode,
+        )
+        val popupScript = TvPopupDismisserScript.buildScript(enabled = blockPopups)
 
         return """
             (function() {
               if (window.__streamFlowNav && window.__streamFlowNav.installed) {
                 window.__streamFlowNav.ensureRing();
+                window.__streamFlowNav.invalidateCache();
                 return 'already_installed';
               }
 
@@ -46,44 +38,12 @@ object TvSpatialNavigationScript {
                 var style = document.createElement('style');
                 style.id = STYLE_ID;
                 style.textContent = [
-                  $perfCss
-                  'html, body { cursor: none !important; }',
-                  '*:not(input):not(textarea):focus, *:not(input):not(textarea):focus-visible {',
-                  '  outline: none !important;',
-                  '}',
-                  '#__streamflow_focus_ring {',
-                  '  position: fixed !important;',
-                  '  left: 0 !important;',
-                  '  top: 0 !important;',
-                  '  pointer-events: none !important;',
-                  '  z-index: 2147483647 !important;',
-                  '  border: 3px solid #38BDF8 !important;',
-                  '  border-radius: 10px !important;',
-                  '  background: rgba(56, 189, 248, 0.10) !important;',
-                  '  box-sizing: border-box !important;',
-                  '  will-change: transform;',
-                  '  display: none;',
-                  '}',
-                  '#__streamflow_video_hud {',
-                  '  position: fixed !important;',
-                  '  left: 50% !important;',
-                  '  bottom: 48px !important;',
-                  '  transform: translateX(-50%) !important;',
-                  '  pointer-events: none !important;',
-                  '  z-index: 2147483647 !important;',
-                  '  background: rgba(0, 0, 0, 0.85) !important;',
-                  '  color: #F8FAFC !important;',
-                  '  border: 1px solid #38BDF8 !important;',
-                  '  border-radius: 12px !important;',
-                  '  padding: 10px 20px !important;',
-                  '  font-family: sans-serif !important;',
-                  '  font-size: 18px !important;',
-                  '  font-weight: 600 !important;',
-                  '  display: none;',
-                  '}'
+                  $styleLines
                 ].join('\n');
                 (document.head || document.documentElement).appendChild(style);
               }
+
+              $popupScript
 
               var SEMANTIC_SELECTOR = [
                 'a[href]',
@@ -103,13 +63,22 @@ object TvSpatialNavigationScript {
 
               var ADAPTIVE_CARD_SELECTOR = [
                 'article',
+                'figure',
                 '[class*="card"]',
                 '[class*="movie"]',
                 '[class*="poster"]',
                 '[class*="tile"]',
+                '[class*="thumb"]',
+                '[class*="episode"]',
+                '[class*="season"]',
+                '[class*="server"]',
                 '[class*="play"]',
-                '[class*="btn"]'
+                '[class*="cursor-pointer"]',
+                '[contenteditable="true"]'
               ].join(',');
+
+              var CONTENT_CLASS_RE = /poster|movie|show|series|film|anime|tile|thumb|card|episode|season|server|play|watch/i;
+              var CHROME_CLASS_RE = /close|dismiss|cookie|consent|share|social|footer|copyright|theme|lang/i;
 
               var currentEl = null;
               var lastCenterX = (window.innerWidth || 1280) * 0.25;
@@ -118,6 +87,14 @@ object TvSpatialNavigationScript {
               var hudEl = null;
               var hudTimer = null;
               var rafPending = false;
+              var candidateCache = null;
+              var cacheDirty = true;
+              var lastScrollY = 0;
+              var lastScrollX = 0;
+
+              function invalidateCache() {
+                cacheDirty = true;
+              }
 
               function ensureRing() {
                 if (ringEl && ringEl.isConnected) return ringEl;
@@ -131,12 +108,13 @@ object TvSpatialNavigationScript {
               }
 
               function hideRing() {
-                var ring = ensureRing();
-                ring.style.display = 'none';
+                ensureRing().style.display = 'none';
               }
 
               function resetFocus() {
                 currentEl = null;
+                cacheDirty = true;
+                candidateCache = null;
                 hideRing();
               }
 
@@ -170,16 +148,7 @@ object TvSpatialNavigationScript {
 
               function updateRing() {
                 var ring = ensureRing();
-                if (document.fullscreenElement) {
-                  ring.style.display = 'none';
-                  return;
-                }
-                if (!currentEl || !currentEl.isConnected) {
-                  ring.style.display = 'none';
-                  return;
-                }
-                // Never draw a giant blue box over a <video> surface itself; draw cleanly on buttons/cards/controls.
-                if (currentEl.tagName === 'VIDEO') {
+                if (document.fullscreenElement || !currentEl || !currentEl.isConnected || currentEl.tagName === 'VIDEO') {
                   ring.style.display = 'none';
                   return;
                 }
@@ -207,14 +176,69 @@ object TvSpatialNavigationScript {
                 });
               }
 
-              window.addEventListener('scroll', scheduleRingSync, { passive: true, capture: true });
-              window.addEventListener('resize', scheduleRingSync, { passive: true });
+              window.addEventListener('scroll', function() {
+                scheduleRingSync();
+                var sy = window.scrollY || window.pageYOffset || 0;
+                var sx = window.scrollX || window.pageXOffset || 0;
+                if (Math.abs(sy - lastScrollY) > 60 || Math.abs(sx - lastScrollX) > 60) {
+                  lastScrollY = sy;
+                  lastScrollX = sx;
+                  cacheDirty = true;
+                }
+              }, { passive: true, capture: true });
+
+              window.addEventListener('resize', function() {
+                scheduleRingSync();
+                cacheDirty = true;
+              }, { passive: true });
 
               function isVisibleQuick(el) {
                 if (!el || !el.isConnected) return false;
                 if (el.offsetWidth < 10 || el.offsetHeight < 10) return false;
                 var r = el.getBoundingClientRect();
                 return r.width >= 10 && r.height >= 10;
+              }
+
+              function isEditableInput(el) {
+                if (!el || !el.tagName) return false;
+                if (el.isContentEditable) return true;
+                var tag = el.tagName;
+                if (tag === 'TEXTAREA') return true;
+                if (tag === 'INPUT') {
+                  var t = (el.type || 'text').toLowerCase();
+                  return t !== 'button' && t !== 'submit' && t !== 'reset' &&
+                    t !== 'checkbox' && t !== 'radio' && t !== 'hidden' &&
+                    t !== 'file' && t !== 'image' && t !== 'range';
+                }
+                return false;
+              }
+
+              function classifyTier(el, rect) {
+                if (el.getAttribute('aria-hidden') === 'true' || el.getAttribute('role') === 'presentation') {
+                  return 3;
+                }
+                if (isEditableInput(el) || el.tagName === 'VIDEO') {
+                  return 1;
+                }
+                var ariaLabel = (el.getAttribute('aria-label') || '').toLowerCase();
+                if (ariaLabel.indexOf('search') >= 0) {
+                  return 1;
+                }
+                var cls = (typeof el.className === 'string' ? el.className : '');
+                if (el.tagName === 'ARTICLE' || el.tagName === 'FIGURE') {
+                  return 1;
+                }
+                if (el.querySelector && el.querySelector('img') && rect.width >= 64 && rect.height >= 64) {
+                  return 1;
+                }
+                if (CONTENT_CLASS_RE.test(cls) && rect.width >= 48 && rect.height >= 36) {
+                  return 1;
+                }
+                var inChromeContainer = el.closest && el.closest('footer, [role="contentinfo"]');
+                if (inChromeContainer || CHROME_CLASS_RE.test(cls) || (rect.width < 48 && rect.height < 48)) {
+                  return 3;
+                }
+                return 2;
               }
 
               function findActiveRoot() {
@@ -231,11 +255,84 @@ object TvSpatialNavigationScript {
                 return document;
               }
 
+              function findScrollContainer(el, axis) {
+                var node = el && el.parentElement ? el.parentElement : null;
+                while (node && node !== document.body && node !== document.documentElement) {
+                  var cs = window.getComputedStyle(node);
+                  if (cs) {
+                    var ov = axis === 'y' ? cs.overflowY : cs.overflowX;
+                    var overflows = axis === 'y'
+                      ? node.scrollHeight > node.clientHeight + 12
+                      : node.scrollWidth > node.clientWidth + 12;
+                    if ((ov === 'auto' || ov === 'scroll' || ov === 'overlay') && overflows) {
+                      return node;
+                    }
+                  }
+                  node = node.parentElement;
+                }
+                if (axis === 'x') return null;
+                var rootScroll = document.scrollingElement || document.documentElement || document.body;
+                if (rootScroll && rootScroll.scrollHeight > rootScroll.clientHeight + 12) {
+                  return rootScroll;
+                }
+                var mains = document.querySelectorAll('main, #root > div, #app > div, #__next > div');
+                for (var i = 0; i < mains.length; i++) {
+                  var mc = mains[i];
+                  if (mc.scrollHeight > mc.clientHeight + 24) {
+                    var mcs = window.getComputedStyle(mc);
+                    if (mcs && (mcs.overflowY === 'auto' || mcs.overflowY === 'scroll' || mcs.overflowY === 'overlay')) {
+                      return mc;
+                    }
+                  }
+                }
+                return rootScroll;
+              }
+
+              function isAtVerticalTop(el) {
+                if ((window.scrollY || window.pageYOffset || 0) > 8) return false;
+                var sc = findScrollContainer(el, 'y');
+                return !(sc && sc.scrollTop > 8);
+              }
+
+              function scrollVerticalBy(el, deltaY) {
+                var sc = findScrollContainer(el, 'y');
+                if (sc && sc !== document.body && sc !== document.documentElement && sc !== document.scrollingElement) {
+                  var before = sc.scrollTop;
+                  sc.scrollTop = before + deltaY;
+                  if (Math.abs(sc.scrollTop - before) > 2) return true;
+                }
+                var winBefore = window.scrollY || window.pageYOffset || 0;
+                window.scrollBy(0, deltaY);
+                return Math.abs((window.scrollY || window.pageYOffset || 0) - winBefore) > 2;
+              }
+
+              function findClickableCardForImage(img, vw, vh) {
+                var best = img;
+                var node = img.parentElement;
+                for (var depth = 0; depth < 4 && node && node !== document.body; depth++) {
+                  var tag = node.tagName;
+                  if (tag === 'A' || tag === 'BUTTON') return node;
+                  var r = node.getBoundingClientRect();
+                  if (r.width > vw * 0.65 || r.height > vh * 0.75) break;
+                  var cs = window.getComputedStyle(node);
+                  if (cs && cs.cursor === 'pointer') {
+                    best = node;
+                  } else if (node.getAttribute('role') === 'button' || node.getAttribute('role') === 'link' ||
+                             node.hasAttribute('tabindex') || node.hasAttribute('onclick')) {
+                    best = node;
+                  }
+                  node = node.parentElement;
+                }
+                return best;
+              }
+
               function collectCandidates() {
                 var vw = window.innerWidth || 1280;
                 var vh = window.innerHeight || 720;
-                var minY = -vh * 0.4;
-                var maxY = vh * 1.4;
+                var minY = -vh * 0.45;
+                var maxY = vh * 1.45;
+                var minX = -vw * 0.40;
+                var maxX = vw * 1.40;
                 var root = findActiveRoot();
                 var seen = new Set();
                 var rawList = [];
@@ -245,33 +342,39 @@ object TvSpatialNavigationScript {
                   if (el.offsetWidth < 12 || el.offsetHeight < 12) return;
                   var r = el.getBoundingClientRect();
                   if (r.width < 12 || r.height < 12) return;
-                  if (r.width > vw * 0.96 && r.height > vh * 0.85 && el.tagName !== 'VIDEO') return;
-                  if (r.bottom < minY || r.top > maxY || r.right < 0 || r.left > vw) return;
+                  if (r.width > vw * 0.94 && r.height > vh * 0.82 && el.tagName !== 'VIDEO') return;
+                  if (r.bottom < minY || r.top > maxY || r.right < minX || r.left > maxX) return;
                   seen.add(el);
-                  rawList.push({ el: el, rect: r, area: r.width * r.height });
+                  rawList.push({ el: el, rect: r, area: r.width * r.height, tier: classifyTier(el, r) });
                 }
 
                 var semantic = root.querySelectorAll(SEMANTIC_SELECTOR);
-                for (var i = 0; i < semantic.length; i++) {
-                  addNode(semantic[i]);
-                }
+                for (var i = 0; i < semantic.length; i++) addNode(semantic[i]);
 
                 var adaptive = root.querySelectorAll(ADAPTIVE_CARD_SELECTOR);
                 for (var j = 0; j < adaptive.length; j++) {
                   var node = adaptive[j];
-                  if (!node.querySelector('a[href], button')) {
+                  if (!node.querySelector('a[href], button, input, textarea')) {
                     addNode(node);
                   }
                 }
 
-                // Universal deduplication across all sites/tabs/buttons:
-                // 1) Skip hidden/transparent nodes
-                // 2) Deduplicate ancestor/descendant wrappers (e.g., <li role="tab"><a href>Tab</a></li>)
-                // 3) Deduplicate heavily overlapping bounding boxes (>50% overlap or centers within 20px)
-                // 4) Deduplicate adjacent same-href movie links (poster thumbnail + title below it)
+                var imgs = root.querySelectorAll('img');
+                for (var p = 0; p < imgs.length; p++) {
+                  var img = imgs[p];
+                  if (img.offsetWidth < 48 || img.offsetHeight < 48) continue;
+                  var ir = img.getBoundingClientRect();
+                  if (ir.width < 48 || ir.height < 48) continue;
+                  if (ir.width > vw * 0.85 && ir.height > vh * 0.72) continue;
+                  if (ir.bottom < minY || ir.top > maxY || ir.right < minX || ir.left > maxX) continue;
+                  var cardEl = findClickableCardForImage(img, vw, vh);
+                  if (cardEl && !seen.has(cardEl)) addNode(cardEl);
+                }
+
                 function isSemanticPrimary(el) {
                   var tag = el.tagName;
-                  return tag === 'A' || tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'VIDEO';
+                  return tag === 'A' || tag === 'BUTTON' || tag === 'INPUT' ||
+                    tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'VIDEO';
                 }
 
                 function overlapRatio(a, b) {
@@ -304,10 +407,9 @@ object TvSpatialNavigationScript {
                       overlapRatio(prev.rect, item.rect) > 0.5;
 
                     if (nested || nearSameSpot) {
-                      var preferNew = isSemanticPrimary(item.el) && !isSemanticPrimary(prev.el);
-                      if (preferNew) {
-                        filtered[m] = item;
-                      }
+                      var preferNew = (item.tier < prev.tier) ||
+                        (item.tier === prev.tier && isSemanticPrimary(item.el) && !isSemanticPrimary(prev.el));
+                      if (preferNew) filtered[m] = item;
                       replacedOrSkipped = true;
                       break;
                     }
@@ -338,60 +440,87 @@ object TvSpatialNavigationScript {
                 return filtered;
               }
 
+              function getCandidates() {
+                if (cacheDirty || !candidateCache) {
+                  candidateCache = collectCandidates();
+                  cacheDirty = false;
+                }
+                return candidateCache;
+              }
+
               function optimizeOffscreenImages() {
                 var imgs = document.querySelectorAll('img:not([loading])');
                 var vh = window.innerHeight || 720;
                 for (var i = 0; i < imgs.length; i++) {
                   var r = imgs[i].getBoundingClientRect();
-                  if (r.top > vh * 1.2) {
-                    imgs[i].loading = 'lazy';
-                  }
+                  if (r.top > vh * 1.2) imgs[i].loading = 'lazy';
                   imgs[i].decoding = 'async';
                 }
               }
 
-              function setFocus(el) {
+              function setFocus(el, direction) {
                 currentEl = el;
                 if (!el) {
                   updateRing();
                   return;
                 }
                 try { el.focus({ preventScroll: true }); } catch (e) {}
-                try {
-                  el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
-                } catch (e) {
-                  try { el.scrollIntoView(false); } catch (e2) {}
+                var vw = window.innerWidth || 1280;
+                var vh = window.innerHeight || 720;
+                var r = el.getBoundingClientRect();
+                var needsVertical = r.top < vh * 0.12 || r.bottom > vh * 0.88;
+                var needsHorizontal = r.left < vw * 0.05 || r.right > vw * 0.95;
+                if (needsVertical || needsHorizontal) {
+                  var blockMode = needsVertical ? 'center' : 'nearest';
+                  var inlineMode = (direction === 'left' || direction === 'right') && needsHorizontal
+                    ? 'center'
+                    : 'nearest';
+                  try {
+                    el.scrollIntoView({ behavior: 'auto', block: blockMode, inline: inlineMode });
+                  } catch (e) {
+                    try { el.scrollIntoView(false); } catch (e2) {}
+                  }
                 }
                 updateRing();
               }
 
               function recoverNearestFocus() {
-                var candidates = collectCandidates();
+                var candidates = getCandidates();
                 if (candidates.length === 0) {
                   setFocus(null);
                   return null;
                 }
+                var vw = window.innerWidth || 1280;
                 var vh = window.innerHeight || 720;
-                var best = null;
-                var bestDist = Infinity;
-                for (var i = 0; i < candidates.length; i++) {
-                  var r = candidates[i].rect;
-                  if (r.bottom < 0 || r.top > vh) continue;
-                  var cx = r.left + r.width / 2;
-                  var cy = r.top + r.height / 2;
-                  var dist = Math.hypot(cx - lastCenterX, cy - lastCenterY);
-                  if (dist < bestDist) {
-                    bestDist = dist;
-                    best = candidates[i].el;
+                // Prefer Tier 1 content/search when landing on a page.
+                for (var maxTier = 1; maxTier <= 3; maxTier++) {
+                  var best = null;
+                  var bestDist = Infinity;
+                  for (var i = 0; i < candidates.length; i++) {
+                    var c = candidates[i];
+                    if (c.tier > maxTier) continue;
+                    var r = c.rect;
+                    if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
+                    var dist = Math.hypot(r.left + r.width / 2 - lastCenterX, r.top + r.height / 2 - lastCenterY);
+                    if (dist < bestDist) {
+                      bestDist = dist;
+                      best = c.el;
+                    }
+                  }
+                  if (best) {
+                    setFocus(best);
+                    return currentEl;
                   }
                 }
-                setFocus(best || candidates[0].el);
+                setFocus(candidates[0].el);
                 return currentEl;
               }
 
-              function findBestInDirection(direction, candidates, origin, weight) {
+              function findBestInDirection(direction, candidates, origin, weight, strictAxis) {
                 var ox = origin.left + origin.width / 2;
                 var oy = origin.top + origin.height / 2;
+                var minDy = Math.min(origin.height * 0.35, 22);
+                var minDx = Math.min(origin.width * 0.35, 22);
                 var best = null;
                 var bestScore = Infinity;
 
@@ -407,21 +536,33 @@ object TvSpatialNavigationScript {
                   var primary = 0;
                   var secondary = 0;
                   if (direction === 'up') {
-                    if (dy >= -4) continue;
-                    primary = -dy;
-                    secondary = Math.abs(dx);
+                    var belowTop = r.bottom <= origin.top + 10;
+                    if (!belowTop && dy >= -minDy) continue;
+                    primary = belowTop ? Math.max(1, origin.top - r.bottom) : -dy;
+                    var hOvU = Math.max(0, Math.min(origin.right, r.right) - Math.max(origin.left, r.left));
+                    secondary = hOvU > 0 ? Math.abs(dx) * 0.25 : Math.abs(dx);
+                    if (strictAxis && hOvU <= 0 && Math.abs(dx) > Math.max(origin.width, r.width) * 1.6) continue;
                   } else if (direction === 'down') {
-                    if (dy <= 4) continue;
-                    primary = dy;
-                    secondary = Math.abs(dx);
+                    var aboveBottom = r.top >= origin.bottom - 10;
+                    if (!aboveBottom && dy <= minDy) continue;
+                    primary = aboveBottom ? Math.max(1, r.top - origin.bottom) : dy;
+                    var hOvD = Math.max(0, Math.min(origin.right, r.right) - Math.max(origin.left, r.left));
+                    secondary = hOvD > 0 ? Math.abs(dx) * 0.25 : Math.abs(dx);
+                    if (strictAxis && hOvD <= 0 && Math.abs(dx) > Math.max(origin.width, r.width) * 1.6) continue;
                   } else if (direction === 'left') {
-                    if (dx >= -4) continue;
-                    primary = -dx;
-                    secondary = Math.abs(dy);
+                    var leftOfOrigin = r.right <= origin.left + 10;
+                    if (!leftOfOrigin && dx >= -minDx) continue;
+                    primary = leftOfOrigin ? Math.max(1, origin.left - r.right) : -dx;
+                    var vOvL = Math.max(0, Math.min(origin.bottom, r.bottom) - Math.max(origin.top, r.top));
+                    secondary = vOvL > 0 ? Math.abs(dy) * 0.25 : Math.abs(dy);
+                    if (strictAxis && vOvL <= 0) continue;
                   } else if (direction === 'right') {
-                    if (dx <= 4) continue;
-                    primary = dx;
-                    secondary = Math.abs(dy);
+                    var rightOfOrigin = r.left >= origin.right - 10;
+                    if (!rightOfOrigin && dx <= minDx) continue;
+                    primary = rightOfOrigin ? Math.max(1, r.left - origin.right) : dx;
+                    var vOvR = Math.max(0, Math.min(origin.bottom, r.bottom) - Math.max(origin.top, r.top));
+                    secondary = vOvR > 0 ? Math.abs(dy) * 0.25 : Math.abs(dy);
+                    if (strictAxis && vOvR <= 0) continue;
                   } else {
                     continue;
                   }
@@ -435,11 +576,24 @@ object TvSpatialNavigationScript {
                 return best;
               }
 
+              function findTieredBest(direction, candidates, origin) {
+                var tier1 = [];
+                var tier12 = [];
+                for (var i = 0; i < candidates.length; i++) {
+                  var c = candidates[i];
+                  if (c.tier === 1) tier1.push(c);
+                  if (c.tier <= 2) tier12.push(c);
+                }
+                return findBestInDirection(direction, tier1, origin, 2.0, true)
+                  || findBestInDirection(direction, tier1, origin, 1.3, false)
+                  || findBestInDirection(direction, tier12, origin, 2.2, true)
+                  || findBestInDirection(direction, tier12, origin, 1.4, false)
+                  || findBestInDirection(direction, candidates, origin, 2.2, true)
+                  || findBestInDirection(direction, candidates, origin, 1.4, false);
+              }
+
               function move(direction) {
                 ensureRing();
-                // Only seek on Left/Right when focus is directly on the <video> surface or in DOM fullscreen.
-                // Pressing Up/Down moves cleanly onto the player's bottom controls (Quality, CC, Volume, Fullscreen)
-                // where Left/Right navigates between those buttons normally!
                 if ((document.fullscreenElement || (currentEl && currentEl.tagName === 'VIDEO')) &&
                     (direction === 'left' || direction === 'right')) {
                   hideRing();
@@ -449,55 +603,98 @@ object TvSpatialNavigationScript {
 
                 if (!isVisibleQuick(currentEl)) {
                   var recovered = recoverNearestFocus();
-                  return recovered ? 'recovered' : (direction === 'up' ? 'at_top' : 'none');
+                  return recovered ? 'recovered' : (direction === 'up' && isAtVerticalTop(null) ? 'at_top' : 'none');
                 }
 
                 var origin = currentEl.getBoundingClientRect();
-                var candidates = collectCandidates();
-                var best = findBestInDirection(direction, candidates, origin, 2.0)
-                  || findBestInDirection(direction, candidates, origin, 0.8);
+                var candidates = getCandidates();
+                var best = findTieredBest(direction, candidates, origin);
 
                 if (best) {
-                  setFocus(best);
+                  setFocus(best, direction);
                   return 'moved';
                 }
 
-                if (direction === 'up' && window.scrollY <= 8) {
+                if (direction === 'up' && isAtVerticalTop(currentEl)) {
                   return 'at_top';
                 }
                 if (direction === 'down') {
-                  window.scrollBy(0, Math.round((window.innerHeight || 720) * 0.55));
-                  var afterDown = findBestInDirection('down', collectCandidates(), currentEl.getBoundingClientRect(), 1.2);
-                  if (afterDown) setFocus(afterDown); else updateRing();
-                  return 'scrolled';
+                  var stepDown = Math.round((window.innerHeight || 720) * 0.38);
+                  if (scrollVerticalBy(currentEl, stepDown)) {
+                    cacheDirty = true;
+                    var afterDown = findTieredBest('down', getCandidates(), currentEl.getBoundingClientRect());
+                    if (afterDown) setFocus(afterDown, 'down'); else updateRing();
+                    return 'scrolled';
+                  }
                 }
                 if (direction === 'up') {
-                  window.scrollBy(0, -Math.round((window.innerHeight || 720) * 0.55));
-                  var afterUp = findBestInDirection('up', collectCandidates(), currentEl.getBoundingClientRect(), 1.2);
-                  if (afterUp) setFocus(afterUp); else updateRing();
-                  return 'scrolled';
+                  var stepUp = Math.round((window.innerHeight || 720) * 0.38);
+                  if (scrollVerticalBy(currentEl, -stepUp)) {
+                    cacheDirty = true;
+                    var afterUp = findTieredBest('up', getCandidates(), currentEl.getBoundingClientRect());
+                    if (afterUp) setFocus(afterUp, 'up'); else updateRing();
+                    return 'scrolled';
+                  }
+                  return 'at_top';
+                }
+                if (direction === 'right' || direction === 'left') {
+                  var hScroll = findScrollContainer(currentEl, 'x');
+                  if (hScroll) {
+                    var hStep = Math.round(hScroll.clientWidth * 0.45) * (direction === 'right' ? 1 : -1);
+                    var beforeX = hScroll.scrollLeft;
+                    hScroll.scrollLeft = beforeX + hStep;
+                    if (Math.abs(hScroll.scrollLeft - beforeX) > 2) {
+                      cacheDirty = true;
+                      var afterH = findTieredBest(direction, getCandidates(), currentEl.getBoundingClientRect());
+                      if (afterH) setFocus(afterH, direction); else updateRing();
+                      return 'scrolled';
+                    }
+                  }
                 }
                 updateRing();
                 return 'edge';
               }
 
+              function focusEditableResult(inputEl) {
+                try {
+                  inputEl.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' });
+                } catch (e) {}
+                try { inputEl.focus(); } catch (e) {}
+                try { inputEl.click(); } catch (e) {}
+                currentEl = inputEl;
+                updateRing();
+                var r = inputEl.getBoundingClientRect();
+                var cx = Math.round(r.left + r.width / 2);
+                var cy = Math.round(r.top + r.height / 2);
+                return 'input_focused:' + cx + ':' + cy;
+              }
+
               function activate() {
-                if (!isVisibleQuick(currentEl)) {
-                  recoverNearestFocus();
-                }
+                if (!isVisibleQuick(currentEl)) recoverNearestFocus();
                 if (!currentEl) return 'none';
                 if (currentEl.tagName === 'VIDEO') {
                   if (currentEl.paused) currentEl.play(); else currentEl.pause();
                   return 'video_toggled';
                 }
-                if (currentEl.tagName === 'INPUT' || currentEl.tagName === 'TEXTAREA') {
-                  try { currentEl.focus(); currentEl.click(); } catch (e) {}
-                  return 'input_focused';
+                if (isEditableInput(currentEl)) {
+                  return focusEditableResult(currentEl);
+                }
+                var nestedInput = currentEl.querySelector && currentEl.querySelector(
+                  'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable="true"]'
+                );
+                if (nestedInput && isVisibleQuick(nestedInput)) {
+                  return focusEditableResult(nestedInput);
                 }
                 try {
+                  currentEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+                  currentEl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
                   currentEl.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
                 } catch (e) {
                   try { currentEl.click(); } catch (e2) {}
+                }
+                cacheDirty = true;
+                if (isEditableInput(document.activeElement)) {
+                  return focusEditableResult(document.activeElement);
                 }
                 return 'clicked';
               }
@@ -506,17 +703,13 @@ object TvSpatialNavigationScript {
                 var videos = document.querySelectorAll('video');
                 var target = null;
                 for (var i = 0; i < videos.length; i++) {
-                  if (!videos[i].paused) {
-                    target = videos[i];
-                    break;
-                  }
+                  if (!videos[i].paused) { target = videos[i]; break; }
                 }
                 if (!target && videos.length > 0) target = videos[0];
                 if (!target) return 'no_video';
 
                 hideRing();
                 var dur = isFinite(target.duration) ? (' / ' + formatTime(target.duration)) : '';
-
                 if (action === 'play_pause') {
                   if (target.paused) {
                     target.play();
@@ -540,16 +733,51 @@ object TvSpatialNavigationScript {
                 return 'unknown';
               }
 
+              // Throttled observer: invalidates cache and schedules popup sweep at most once per 800ms.
+              try {
+                var moTimer = null;
+                var observer = new MutationObserver(function(mutations) {
+                  var sawPopup = false;
+                  var sawElement = false;
+                  for (var i = 0; i < mutations.length; i++) {
+                    var added = mutations[i].addedNodes;
+                    for (var j = 0; j < added.length; j++) {
+                      var node = added[j];
+                      if (node.nodeType === 1) {
+                        sawElement = true;
+                        var hay = ((typeof node.className === 'string' ? node.className : '') + ' ' + (node.id || ''));
+                        if (hay.length > 1 && /cookie|consent|gdpr|popup|overlay|modal|notif|newsletter|ad-banner/i.test(hay)) {
+                          sawPopup = true;
+                        }
+                      }
+                    }
+                  }
+                  if (sawElement && !moTimer) {
+                    moTimer = setTimeout(function() {
+                      moTimer = null;
+                      cacheDirty = true;
+                    }, 350);
+                  }
+                  if (sawPopup) schedulePopupSweep(800);
+                });
+                observer.observe(document.documentElement || document.body, {
+                  childList: true, subtree: true
+                });
+              } catch (e) {}
+
               window.__streamFlowNav = {
                 installed: true,
                 ensureRing: ensureRing,
                 hideRing: hideRing,
                 resetFocus: resetFocus,
+                invalidateCache: invalidateCache,
                 move: move,
                 activate: activate,
                 mediaAction: mediaAction
               };
 
+              dismissPopups();
+              schedulePopupSweep(1200);
               ensureRing();
               optimizeOffscreenImages();
               recoverNearestFocus();

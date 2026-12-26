@@ -34,7 +34,10 @@ class LocalWebsiteRepositoryTest {
         repository.ensurePreloadedWebsites()
 
         val initialWebsites = repository.observeWebsites().first()
-        assertTrue(initialWebsites.any { it.url == "https://cinejoy.pk/" && it.isPreloaded })
+        assertTrue(initialWebsites.any { it.url == "https://cinejoy.pk/" && it.isPreloaded && it.category == WebsiteCategory.STREAMING })
+        assertTrue(initialWebsites.any { it.url == "https://flixer.gd/" && it.isPreloaded && it.category == WebsiteCategory.STREAMING })
+        assertTrue(initialWebsites.any { it.url == "https://www.youtube.com/" && it.isPreloaded && it.category == WebsiteCategory.OFFICIAL })
+        assertTrue(initialWebsites.any { it.url == "https://tubitv.com/" && it.isPreloaded && it.category == WebsiteCategory.OFFICIAL })
         assertTrue(initialWebsites.any { it.url == "https://catflix.mov/" && it.isPreloaded })
         assertTrue(initialWebsites.any { it.url == "https://shuttletv.pk/" && it.isPreloaded })
         assertEquals(LocalWebsiteRepository.CURRENT_SEED_VERSION, seedStore.version)

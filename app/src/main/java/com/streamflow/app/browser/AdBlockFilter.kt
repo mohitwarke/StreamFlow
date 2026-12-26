@@ -81,6 +81,24 @@ object AdBlockFilter {
 
     private val BLOAT_EXTENSIONS = listOf(".woff2", ".woff", ".ttf", ".otf", ".eot", ".gif")
 
+    private val IMAGE_EXTENSIONS = listOf(".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif", ".svg")
+
+    private val POSTER_CDN_HOSTS = hashSetOf(
+        "image.tmdb.org",
+        "media.themoviedb.org",
+        "m.media-amazon.com",
+        "images-na.ssl-images-amazon.com",
+        "s4.anilist.co",
+        "cdn.myanimelist.net",
+        "artworks.thetvdb.com",
+    )
+
+    private val POSTER_PATH_HINTS = listOf("poster", "thumb", "cover", "fanart", "backdrop", "still")
+
+    private val NON_CONTENT_IMAGE_HINTS = listOf(
+        "pixel", "spacer", "banner", "promo", "badge", "emoji", "tracker", "beacon", "/ads/", "/ad/",
+    )
+
     /**
      * In Lite Web Mode on low-RAM TVs, blocks heavy third-party webfont files and animated GIF banners
      * so text renders immediately with system fonts and Mali-470 MP GPU repaints drop sharply.
@@ -96,6 +114,44 @@ object AdBlockFilter {
         if (host != null && host in FONT_HOSTS) return true
         val path = uri.path?.lowercase().orEmpty()
         return BLOAT_EXTENSIONS.any { ext -> path.endsWith(ext) }
+    }
+
+    /**
+     * In Low Render Mode, trims decorative cross-origin images (banners, trackers, badges, GIFs)
+     * while preserving same-origin assets and known movie/anime poster CDNs so cards never go blank.
+     */
+    fun shouldBlockLowRenderImage(requestUrl: String?, pageHost: String?): Boolean {
+        if (requestUrl.isNullOrBlank()) return false
+        val uri = try {
+            URI(requestUrl.trim())
+        } catch (_: Exception) {
+            return false
+        }
+        val host = uri.host?.lowercase() ?: return false
+        val path = uri.path?.lowercase().orEmpty()
+        if (IMAGE_EXTENSIONS.none { path.endsWith(it) }) return false
+
+        // Always allow same-origin images (site logos, navigation icons, local posters).
+        val normalizedPageHost = pageHost?.lowercase()?.removePrefix("www.")
+        val normalizedReqHost = host.removePrefix("www.")
+        if (normalizedPageHost != null &&
+            (normalizedReqHost == normalizedPageHost || normalizedReqHost.endsWith(".$normalizedPageHost"))
+        ) {
+            return false
+        }
+
+        // Always allow known movie/anime metadata poster CDNs (hashes rarely contain "poster").
+        if (POSTER_CDN_HOSTS.any { normalizedReqHost == it || normalizedReqHost.endsWith(".$it") }) {
+            return false
+        }
+
+        // Allow cross-origin images that clearly look like video/card artwork.
+        if (POSTER_PATH_HINTS.any { path.contains(it) }) {
+            return false
+        }
+
+        // Block animated GIFs and obvious decorative/tracking third-party images.
+        return path.endsWith(".gif") || NON_CONTENT_IMAGE_HINTS.any { path.contains(it) }
     }
 
     private fun extractHost(url: String): String? {

@@ -37,6 +37,7 @@ fun MobileSettingsScreen(
     onToggleUserAgent: () -> Unit,
     onToggleBlockPopups: () -> Unit,
     onToggleClearCacheOnExit: () -> Unit,
+    onToggleLowRenderMode: () -> Unit,
     onToggleThemeMode: () -> Unit,
     onCycleDefaultQuality: () -> Unit,
     onCyclePreferredAudio: () -> Unit,
@@ -122,6 +123,14 @@ fun MobileSettingsScreen(
                 subtitle = "Frees temporary web cache when returning to Home",
                 checked = preferences.clearCacheOnExit,
                 onCheckedChange = { onToggleClearCacheOnExit() },
+            )
+        }
+        item(key = "row-low-render") {
+            MobileSettingsSwitchRow(
+                title = "Low Render Mode (Lighter Pages)",
+                subtitle = "Blocks third-party image bloat and disables heavy page effects for faster browsing",
+                checked = preferences.lowRenderMode,
+                onCheckedChange = { onToggleLowRenderMode() },
             )
         }
 

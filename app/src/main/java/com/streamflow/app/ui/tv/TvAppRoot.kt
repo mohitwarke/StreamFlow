@@ -376,6 +376,7 @@ fun TvAppRoot() {
                         onToggleBlockPopups = { viewModel.toggleBlockPopups() },
                         onToggleClearCacheOnExit = { viewModel.toggleClearCacheOnExit() },
                         onToggleTvPerformanceMode = { viewModel.toggleTvPerformanceMode() },
+                        onToggleLowRenderMode = { viewModel.toggleLowRenderMode() },
                         onToggleThemeMode = { viewModel.toggleThemeMode() },
                         onCycleDefaultQuality = { viewModel.cycleDefaultVideoQuality() },
                         onCyclePreferredAudio = { viewModel.cyclePreferredAudioLanguage() },

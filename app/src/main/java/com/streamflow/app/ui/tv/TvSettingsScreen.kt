@@ -42,6 +42,7 @@ fun TvSettingsScreen(
     onToggleBlockPopups: () -> Unit,
     onToggleClearCacheOnExit: () -> Unit,
     onToggleTvPerformanceMode: () -> Unit,
+    onToggleLowRenderMode: () -> Unit,
     onToggleThemeMode: () -> Unit,
     onCycleDefaultQuality: () -> Unit,
     onCyclePreferredAudio: () -> Unit,
@@ -144,6 +145,15 @@ fun TvSettingsScreen(
                 badgeText = if (preferences.tvPerformanceMode) "ON" else "OFF",
                 isActiveBadge = preferences.tvPerformanceMode,
                 onClick = onToggleTvPerformanceMode,
+            )
+        }
+        item(key = "setting-low-render") {
+            TvSettingsRow(
+                title = "Low Render Mode (Lighter Pages)",
+                subtitle = "Blocks third-party image bloat and disables heavy page effects for faster browsing on low-RAM TVs",
+                badgeText = if (preferences.lowRenderMode) "ON" else "OFF",
+                isActiveBadge = preferences.lowRenderMode,
+                onClick = onToggleLowRenderMode,
             )
         }
         item(key = "setting-cache-exit") {

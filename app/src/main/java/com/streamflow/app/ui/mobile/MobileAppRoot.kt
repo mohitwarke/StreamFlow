@@ -397,6 +397,7 @@ fun MobileAppRoot() {
                     onToggleUserAgent = { viewModel.toggleUserAgentMode() },
                     onToggleBlockPopups = { viewModel.toggleBlockPopups() },
                     onToggleClearCacheOnExit = { viewModel.toggleClearCacheOnExit() },
+                    onToggleLowRenderMode = { viewModel.toggleLowRenderMode() },
                     onToggleThemeMode = { viewModel.toggleThemeMode() },
                     onCycleDefaultQuality = { viewModel.cycleDefaultVideoQuality() },
                     onCyclePreferredAudio = { viewModel.cyclePreferredAudioLanguage() },

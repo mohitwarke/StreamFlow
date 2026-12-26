@@ -392,12 +392,18 @@ Deliverable: Functional Android TV UI using sample website data.
 ## Phase 3 — Website Management (Shared Data Layer)
 
 - Add website data models.
-- Implement Room database with preloaded websites (including `https://cinejoy.pk/`).
+- Implement Room database with preloaded websites (including `https://cinejoy.pk/`, `https://vidsrc.mov/`, and `https://multiembed.mov/`).
 - Allow custom website registration with strict HTTP/HTTPS URL validation.
 - Implement website editing, removal, favorites, and browsing history.
 - Persist user preferences using DataStore (User-Agent mode, pop-up blocking, clear cache/cookies/history).
 
 Deliverable: Fully functional local website management wired to the TV UI.
+
+### VIDsrc & SuperEmbed player sources
+
+VIDsrc (`vidsrc.mov`) and SuperEmbed (`multiembed.mov`) are registered as preloaded websites (`site-vidsrc`, `site-superembed`) that open in the WebView browser. Both are iframe-only embed services — no API key required, no direct stream URLs exposed, so they are routed to WebView playback (not ExoPlayer). A `VideoSourceUrlBuilder` helper constructs embed URLs from IMDB/TMDB IDs with optional subtitle injection. No scraping or DRM bypass; the host site remains responsible for its own content, auth, and geo-restrictions.
+
+**Seeding:** Preloaded seed version bumped from 3 to 4 in `WebsiteRepository` (`CURRENT_SEED_VERSION = 4`). Existing users who update the APK will automatically receive the two new sites on next launch via the `ensurePreloadedWebsites()` migration block (`currentVersion < 4`). Fresh installs seed all preloaded sites including VIDsrc and SuperEmbed.
 
 ## Phase 4 — Browser Integration (TV-Hardened WebView Core)
 

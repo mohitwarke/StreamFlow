@@ -43,7 +43,7 @@ StreamFlow/
 │       │   ├── MainActivity.kt
 │       │   ├── StreamFlowApp.kt
 │       │   ├── core/
-│       │   │   ├── common/      (DeviceFormFactor, AppContainer, UrlValidator)
+│       │   │   ├── common/      (DeviceFormFactor, AppContainer, UrlValidator, VideoSourceUrlBuilder)
 │       │   │   ├── database/
 │       │   │   ├── datastore/
 │       │   │   └── navigation/
@@ -104,7 +104,7 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Current Phase**: **Plan 2 M1–M9 Complete — Native TMDB Discover Diagnostics & Verified Open Cinema (`v0.10.1`, `versionCode = 18`)** — Added TMDB v3 + v4 Bearer token support and visible Discover error banner (surfaces HTTP 401 or ISP DNS blocks on `api.themoviedb.org`), replaced dead 403 Open Cinema URLs with verified 200 OK multi-audio/multi-subtitle adaptive HLS streams, 8 unit test suites (23 tests), Android Lint (0 errors), and signed `4.9 MB` universal release APK. Ready for final `v1.0.0` Hisense A71F sign-off.
+- **Current Phase**: **Plan 2 M1–M9 Complete — Native TMDB Discover Diagnostics & Verified Open Cinema (`v0.10.1`, `versionCode = 18`)** — Added TMDB v3 + v4 Bearer token support and visible Discover error banner (surfaces HTTP 401 or ISP DNS blocks on `api.themoviedb.org`), replaced dead 403 Open Cinema URLs with verified 200 OK multi-audio/multi-subtitle adaptive HLS streams, 8 unit test suites (23 tests), Android Lint (0 errors), and signed `4.9 MB` universal release APK. Ready for final `v1.0.0` Hisense A71F sign-off.\n- **Added VIDsrc (`vidsrc.mov`) & SuperEmbed (`multiembed.mov`) as WebView-native player sources** — Registered both as preloaded websites (`site-vidsrc`, `site-superembed`) with `ORIGINAL_WEB` render mode and desktop User-Agent. Added `VideoSourceUrlBuilder` (`core/common/`) to construct embed URLs from IMDB/TMDB IDs with optional subtitle injection. Embed URLs are routed to `BrowserScreen` (WebView) instead of ExoPlayer, since both services expose iframe-only players (no direct stream URLs). No API keys required; no scraping; no DRM bypass.
 - **Locked Product & Architecture Decisions**:
   - **Single Universal APK**: One APK supports both Android TV and smartphones via runtime `DeviceFormFactor` detection (`UiModeManager` + `FEATURE_LEANBACK`).
   - **Cursor-Free TV Navigation**: Netflix/Prime-style D-pad navigation on native screens and JS Spatial Navigation (focus ring + `MutationObserver` for SPAs, **no visible mouse cursor**) inside WebView pages, plus TV remote media-key forwarding.

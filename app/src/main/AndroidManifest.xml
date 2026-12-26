@@ -37,7 +37,8 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:exported="true"
-            android:launchMode="singleTask">
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize|stateHidden">
             <!-- Smartphone / tablet launcher -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

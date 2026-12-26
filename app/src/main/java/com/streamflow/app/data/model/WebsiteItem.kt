@@ -3,9 +3,10 @@ package com.streamflow.app.data.model
 import com.streamflow.app.core.common.UrlValidator
 
 enum class WebsiteCategory(val label: String) {
-    STREAMING("Streaming"),
-    ANIME("Anime"),
+    STREAMING("Streaming Sites"),
+    OFFICIAL("Official"),
     LIVE_TV("Live TV"),
+    ANIME("Anime"),
     CUSTOM("Custom"),
 }
 

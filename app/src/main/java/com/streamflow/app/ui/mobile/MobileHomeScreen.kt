@@ -49,6 +49,9 @@ fun MobileHomeScreen(
     val streamingRows = androidx.compose.runtime.remember(uiState.streamingWebsites, columns) {
         uiState.streamingWebsites.chunked(columns)
     }
+    val officialRows = androidx.compose.runtime.remember(uiState.officialWebsites, columns) {
+        uiState.officialWebsites.chunked(columns)
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -133,7 +136,7 @@ fun MobileHomeScreen(
 
         item(key = "mobile-streaming-title") {
             Text(
-                text = "Streaming",
+                text = "Streaming Sites",
                 color = StreamFlowColors.OnBackground,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -151,6 +154,38 @@ fun MobileHomeScreen(
         } else {
             items(streamingRows.indices.toList(), key = { "stream-row-$it" }) { rowIndex ->
                 val rowItems = streamingRows[rowIndex]
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    rowItems.forEach { website ->
+                        MobileWebsiteCard(
+                            website = website,
+                            onOpen = { onOpenWebsite(website) },
+                            onToggleFavorite = { onToggleFavorite(website) },
+                            onEdit = { onEditWebsite(website) },
+                            onDelete = { onDeleteWebsite(website) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(columns - rowItems.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        if (officialRows.isNotEmpty()) {
+            item(key = "mobile-official-title") {
+                Text(
+                    text = "Official Platforms",
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            items(officialRows.indices.toList(), key = { "official-row-$it" }) { rowIndex ->
+                val rowItems = officialRows[rowIndex]
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),

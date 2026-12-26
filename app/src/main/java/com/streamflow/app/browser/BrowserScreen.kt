@@ -121,6 +121,7 @@ fun BrowserScreen(
     var pointerX by remember { mutableFloatStateOf(0f) }
     var pointerY by remember { mutableFloatStateOf(0f) }
     var activeNativeStream by remember { mutableStateOf<DetectedMediaStream?>(null) }
+    var isPreparingNativePlayer by remember { mutableStateOf(false) }
     var nativeResumePositionMs by remember { mutableLongStateOf(request.resumePositionMs) }
     var dismissedAutoLaunchPageUrl by remember(request.url) { mutableStateOf<String?>(null) }
     var externalPickerStream by remember { mutableStateOf<DetectedMediaStream?>(null) }
@@ -153,11 +154,13 @@ fun BrowserScreen(
         }
     }
 
-    LaunchedEffect(isToolbarVisible, isPointerMode, activeNativeStream) {
-        if (isToolbarVisible || isPointerMode || activeNativeStream != null) {
+    LaunchedEffect(isToolbarVisible, isPointerMode, activeNativeStream, isPreparingNativePlayer) {
+        if (isToolbarVisible || isPointerMode || activeNativeStream != null || isPreparingNativePlayer) {
             engine.hideSpatialFocusRing()
         }
-        engine.setWebViewVisible(activeNativeStream == null)
+        if (!isPreparingNativePlayer) {
+            engine.setWebViewVisible(activeNativeStream == null)
+        }
     }
 
     LaunchedEffect(isPointerMode, webViewSize) {
@@ -170,23 +173,31 @@ fun BrowserScreen(
     }
 
     val openNativePlayer: () -> Unit = {
-        engine.resolveActiveVideoStream { stream ->
-            if (stream == null) {
-                browserNotice = "Start playing a movie first so StreamFlow can detect the stream."
-            } else {
-                val activePageUrl = browserState.currentUrl.ifBlank { request.url }
-                scope.launch {
-                    val savedMs = onLookupResumePosition(activePageUrl)
-                    val sameAsLaunchUrl = activePageUrl.trimEnd('/') == request.url.trimEnd('/')
-                    nativeResumePositionMs = when {
-                        savedMs > 0L -> savedMs
-                        sameAsLaunchUrl -> request.resumePositionMs
-                        else -> 0L
-                    }
-                    engine.onPause()
+        if (!isPreparingNativePlayer && activeNativeStream == null) {
+            engine.resolveActiveVideoStream { stream ->
+                if (stream == null) {
+                    browserNotice = "Start playing a movie first so StreamFlow can detect the stream."
+                } else {
+                    val activePageUrl = browserState.currentUrl.ifBlank { request.url }
+                    isPreparingNativePlayer = true
                     isToolbarVisible = false
                     isPointerMode = false
-                    activeNativeStream = stream
+                    // Tear down web <video> + embedded player <iframe>s FIRST so Chromium releases its
+                    // hardware MediaCodec and RAM before ExoPlayer starts (prevents stalls/crashes on 2 GB TVs).
+                    engine.suspendWebMediaForNativePlayer {
+                        scope.launch {
+                            val savedMs = onLookupResumePosition(activePageUrl)
+                            val sameAsLaunchUrl = activePageUrl.trimEnd('/') == request.url.trimEnd('/')
+                            nativeResumePositionMs = when {
+                                savedMs > 0L -> savedMs
+                                sameAsLaunchUrl -> request.resumePositionMs
+                                else -> 0L
+                            }
+                            delay(150L)
+                            isPreparingNativePlayer = false
+                            activeNativeStream = stream
+                        }
+                    }
                 }
             }
         }
@@ -200,15 +211,15 @@ fun BrowserScreen(
         isPointerMode,
     ) {
         val stream = browserState.detectedMediaStream ?: return@LaunchedEffect
-        if (!preferences.autoLaunchNativePlayer || activeNativeStream != null || isPointerMode) {
+        if (!preferences.autoLaunchNativePlayer || activeNativeStream != null || isPreparingNativePlayer || isPointerMode) {
             return@LaunchedEffect
         }
         val activePageUrl = browserState.currentUrl.ifBlank { request.url }
         if (dismissedAutoLaunchPageUrl == activePageUrl) return@LaunchedEffect
 
-        // Brief settle delay so sidecar .vtt/.srt subtitles and master playlist arrive first
-        delay(650L)
-        if (activeNativeStream == null && !isPointerMode && dismissedAutoLaunchPageUrl != activePageUrl) {
+        // Short settle delay so master playlist/subtitles arrive without letting web player buffer heavily
+        delay(250L)
+        if (activeNativeStream == null && !isPreparingNativePlayer && !isPointerMode && dismissedAutoLaunchPageUrl != activePageUrl) {
             openNativePlayer()
         }
     }
@@ -616,6 +627,32 @@ fun BrowserScreen(
             )
         }
 
+        if (isPreparingNativePlayer && activeNativeStream == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Opening StreamFlow Native Player…",
+                        color = StreamFlowColors.OnBackground,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Freeing web player memory for smooth playback",
+                        color = StreamFlowColors.Muted,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
+
         activeNativeStream?.let { stream ->
             val currentTitle = browserState.pageTitle.ifBlank { request.title }
             val currentPageUrl = browserState.currentUrl.ifBlank { request.url }
@@ -634,10 +671,19 @@ fun BrowserScreen(
                     )
                 },
                 onOpenExternalPicker = { externalPickerStream = stream },
+                onFallbackToWebPlayer = {
+                    dismissedAutoLaunchPageUrl = currentPageUrl
+                    activeNativeStream = null
+                    engine.resumeFromNativePlayer(restoreEmbeddedPlayers = true)
+                },
                 onClose = {
                     dismissedAutoLaunchPageUrl = currentPageUrl
                     activeNativeStream = null
-                    engine.onResume()
+                    // Stop all web media permanently so the web player does not reappear
+                    // when the native player is closed. The site page stays visible but
+                    // with no active <video>/<iframe> content.
+                    engine.stopWebMediaPermanently()
+                    engine.resumeFromNativePlayer(restoreEmbeddedPlayers = false)
                 },
             )
         }

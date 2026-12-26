@@ -50,6 +50,14 @@ fun TvWebsitesScreen(
         }
     }
 
+    val streamingGroup = androidx.compose.runtime.remember(websites) {
+        websites.filter { it.category != WebsiteCategory.OFFICIAL }
+    }
+    val officialGroup = androidx.compose.runtime.remember(websites) {
+        websites.filter { it.category == WebsiteCategory.OFFICIAL }
+    }
+    val streamingRows = androidx.compose.runtime.remember(streamingGroup) { streamingGroup.chunked(3) }
+    val officialRows = androidx.compose.runtime.remember(officialGroup) { officialGroup.chunked(3) }
     val rows = androidx.compose.runtime.remember(filteredWebsites) { filteredWebsites.chunked(3) }
 
     LazyColumn(
@@ -109,7 +117,75 @@ fun TvWebsitesScreen(
             }
         }
 
-        if (rows.isEmpty()) {
+        if (selectedCategory == null) {
+            if (streamingRows.isNotEmpty()) {
+                item(key = "section-streaming-header") {
+                    Text(
+                        text = "Streaming Sites (${streamingGroup.size})",
+                        color = StreamFlowColors.OnBackground,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                items(streamingRows.indices.toList(), key = { "stream-row-$it" }) { rowIndex ->
+                    val rowItems = streamingRows[rowIndex]
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRestorer(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        rowItems.forEach { website ->
+                            TvWebsiteCard(
+                                website = website,
+                                onClick = { onOpenWebsite(website) },
+                                onLongClick = { onShowWebsiteOptions(website) },
+                            )
+                        }
+                        if (rowIndex == streamingRows.lastIndex && rowItems.size < 3) {
+                            TvAddWebsiteCard(onClick = onAddWebsiteClick)
+                        }
+                    }
+                }
+                if (streamingRows.last().size == 3) {
+                    item(key = "websites-add-row") {
+                        TvAddWebsiteCard(onClick = onAddWebsiteClick)
+                    }
+                }
+            }
+            if (officialRows.isNotEmpty()) {
+                item(key = "section-official-header") {
+                    Text(
+                        text = "Official Platforms (${officialGroup.size})",
+                        color = StreamFlowColors.OnBackground,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                items(officialRows.indices.toList(), key = { "official-row-$it" }) { rowIndex ->
+                    val rowItems = officialRows[rowIndex]
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRestorer(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        rowItems.forEach { website ->
+                            TvWebsiteCard(
+                                website = website,
+                                onClick = { onOpenWebsite(website) },
+                                onLongClick = { onShowWebsiteOptions(website) },
+                            )
+                        }
+                    }
+                }
+            }
+            if (streamingRows.isEmpty() && officialRows.isEmpty()) {
+                item(key = "websites-empty-all") {
+                    TvAddWebsiteCard(onClick = onAddWebsiteClick)
+                }
+            }
+        } else if (rows.isEmpty()) {
             item(key = "websites-empty") {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text(
@@ -143,7 +219,7 @@ fun TvWebsitesScreen(
             }
 
             if (rows.last().size == 3) {
-                item(key = "websites-add-row") {
+                item(key = "websites-add-row-filtered") {
                     TvAddWebsiteCard(onClick = onAddWebsiteClick)
                 }
             }

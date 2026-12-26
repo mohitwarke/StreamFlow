@@ -52,8 +52,14 @@ data class StreamFlowUiState(
 
     val streamingWebsites: List<WebsiteItem>
         get() = websites.filter {
-            it.category == WebsiteCategory.STREAMING || it.category == WebsiteCategory.LIVE_TV
+            it.category == WebsiteCategory.STREAMING ||
+                it.category == WebsiteCategory.LIVE_TV ||
+                it.category == WebsiteCategory.ANIME ||
+                it.category == WebsiteCategory.CUSTOM
         }
+
+    val officialWebsites: List<WebsiteItem>
+        get() = websites.filter { it.category == WebsiteCategory.OFFICIAL }
 }
 
 private data class NativeCatalogSnapshot(
@@ -370,6 +376,18 @@ class StreamFlowViewModel(
                 "TV Performance Mode enabled (reduces GPU blur/animation load)"
             } else {
                 "TV Performance Mode disabled"
+            }
+        }
+    }
+
+    fun toggleLowRenderMode() {
+        viewModelScope.launch {
+            val next = !uiState.value.preferences.lowRenderMode
+            preferencesRepository.setLowRenderMode(next)
+            statusMessage.value = if (next) {
+                "Low Render Mode enabled (blocks third-party image bloat, lighter pages)"
+            } else {
+                "Low Render Mode disabled"
             }
         }
     }

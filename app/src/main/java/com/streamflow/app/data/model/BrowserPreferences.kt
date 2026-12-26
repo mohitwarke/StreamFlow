@@ -59,6 +59,7 @@ data class BrowserPreferences(
     val blockPopups: Boolean = true,
     val clearCacheOnExit: Boolean = false,
     val tvPerformanceMode: Boolean = true,
+    val lowRenderMode: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.AMOLED_BLACK,
     val defaultVideoQuality: DefaultVideoQuality = DefaultVideoQuality.AUTO,
     val preferredAudioLanguage: PreferredAudioLanguage = PreferredAudioLanguage.AUTO,

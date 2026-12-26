@@ -62,6 +62,14 @@ fun MobileWebsitesScreen(
     }
 
     val columns = if (LocalConfiguration.current.screenWidthDp >= 600) 3 else 2
+    val streamingGroup = androidx.compose.runtime.remember(filtered) {
+        filtered.filter { it.category != WebsiteCategory.OFFICIAL }
+    }
+    val officialGroup = androidx.compose.runtime.remember(filtered) {
+        filtered.filter { it.category == WebsiteCategory.OFFICIAL }
+    }
+    val streamingRows = androidx.compose.runtime.remember(streamingGroup, columns) { streamingGroup.chunked(columns) }
+    val officialRows = androidx.compose.runtime.remember(officialGroup, columns) { officialGroup.chunked(columns) }
     val rows = androidx.compose.runtime.remember(filtered, columns) { filtered.chunked(columns) }
 
     LazyColumn(
@@ -119,7 +127,70 @@ fun MobileWebsitesScreen(
             }
         }
 
-        if (rows.isEmpty()) {
+        if (selectedCategory == null && searchQuery.isBlank()) {
+            if (streamingRows.isNotEmpty()) {
+                item(key = "mobile-web-streaming-header") {
+                    Text(
+                        text = "Streaming Sites (${streamingGroup.size})",
+                        color = StreamFlowColors.OnBackground,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                items(streamingRows.indices.toList(), key = { "web-stream-row-$it" }) { rowIndex ->
+                    val rowItems = streamingRows[rowIndex]
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        rowItems.forEach { website ->
+                            MobileWebsiteCard(
+                                website = website,
+                                onOpen = { onOpenWebsite(website) },
+                                onToggleFavorite = { onToggleFavorite(website) },
+                                onEdit = { onEditWebsite(website) },
+                                onDelete = { onDeleteWebsite(website) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat(columns - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            if (officialRows.isNotEmpty()) {
+                item(key = "mobile-web-official-header") {
+                    Text(
+                        text = "Official Platforms (${officialGroup.size})",
+                        color = StreamFlowColors.OnBackground,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                items(officialRows.indices.toList(), key = { "web-official-row-$it" }) { rowIndex ->
+                    val rowItems = officialRows[rowIndex]
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        rowItems.forEach { website ->
+                            MobileWebsiteCard(
+                                website = website,
+                                onOpen = { onOpenWebsite(website) },
+                                onToggleFavorite = { onToggleFavorite(website) },
+                                onEdit = { onEditWebsite(website) },
+                                onDelete = { onDeleteWebsite(website) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat(columns - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        } else if (rows.isEmpty()) {
             item(key = "mobile-websites-empty") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(

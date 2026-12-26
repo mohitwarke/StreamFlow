@@ -150,6 +150,7 @@ fun NativeVideoPlayerScreen(
     initialPositionMs: Long = 0L,
     onProgressSaved: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     onOpenExternalPicker: () -> Unit,
+    onFallbackToWebPlayer: (() -> Unit)? = null,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -208,13 +209,13 @@ fun NativeVideoPlayerScreen(
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(20_000)
 
-        // Bounded buffer tuned for 2 GB RAM Android TV devices (Hisense A71F)
+        // Bounded buffer tuned for 2 GB RAM Android TV devices (Hisense A71F) with fast startup
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000,
-                35_000,
+                12_000,
+                30_000,
+                1_000,
                 2_000,
-                4_000,
             )
             .build()
 
@@ -857,6 +858,14 @@ fun NativeVideoPlayerScreen(
                                     exoPlayer.play()
                                 },
                             )
+                        }
+                        if (onFallbackToWebPlayer != null) {
+                            item {
+                                UniversalActionButton(
+                                    label = "Use Web Player",
+                                    onClick = onFallbackToWebPlayer,
+                                )
+                            }
                         }
                         item {
                             UniversalActionButton(

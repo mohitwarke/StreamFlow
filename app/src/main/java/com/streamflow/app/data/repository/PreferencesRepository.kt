@@ -24,6 +24,7 @@ interface PreferencesRepository {
     suspend fun setSubtitleTextScale(scale: SubtitleTextScale)
     suspend fun setSubtitleStylePreset(preset: SubtitleStylePreset)
     suspend fun setAutoLaunchNativePlayer(enabled: Boolean)
+    suspend fun setLowRenderMode(enabled: Boolean)
     suspend fun setTmdbApiKey(apiKey: String)
 }
 
@@ -75,6 +76,10 @@ class LocalPreferencesRepository(
 
     override suspend fun setAutoLaunchNativePlayer(enabled: Boolean) {
         dataStore.setAutoLaunchNativePlayer(enabled)
+    }
+
+    override suspend fun setLowRenderMode(enabled: Boolean) {
+        dataStore.setLowRenderMode(enabled)
     }
 
     override suspend fun setTmdbApiKey(apiKey: String) {

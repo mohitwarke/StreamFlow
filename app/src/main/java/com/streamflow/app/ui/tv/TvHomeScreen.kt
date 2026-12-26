@@ -48,12 +48,14 @@ fun TvHomeScreen(
     val recentlyVisited = uiState.recentlyVisited
     val favorites = uiState.favorites
     val streaming = uiState.streamingWebsites
+    val official = uiState.officialWebsites
 
     val firstRowKey = when {
         continueWatching.isNotEmpty() -> "continue"
         recentlyVisited.isNotEmpty() -> "recent"
         favorites.isNotEmpty() -> "favorites"
         streaming.isNotEmpty() -> "streaming"
+        official.isNotEmpty() -> "official"
         else -> "quick_add"
     }
 
@@ -157,7 +159,7 @@ fun TvHomeScreen(
         if (streaming.isNotEmpty()) {
             item(key = "carousel-streaming") {
                 WebsiteCarouselSection(
-                    title = "Streaming",
+                    title = "Streaming Sites",
                     websites = streaming,
                     onOpenWebsite = onOpenWebsite,
                     onShowWebsiteOptions = onShowWebsiteOptions,
@@ -166,7 +168,21 @@ fun TvHomeScreen(
                     initialFocusRequester = if (firstRowKey == "streaming") firstItemFocusRequester else null,
                 )
             }
-        } else {
+        }
+
+        if (official.isNotEmpty()) {
+            item(key = "carousel-official") {
+                WebsiteCarouselSection(
+                    title = "Official Platforms",
+                    websites = official,
+                    onOpenWebsite = onOpenWebsite,
+                    onShowWebsiteOptions = onShowWebsiteOptions,
+                    initialFocusRequester = if (firstRowKey == "official") firstItemFocusRequester else null,
+                )
+            }
+        }
+
+        if (streaming.isEmpty() && official.isEmpty()) {
             item(key = "carousel-quick-add") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(

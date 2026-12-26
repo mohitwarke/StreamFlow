@@ -231,6 +231,10 @@ private class FakePreferencesRepository : PreferencesRepository {
         prefs.value = prefs.value.copy(tvPerformanceMode = enabled)
     }
 
+    override suspend fun setLowRenderMode(enabled: Boolean) {
+        prefs.value = prefs.value.copy(lowRenderMode = enabled)
+    }
+
     override suspend fun setThemeMode(mode: AppThemeMode) {
         prefs.value = prefs.value.copy(themeMode = mode)
     }

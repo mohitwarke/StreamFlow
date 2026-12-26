@@ -8,7 +8,10 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -44,8 +47,12 @@ class WebViewEngine(
 
     private var isDestroyed = false
     private var lastRecordedUrl: String? = null
+    private var lastSpatialMoveMs = 0L
     private val performanceProfile = DevicePerformanceDetector.detect(context)
-    private val effectiveUserAgent = BrowserPolicy.userAgentFor(userAgentOverride ?: preferences.userAgentMode)
+    private val effectiveUserAgent = BrowserPolicy.userAgentFor(
+        userAgentOverride
+            ?: if (preferences.lowRenderMode) UserAgentMode.MOBILE else preferences.userAgentMode,
+    )
 
     val webView: WebView = WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
@@ -56,6 +63,8 @@ class WebViewEngine(
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
         // Prevent Android 9 from CPU-throttling the active video renderer on 2 GB RAM TVs.
         setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        overScrollMode = View.OVER_SCROLL_NEVER
+        scrollBarStyle = View.SCROLLBARS_OUTSIDE_OVERLAY
         isFocusable = true
         isFocusableInTouchMode = true
         configureSettings(this)
@@ -80,7 +89,7 @@ class WebViewEngine(
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = !preferences.blockPopups
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString = BrowserPolicy.userAgentFor(userAgentOverride ?: preferences.userAgentMode)
+            userAgentString = effectiveUserAgent
         }
 
         CookieManager.getInstance().apply {
@@ -124,6 +133,15 @@ class WebViewEngine(
                         }
                     }
                 }
+                // Low Render Mode: block third-party decorative/tracking images while keeping
+                // same-origin assets and known movie/anime poster CDNs intact.
+                if (preferences.lowRenderMode && request != null && !request.isForMainFrame) {
+                    val pageHost = runCatching { java.net.URI(_state.value.currentUrl).host }.getOrNull()
+                    if (AdBlockFilter.shouldBlockLowRenderImage(requestUrl, pageHost)) {
+                        return WebResourceResponse("image/png", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                }
+
                 if (ExternalPlayerLauncher.isDirectMediaUrl(requestUrl) && requestUrl != null) {
                     val reqHeaders = request?.requestHeaders.orEmpty()
                     val referer = reqHeaders["Referer"] ?: reqHeaders["referer"] ?: _state.value.currentUrl.takeIf { it.isNotBlank() }
@@ -334,6 +352,47 @@ class WebViewEngine(
                 return false
             }
 
+            override fun onJsAlert(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?,
+            ): Boolean {
+                if (preferences.blockPopups) {
+                    // Must call cancel() or WebView's JS thread will deadlock permanently.
+                    result?.cancel()
+                    return true
+                }
+                return super.onJsAlert(view, url, message, result)
+            }
+
+            override fun onJsConfirm(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?,
+            ): Boolean {
+                if (preferences.blockPopups) {
+                    result?.cancel()
+                    return true
+                }
+                return super.onJsConfirm(view, url, message, result)
+            }
+
+            override fun onJsPrompt(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult?,
+            ): Boolean {
+                if (preferences.blockPopups) {
+                    result?.cancel()
+                    return true
+                }
+                return super.onJsPrompt(view, url, message, defaultValue, result)
+            }
+
             override fun onPermissionRequest(request: PermissionRequest?) {
                 if (request == null) return
                 val origin = request.origin?.toString()
@@ -361,6 +420,8 @@ class WebViewEngine(
         val script = TvSpatialNavigationScript.buildInjectionScript(
             tvPerformanceMode = applyGpuSaver,
             aggressiveGpuSaver = applyGpuSaver && performanceProfile.aggressiveGpuSaver,
+            lowRenderMode = preferences.lowRenderMode,
+            blockPopups = preferences.blockPopups,
         )
         view.evaluateJavascript(script, null)
     }
@@ -448,6 +509,127 @@ class WebViewEngine(
         }
     }
 
+    override fun suspendWebMediaForNativePlayer(onSuspended: () -> Unit) {
+        if (isDestroyed) {
+            onSuspended()
+            return
+        }
+        // Immediately stop active network segment fetches and tear down HTML5 <video> + embedded
+        // player <iframe>s so Chromium releases its hardware MediaCodec and RAM before ExoPlayer starts.
+        webView.stopLoading()
+        val teardownJs = """
+            (function() {
+              try {
+                var media = document.querySelectorAll('video, audio');
+                for (var i = 0; i < media.length; i++) {
+                  var m = media[i];
+                  try { m.pause(); } catch (e) {}
+                  try { m.muted = true; } catch (e) {}
+                  try {
+                    var sources = m.querySelectorAll('source');
+                    for (var s = 0; s < sources.length; s++) sources[s].removeAttribute('src');
+                    m.removeAttribute('src');
+                    m.load();
+                  } catch (e) {}
+                }
+                var iframes = document.querySelectorAll('iframe');
+                for (var j = 0; j < iframes.length; j++) {
+                  var f = iframes[j];
+                  var src = f.getAttribute('src') || '';
+                  if (src && src !== 'about:blank') {
+                    f.setAttribute('data-sf-orig-src', src);
+                    f.setAttribute('src', 'about:blank');
+                  }
+                }
+              } catch (e) {}
+              return 'suspended';
+            })();
+        """.trimIndent()
+        var completed = false
+        val finishSuspend = {
+            if (!completed) {
+                completed = true
+                if (!isDestroyed) {
+                    webView.onPause()
+                    webView.pauseTimers()
+                    webView.visibility = View.GONE
+                }
+                onSuspended()
+            }
+        }
+        webView.evaluateJavascript(teardownJs) { finishSuspend() }
+        // Safety fallback in case the JS thread is busy so Native Player never hangs.
+        webView.postDelayed({ finishSuspend() }, 180L)
+    }
+
+    override fun stopWebMediaPermanently() {
+        if (isDestroyed) return
+        webView.stopLoading()
+        val teardownJs = """
+            (function() {
+              try {
+                var media = document.querySelectorAll('video, audio');
+                for (var i = 0; i < media.length; i++) {
+                  var m = media[i];
+                  try { m.pause(); } catch (e) {}
+                  try { m.muted = true; } catch (e) {}
+                  try {
+                    var sources = m.querySelectorAll('source');
+                    for (var s = 0; s < sources.length; s++) sources[s].removeAttribute('src');
+                    m.removeAttribute('src');
+                    m.load();
+                    m.setAttribute('data-sf-stopped', 'true');
+                    m.style.setProperty('display', 'none', 'important');
+                  } catch (e) {}
+                }
+                var iframes = document.querySelectorAll('iframe');
+                for (var j = 0; j < iframes.length; j++) {
+                  var f = iframes[j];
+                  try {
+                    f.removeAttribute('data-sf-orig-src');
+                    f.setAttribute('src', 'about:blank');
+                    f.setAttribute('data-sf-stopped', 'true');
+                    f.style.setProperty('display', 'none', 'important');
+                  } catch (e) {}
+                }
+                if (window.__streamFlowNav && window.__streamFlowNav.invalidateCache) {
+                  window.__streamFlowNav.invalidateCache();
+                }
+              } catch (e) {}
+              return 'stopped';
+            })();
+        """.trimIndent()
+        // Intentionally do NOT call webView.pauseTimers() here: resuming immediately afterward
+        // in resumeFromNativePlayer() would race with this async JS callback and freeze the SPA.
+        webView.evaluateJavascript(teardownJs, null)
+    }
+
+    override fun resumeFromNativePlayer(restoreEmbeddedPlayers: Boolean) {
+        if (isDestroyed) return
+        webView.visibility = View.VISIBLE
+        webView.resumeTimers()
+        webView.onResume()
+        if (restoreEmbeddedPlayers) {
+            val restoreJs = """
+                (function() {
+                  try {
+                    var iframes = document.querySelectorAll('iframe[data-sf-orig-src]');
+                    for (var i = 0; i < iframes.length; i++) {
+                      var f = iframes[i];
+                      var orig = f.getAttribute('data-sf-orig-src');
+                      if (orig) {
+                        f.setAttribute('src', orig);
+                        f.removeAttribute('data-sf-orig-src');
+                      }
+                    }
+                  } catch (e) {}
+                  return 'restored';
+                })();
+            """.trimIndent()
+            webView.evaluateJavascript(restoreJs, null)
+        }
+    }
+
     override fun exitFullscreen() {
         fullscreenController?.exitFullscreen()
         _state.update { it.copy(isFullscreenVideo = false) }
@@ -455,6 +637,9 @@ class WebViewEngine(
 
     override fun navigateSpatial(direction: SpatialDirection, onAtTopEdge: () -> Unit) {
         if (isDestroyed) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSpatialMoveMs < 60L) return
+        lastSpatialMoveMs = now
         val script = "window.__streamFlowNav ? window.__streamFlowNav.move('${direction.jsName}') : 'uninstalled';"
         webView.evaluateJavascript(script) { rawResult ->
             val cleaned = rawResult?.trim('"')
@@ -469,10 +654,49 @@ class WebViewEngine(
         webView.evaluateJavascript(
             "window.__streamFlowNav && window.__streamFlowNav.activate();",
         ) { rawResult ->
-            if (rawResult?.trim('"') == "input_focused") {
-                webView.requestFocus()
+            val cleaned = rawResult?.trim('"').orEmpty()
+            if (cleaned.startsWith("input_focused")) {
+                showSoftKeyboardForWebInput(cleaned)
             }
         }
+    }
+
+    private fun showSoftKeyboardForWebInput(resultToken: String) {
+        if (isDestroyed) return
+        webView.requestFocus(View.FOCUS_FORWARD)
+        webView.requestFocusFromTouch()
+
+        val imm = webView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        imm.restartInput(webView)
+        val opened = imm.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT)
+        if (opened) return
+
+        val parts = resultToken.split(":")
+        val cssX = parts.getOrNull(1)?.toFloatOrNull()
+        val cssY = parts.getOrNull(2)?.toFloatOrNull()
+        val density = webView.resources.displayMetrics.density.coerceAtLeast(1f)
+
+        fun performTapAt(cx: Float, cy: Float) {
+            val vx = cx.coerceIn(8f, (webView.width - 8).coerceAtLeast(16).toFloat())
+            val vy = cy.coerceIn(8f, (webView.height - 8).coerceAtLeast(16).toFloat())
+            dispatchNativeTap(vx, vy)
+        }
+
+        // Only synthesize a native tap if SHOW_IMPLICIT was rejected (avoids toggling overlays closed).
+        if (cssX != null && cssY != null && webView.width > 0 && webView.height > 0) {
+            performTapAt(cssX * density, cssY * density)
+        }
+        webView.postDelayed({
+            if (isDestroyed) return@postDelayed
+            if (!imm.isActive(webView)) {
+                webView.requestFocus()
+                imm.restartInput(webView)
+            }
+            if (!imm.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT)) {
+                @Suppress("DEPRECATION")
+                imm.showSoftInput(webView, InputMethodManager.SHOW_FORCED)
+            }
+        }, 160L)
     }
 
     override fun hideSpatialFocusRing() {
@@ -584,6 +808,7 @@ class WebViewEngine(
         runCatching { CookieManager.getInstance().flush() }
 
         runCatching {
+            webView.resumeTimers()
             webView.stopLoading()
             if (preferences.clearCacheOnExit) {
                 webView.clearCache(true)
