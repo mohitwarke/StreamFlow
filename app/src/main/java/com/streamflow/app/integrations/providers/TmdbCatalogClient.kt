@@ -1,6 +1,7 @@
 package com.streamflow.app.integrations.providers
 
 import com.streamflow.app.integrations.core.ContentType
+import com.streamflow.app.integrations.core.ImdbIdParser
 import com.streamflow.app.integrations.core.StreamContent
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -14,6 +15,53 @@ import org.json.JSONObject
 data class TmdbFetchResult(
     val items: List<StreamContent>,
     val errorMessage: String? = null,
+)
+
+data class TmdbExternalIds(
+    val imdbId: String? = null,
+    val tvdbId: Int? = null,
+)
+
+data class TmdbCastMember(
+    val name: String,
+    val character: String?,
+)
+
+data class TmdbSeasonSummary(
+    val seasonNumber: Int,
+    val name: String,
+    val episodeCount: Int,
+    val airDate: String?,
+    val posterUrl: String?,
+)
+
+data class TmdbEpisodeDetails(
+    val episodeNumber: Int,
+    val seasonNumber: Int,
+    val name: String,
+    val overview: String?,
+    val airDate: String?,
+    val stillUrl: String?,
+    val runtimeMinutes: Int?,
+    val voteAverage: Double?,
+)
+
+data class TmdbContentDetails(
+    val tmdbId: Int,
+    val imdbId: String?,
+    val title: String,
+    val contentType: ContentType,
+    val overview: String?,
+    val posterUrl: String?,
+    val backdropUrl: String?,
+    val releaseYear: Int?,
+    val runtimeMinutes: Int?,
+    val voteAverage: Double?,
+    val genres: List<String>,
+    val cast: List<TmdbCastMember>,
+    val directorsOrCreators: List<String>,
+    val seasons: List<TmdbSeasonSummary> = emptyList(),
+    val trailerUrl: String? = null,
 )
 
 /**
@@ -155,6 +203,306 @@ object TmdbCatalogClient {
             }
         }
         return fallbackKey?.let { "https://www.youtube.com/watch?v=$it" }
+    }
+
+    suspend fun fetchExternalIds(
+        apiKey: String,
+        tmdbId: Int,
+        contentType: ContentType,
+    ): TmdbExternalIds? {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty() || tmdbId <= 0) return null
+        val typeSegment = if (contentType == ContentType.SERIES || contentType == ContentType.EPISODE) "tv" else "movie"
+        val (json, _) = getJson("$API_BASE/$typeSegment/$tmdbId/external_ids", cleanKey)
+        return json?.let { parseExternalIdsJson(it) }
+    }
+
+    suspend fun findByImdbId(
+        apiKey: String,
+        imdbId: String,
+    ): StreamContent? {
+        val cleanKey = apiKey.trim()
+        val normalized = ImdbIdParser.normalize(imdbId) ?: return null
+        if (cleanKey.isEmpty()) return null
+        val (json, _) = getJson("$API_BASE/find/$normalized?external_source=imdb_id&language=en-US", cleanKey)
+        return json?.let { parseFindByImdbJson(it, normalized) }
+    }
+
+    suspend fun fetchMovieDetails(
+        apiKey: String,
+        tmdbId: Int,
+    ): TmdbContentDetails? {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty() || tmdbId <= 0) return null
+        val (json, _) = getJson(
+            "$API_BASE/movie/$tmdbId?language=en-US&append_to_response=external_ids,credits,videos",
+            cleanKey,
+        )
+        return json?.let { parseMovieDetailsJson(it) }
+    }
+
+    suspend fun fetchTvDetails(
+        apiKey: String,
+        tmdbId: Int,
+    ): TmdbContentDetails? {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty() || tmdbId <= 0) return null
+        val (json, _) = getJson(
+            "$API_BASE/tv/$tmdbId?language=en-US&append_to_response=external_ids,credits,videos",
+            cleanKey,
+        )
+        return json?.let { parseTvDetailsJson(it) }
+    }
+
+    suspend fun fetchTvSeasonEpisodes(
+        apiKey: String,
+        tmdbId: Int,
+        seasonNumber: Int,
+    ): List<TmdbEpisodeDetails> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty() || tmdbId <= 0 || seasonNumber < 0) return emptyList()
+        val (json, _) = getJson("$API_BASE/tv/$tmdbId/season/$seasonNumber?language=en-US", cleanKey)
+        return json?.let { parseSeasonEpisodesJson(it, seasonNumber) } ?: emptyList()
+    }
+
+    internal fun parseExternalIdsJson(rawJson: String): TmdbExternalIds? {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val imdb = ImdbIdParser.normalize(root.optString("imdb_id"))
+        val tvdb = root.optInt("tvdb_id", -1).takeIf { it > 0 }
+        return TmdbExternalIds(imdbId = imdb, tvdbId = tvdb)
+    }
+
+    internal fun parseFindByImdbJson(rawJson: String, imdbId: String): StreamContent? {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val normalizedImdb = ImdbIdParser.normalize(imdbId) ?: imdbId
+        val movieResults = root.optJSONArray("movie_results")
+        if (movieResults != null && movieResults.length() > 0) {
+            val obj = movieResults.optJSONObject(0)
+            if (obj != null) {
+                return parseSingleResultObject(obj, "IMDb Lookup", ContentType.MOVIE)?.copy(imdbId = normalizedImdb)
+            }
+        }
+        val tvResults = root.optJSONArray("tv_results")
+        if (tvResults != null && tvResults.length() > 0) {
+            val obj = tvResults.optJSONObject(0)
+            if (obj != null) {
+                return parseSingleResultObject(obj, "IMDb Lookup", ContentType.SERIES)?.copy(imdbId = normalizedImdb)
+            }
+        }
+        return null
+    }
+
+    internal fun parseMovieDetailsJson(rawJson: String): TmdbContentDetails? {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val idNum = root.optInt("id", -1).takeIf { it > 0 } ?: return null
+        val title = root.optString("title").ifBlank { root.optString("original_title") }.trim()
+        if (title.isEmpty()) return null
+        val extObj = root.optJSONObject("external_ids")
+        val imdbId = ImdbIdParser.normalize(root.optString("imdb_id"))
+            ?: ImdbIdParser.normalize(extObj?.optString("imdb_id"))
+        val posterPath = root.optString("poster_path").takeIf { it.isNotBlank() && it != "null" }
+        val backdropPath = root.optString("backdrop_path").takeIf { it.isNotBlank() && it != "null" }
+        val year = root.optString("release_date").take(4).toIntOrNull()
+        val runtime = root.optInt("runtime", -1).takeIf { it > 0 }
+        val voteAvg = root.optDouble("vote_average", 0.0).takeIf { it > 0.0 }
+        val genres = parseGenres(root)
+        val (cast, directors) = parseCredits(root, isTv = false)
+        val trailerUrl = root.optJSONObject("videos")?.let { parseYoutubeTrailerUrl(it.toString()) }
+
+        return TmdbContentDetails(
+            tmdbId = idNum,
+            imdbId = imdbId,
+            title = title,
+            contentType = ContentType.MOVIE,
+            overview = root.optString("overview").takeIf { it.isNotBlank() },
+            posterUrl = posterPath?.let { "$POSTER_BASE$it" },
+            backdropUrl = backdropPath?.let { "$BACKDROP_BASE$it" },
+            releaseYear = year,
+            runtimeMinutes = runtime,
+            voteAverage = voteAvg,
+            genres = genres,
+            cast = cast,
+            directorsOrCreators = directors,
+            trailerUrl = trailerUrl,
+        )
+    }
+
+    internal fun parseTvDetailsJson(rawJson: String): TmdbContentDetails? {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val idNum = root.optInt("id", -1).takeIf { it > 0 } ?: return null
+        val title = root.optString("name").ifBlank { root.optString("original_name") }.trim()
+        if (title.isEmpty()) return null
+        val extObj = root.optJSONObject("external_ids")
+        val imdbId = ImdbIdParser.normalize(extObj?.optString("imdb_id"))
+        val posterPath = root.optString("poster_path").takeIf { it.isNotBlank() && it != "null" }
+        val backdropPath = root.optString("backdrop_path").takeIf { it.isNotBlank() && it != "null" }
+        val year = root.optString("first_air_date").take(4).toIntOrNull()
+        val epRuntimes = root.optJSONArray("episode_run_time")
+        val runtime = if (epRuntimes != null && epRuntimes.length() > 0) {
+            epRuntimes.optInt(0, -1).takeIf { it > 0 }
+        } else {
+            null
+        }
+        val voteAvg = root.optDouble("vote_average", 0.0).takeIf { it > 0.0 }
+        val genres = parseGenres(root)
+        val (cast, creators) = parseCredits(root, isTv = true)
+        val trailerUrl = root.optJSONObject("videos")?.let { parseYoutubeTrailerUrl(it.toString()) }
+
+        val seasons = mutableListOf<TmdbSeasonSummary>()
+        val seasonsArray = root.optJSONArray("seasons")
+        if (seasonsArray != null) {
+            for (i in 0 until seasonsArray.length()) {
+                val sObj = seasonsArray.optJSONObject(i) ?: continue
+                val seasonNum = sObj.optInt("season_number", -1)
+                if (seasonNum <= 0) continue
+                val epCount = sObj.optInt("episode_count", 0)
+                val sPoster = sObj.optString("poster_path").takeIf { it.isNotBlank() && it != "null" }
+                seasons.add(
+                    TmdbSeasonSummary(
+                        seasonNumber = seasonNum,
+                        name = sObj.optString("name").ifBlank { "Season $seasonNum" },
+                        episodeCount = epCount,
+                        airDate = sObj.optString("air_date").takeIf { it.isNotBlank() },
+                        posterUrl = sPoster?.let { "$POSTER_BASE$it" },
+                    ),
+                )
+            }
+        }
+
+        return TmdbContentDetails(
+            tmdbId = idNum,
+            imdbId = imdbId,
+            title = title,
+            contentType = ContentType.SERIES,
+            overview = root.optString("overview").takeIf { it.isNotBlank() },
+            posterUrl = posterPath?.let { "$POSTER_BASE$it" },
+            backdropUrl = backdropPath?.let { "$BACKDROP_BASE$it" },
+            releaseYear = year,
+            runtimeMinutes = runtime,
+            voteAverage = voteAvg,
+            genres = genres,
+            cast = cast,
+            directorsOrCreators = creators,
+            seasons = seasons,
+            trailerUrl = trailerUrl,
+        )
+    }
+
+    internal fun parseSeasonEpisodesJson(
+        rawJson: String,
+        fallbackSeasonNumber: Int,
+    ): List<TmdbEpisodeDetails> {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val array = root.optJSONArray("episodes") ?: return emptyList()
+        val list = mutableListOf<TmdbEpisodeDetails>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val epNum = obj.optInt("episode_number", -1)
+            if (epNum <= 0) continue
+            val seasonNum = obj.optInt("season_number", fallbackSeasonNumber)
+            val stillPath = obj.optString("still_path").takeIf { it.isNotBlank() && it != "null" }
+            val runtime = obj.optInt("runtime", -1).takeIf { it > 0 }
+            val voteAvg = obj.optDouble("vote_average", 0.0).takeIf { it > 0.0 }
+            list.add(
+                TmdbEpisodeDetails(
+                    episodeNumber = epNum,
+                    seasonNumber = seasonNum,
+                    name = obj.optString("name").ifBlank { "Episode $epNum" },
+                    overview = obj.optString("overview").takeIf { it.isNotBlank() },
+                    airDate = obj.optString("air_date").takeIf { it.isNotBlank() },
+                    stillUrl = stillPath?.let { "$POSTER_BASE$it" },
+                    runtimeMinutes = runtime,
+                    voteAverage = voteAvg,
+                ),
+            )
+        }
+        return list
+    }
+
+    private fun parseSingleResultObject(
+        obj: JSONObject,
+        category: String,
+        resolvedType: ContentType,
+    ): StreamContent? {
+        val idNum = obj.optInt("id", -1)
+        if (idNum <= 0) return null
+        val title = obj.optString("title").ifBlank { obj.optString("name") }.trim()
+        if (title.isEmpty()) return null
+        val posterPath = obj.optString("poster_path").takeIf { it.isNotBlank() && it != "null" }
+        val backdropPath = obj.optString("backdrop_path").takeIf { it.isNotBlank() && it != "null" }
+        val overview = obj.optString("overview").takeIf { it.isNotBlank() }
+        val dateStr = obj.optString("release_date").ifBlank { obj.optString("first_air_date") }
+        val year = dateStr.take(4).toIntOrNull()
+        val voteAvg = obj.optDouble("vote_average", 0.0).takeIf { it > 0.0 }
+        return StreamContent(
+            id = "tmdb-${resolvedType.name.lowercase()}-$idNum",
+            title = title,
+            posterUrl = posterPath?.let { "$POSTER_BASE$it" },
+            backdropUrl = backdropPath?.let { "$BACKDROP_BASE$it" },
+            description = overview,
+            contentType = resolvedType,
+            sourceId = "tmdb",
+            sourceName = "TMDB",
+            category = category,
+            releaseYear = year,
+            rating = voteAvg,
+            tmdbId = idNum,
+            streamUrl = null,
+        )
+    }
+
+    private fun parseGenres(root: JSONObject): List<String> {
+        val arr = root.optJSONArray("genres") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val name = arr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                if (name.isNotEmpty()) add(name)
+            }
+        }
+    }
+
+    private fun parseCredits(root: JSONObject, isTv: Boolean): Pair<List<TmdbCastMember>, List<String>> {
+        val credits = root.optJSONObject("credits")
+        val castList = mutableListOf<TmdbCastMember>()
+        val castArr = credits?.optJSONArray("cast")
+        if (castArr != null) {
+            val count = minOf(castArr.length(), 10)
+            for (i in 0 until count) {
+                val c = castArr.optJSONObject(i) ?: continue
+                val name = c.optString("name").trim()
+                if (name.isNotEmpty()) {
+                    castList.add(
+                        TmdbCastMember(
+                            name = name,
+                            character = c.optString("character").takeIf { it.isNotBlank() },
+                        ),
+                    )
+                }
+            }
+        }
+
+        val directorsOrCreators = mutableListOf<String>()
+        if (isTv) {
+            val createdBy = root.optJSONArray("created_by")
+            if (createdBy != null) {
+                for (i in 0 until minOf(createdBy.length(), 5)) {
+                    val name = createdBy.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                    if (name.isNotEmpty()) directorsOrCreators.add(name)
+                }
+            }
+        } else {
+            val crewArr = credits?.optJSONArray("crew")
+            if (crewArr != null) {
+                for (i in 0 until crewArr.length()) {
+                    val c = crewArr.optJSONObject(i) ?: continue
+                    if (c.optString("job").equals("Director", ignoreCase = true)) {
+                        val name = c.optString("name").trim()
+                        if (name.isNotEmpty()) directorsOrCreators.add(name)
+                    }
+                }
+            }
+        }
+        return castList to directorsOrCreators.distinct()
     }
 
     private suspend fun fetchEndpoint(

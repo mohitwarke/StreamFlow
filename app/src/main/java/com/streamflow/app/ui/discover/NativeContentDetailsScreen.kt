@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +52,8 @@ import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.embeds.EmbedProvider
 import com.streamflow.app.integrations.embeds.EmbedProviderRegistry
+import com.streamflow.app.integrations.providers.TmdbContentDetails
+import com.streamflow.app.integrations.providers.TmdbEpisodeDetails
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.theme.StreamFlowColors
@@ -63,6 +66,8 @@ fun NativeContentDetailsScreen(
     onPlay: () -> Unit,
     onWatchTrailer: () -> Unit,
     onLaunchEmbed: (provider: EmbedProvider, season: Int, episode: Int) -> Unit = { _, _, _ -> },
+    onLoadDetails: suspend (StreamContent) -> TmdbContentDetails? = { null },
+    onLoadSeasonEpisodes: suspend (tmdbId: Int, seasonNumber: Int) -> List<TmdbEpisodeDetails> = { _, _ -> emptyList() },
     onOpenWebsite: (WebsiteItem) -> Unit,
     onToggleWatchlist: () -> Unit,
     onBack: () -> Unit,
@@ -75,13 +80,45 @@ fun NativeContentDetailsScreen(
 
     BackHandler(onBack = onBack)
 
-    val heroImageUrl = content.backdropUrl ?: content.posterUrl
-    val hasDirectStream = !content.streamUrl.isNullOrBlank()
-    val embedProviders = remember(content.id, content.tmdbId, content.imdbId, content.contentType) {
-        EmbedProviderRegistry.forContent(content)
+    var richDetails by remember(content.id) { mutableStateOf<TmdbContentDetails?>(null) }
+    var episodes by remember(content.id) { mutableStateOf<List<TmdbEpisodeDetails>>(emptyList()) }
+
+    LaunchedEffect(content.id) {
+        richDetails = onLoadDetails(content)
     }
-    var selectedSeason by remember(content.id) { mutableIntStateOf(1) }
-    var selectedEpisode by remember(content.id) { mutableIntStateOf(1) }
+
+    val effectiveImdbId = content.imdbId ?: richDetails?.imdbId
+    val effectiveTmdbId = content.tmdbId ?: richDetails?.tmdbId
+    val effectiveContent = remember(content, richDetails) {
+        content.copy(
+            imdbId = effectiveImdbId,
+            tmdbId = effectiveTmdbId,
+            backdropUrl = content.backdropUrl ?: richDetails?.backdropUrl,
+            posterUrl = content.posterUrl ?: richDetails?.posterUrl,
+            description = content.description ?: richDetails?.overview,
+            releaseYear = content.releaseYear ?: richDetails?.releaseYear,
+            runtimeMinutes = content.runtimeMinutes ?: richDetails?.runtimeMinutes,
+            rating = content.rating ?: richDetails?.voteAverage,
+            genres = content.genres.ifEmpty { richDetails?.genres.orEmpty() },
+        )
+    }
+
+    val heroImageUrl = effectiveContent.backdropUrl ?: effectiveContent.posterUrl
+    val hasDirectStream = !effectiveContent.streamUrl.isNullOrBlank()
+    val embedProviders = remember(effectiveContent.id, effectiveContent.tmdbId, effectiveContent.imdbId, effectiveContent.contentType) {
+        EmbedProviderRegistry.forContent(effectiveContent)
+    }
+    var selectedSeason by remember(content.id) { mutableIntStateOf(content.seasonNumber ?: 1) }
+    var selectedEpisode by remember(content.id) { mutableIntStateOf(content.episodeNumber ?: 1) }
+
+    LaunchedEffect(effectiveTmdbId, selectedSeason, effectiveContent.contentType) {
+        val tmdbId = effectiveTmdbId
+        if (tmdbId != null && (effectiveContent.contentType == ContentType.SERIES || effectiveContent.contentType == ContentType.EPISODE)) {
+            episodes = onLoadSeasonEpisodes(tmdbId, selectedSeason)
+        } else {
+            episodes = emptyList()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -150,7 +187,7 @@ fun NativeContentDetailsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = content.title,
+                text = effectiveContent.title,
                 color = StreamFlowColors.OnBackground,
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Bold,
@@ -158,24 +195,51 @@ fun NativeContentDetailsScreen(
 
             Text(
                 text = listOfNotNull(
-                    content.rating?.let { "★ %.1f".format(it) },
-                    content.contentType.label,
-                    content.category,
-                    content.releaseYear?.toString(),
-                    if (hasDirectStream) "Native ExoPlayer" else "TMDB Catalog",
+                    effectiveContent.rating?.let { "TMDB ★ %.1f".format(it) },
+                    effectiveContent.imdbRating?.let { "IMDb ★ %.1f".format(it) },
+                    effectiveContent.contentType.label,
+                    effectiveContent.releaseYear?.toString(),
+                    effectiveContent.runtimeMinutes?.let { "${it}m" },
+                    effectiveContent.genres.takeIf { it.isNotEmpty() }?.joinToString(", "),
+                    if (hasDirectStream) "Native ExoPlayer" else effectiveContent.sourceName,
                 ).joinToString("  •  "),
                 color = StreamFlowColors.Primary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
             )
 
-            if (!content.description.isNullOrBlank()) {
+            if (!effectiveContent.description.isNullOrBlank()) {
                 Text(
-                    text = content.description,
+                    text = effectiveContent.description,
                     color = StreamFlowColors.OnSurface,
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
                 )
+            }
+
+            val castNames = richDetails?.cast?.take(6)?.joinToString(", ") { it.name }
+            val directorNames = richDetails?.directorsOrCreators?.joinToString(", ")
+            if (!directorNames.isNullOrBlank() || !castNames.isNullOrBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!directorNames.isNullOrBlank()) {
+                        Text(
+                            text = if (effectiveContent.contentType == ContentType.SERIES) {
+                                "Creators: $directorNames"
+                            } else {
+                                "Director: $directorNames"
+                            },
+                            color = StreamFlowColors.Muted,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    if (!castNames.isNullOrBlank()) {
+                        Text(
+                            text = "Cast: $castNames",
+                            color = StreamFlowColors.Muted,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
             }
 
             Row(
@@ -227,30 +291,71 @@ fun NativeContentDetailsScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    if (content.contentType == ContentType.SERIES) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            item {
-                                UniversalActionButton(
-                                    label = "S−",
-                                    onClick = { if (selectedSeason > 1) selectedSeason-- },
-                                )
+                    if (effectiveContent.contentType == ContentType.SERIES || effectiveContent.contentType == ContentType.EPISODE) {
+                        val seasons = richDetails?.seasons.orEmpty()
+                        if (seasons.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(seasons, key = { it.seasonNumber }) { season ->
+                                    UniversalActionButton(
+                                        label = season.name,
+                                        isHighlighted = season.seasonNumber == selectedSeason,
+                                        onClick = {
+                                            selectedSeason = season.seasonNumber
+                                            selectedEpisode = 1
+                                        },
+                                    )
+                                }
                             }
-                            item {
-                                UniversalActionButton(
-                                    label = "S$selectedSeason +",
-                                    onClick = { selectedSeason++ },
-                                )
+                        } else {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item {
+                                    UniversalActionButton(
+                                        label = "S−",
+                                        onClick = { if (selectedSeason > 1) selectedSeason-- },
+                                    )
+                                }
+                                item {
+                                    UniversalActionButton(
+                                        label = "S$selectedSeason +",
+                                        onClick = { selectedSeason++ },
+                                    )
+                                }
+                                item {
+                                    UniversalActionButton(
+                                        label = "E−",
+                                        onClick = { if (selectedEpisode > 1) selectedEpisode-- },
+                                    )
+                                }
+                                item {
+                                    UniversalActionButton(
+                                        label = "E$selectedEpisode +",
+                                        onClick = { selectedEpisode++ },
+                                    )
+                                }
                             }
-                            item {
-                                UniversalActionButton(
-                                    label = "E−",
-                                    onClick = { if (selectedEpisode > 1) selectedEpisode-- },
-                                )
+                        }
+
+                        if (episodes.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(episodes, key = { it.episodeNumber }) { ep ->
+                                    UniversalActionButton(
+                                        label = "E${ep.episodeNumber}: ${ep.name}",
+                                        isHighlighted = ep.episodeNumber == selectedEpisode,
+                                        onClick = { selectedEpisode = ep.episodeNumber },
+                                    )
+                                }
                             }
-                            item {
-                                UniversalActionButton(
-                                    label = "E$selectedEpisode +",
-                                    onClick = { selectedEpisode++ },
+                            val currentEp = episodes.find { it.episodeNumber == selectedEpisode }
+                            if (currentEp != null && !currentEp.overview.isNullOrBlank()) {
+                                Text(
+                                    text = listOfNotNull(
+                                        "S${currentEp.seasonNumber}E${currentEp.episodeNumber} — ${currentEp.name}",
+                                        currentEp.airDate,
+                                        currentEp.runtimeMinutes?.let { "${it}m" },
+                                    ).joinToString(" • ") + "\n" + currentEp.overview,
+                                    color = StreamFlowColors.Muted,
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
                                 )
                             }
                         }

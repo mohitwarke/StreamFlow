@@ -50,6 +50,7 @@ import com.streamflow.app.feature.home.StreamFlowViewModel
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.embeds.EmbedRequest
 import com.streamflow.app.integrations.embeds.EmbedUrlResolver
+import com.streamflow.app.playback.PlaybackResult
 import com.streamflow.app.player.NativeVideoPlayerScreen
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
@@ -170,19 +171,14 @@ fun MobileAppRoot() {
             isInWatchlist = isSaved,
             savedWebsites = uiState.websites,
             onPlay = {
-                val url = content.streamUrl
-                if (url.isNullOrBlank()) {
-                    viewModel.postStatusMessage("No playable stream URL for ${content.title}")
-                } else {
-                    scope.launch {
-                        directPlaybackResumeMs = viewModel.getSavedResumePositionMs(url)
-                        activeDirectPlayback = content to DetectedMediaStream(
-                            url = url,
-                            refererUrl = null,
-                            originUrl = null,
-                            cookieHeader = null,
-                            userAgent = BrowserPolicy.userAgentFor(uiState.preferences.userAgentMode),
-                        )
+                scope.launch {
+                    when (val res = viewModel.resolveDirectPlayback(content)) {
+                        is PlaybackResult.NativeStream -> {
+                            directPlaybackResumeMs = res.resumePositionMs
+                            activeDirectPlayback = content to res.stream
+                        }
+                        is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
+                        is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
                     }
                 }
             },
@@ -202,28 +198,19 @@ fun MobileAppRoot() {
                 }
             },
             onLaunchEmbed = { provider, season, episode ->
-                val url = EmbedUrlResolver.resolve(
-                    provider = provider,
-                    request = EmbedRequest(
-                        contentType = content.contentType,
-                        tmdbId = content.tmdbId,
-                        imdbId = content.imdbId,
-                        season = season,
-                        episode = episode,
-                    ),
-                )
-                if (url != null) {
-                    activeBrowserRequest = BrowserLaunchRequest(
-                        websiteId = null,
-                        title = "${content.title} — ${provider.name}",
-                        url = url,
-                        renderMode = provider.renderMode,
-                        isEmbedPlayer = true,
-                    )
-                } else {
-                    viewModel.postStatusMessage("${provider.name} is unavailable for ${content.title}")
+                scope.launch {
+                    when (val res = viewModel.resolveEmbedPlayback(content, provider, season, episode)) {
+                        is PlaybackResult.NativeStream -> {
+                            directPlaybackResumeMs = res.resumePositionMs
+                            activeDirectPlayback = content to res.stream
+                        }
+                        is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
+                        is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
+                    }
                 }
             },
+            onLoadDetails = { item -> viewModel.fetchContentDetails(item) },
+            onLoadSeasonEpisodes = { tmdbId, seasonNum -> viewModel.fetchSeasonEpisodes(tmdbId, seasonNum) },
             onOpenWebsite = { site ->
                 selectedNativeContent = null
                 viewModel.recordVisit(site)

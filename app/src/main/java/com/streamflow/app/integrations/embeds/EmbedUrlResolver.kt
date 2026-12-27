@@ -19,7 +19,7 @@ object EmbedUrlResolver {
 
         val template = when (request.contentType) {
             ContentType.MOVIE -> provider.movieTemplate
-            ContentType.SERIES -> provider.tvTemplate
+            ContentType.SERIES, ContentType.EPISODE -> provider.tvTemplate
             ContentType.LIVE_CHANNEL -> return null
         }
 

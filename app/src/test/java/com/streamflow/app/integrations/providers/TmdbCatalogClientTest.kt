@@ -74,4 +74,73 @@ class TmdbCatalogClientTest {
         )
         assertNull(TmdbCatalogClient.parseYoutubeTrailerUrl("""{"results":[]}"""))
     }
+
+    @Test
+    fun parsesExternalIdsAndFindByImdb() {
+        val extJson = """{"imdb_id":"tt1375666","tvdb_id":null}"""
+        val ext = TmdbCatalogClient.parseExternalIdsJson(extJson)
+        assertEquals("tt1375666", ext?.imdbId)
+        assertNull(ext?.tvdbId)
+
+        val findJson = """
+            {
+              "movie_results": [
+                {
+                  "id": 27205,
+                  "title": "Inception",
+                  "release_date": "2010-07-16",
+                  "vote_average": 8.4
+                }
+              ],
+              "tv_results": []
+            }
+        """.trimIndent()
+        val found = TmdbCatalogClient.parseFindByImdbJson(findJson, "tt1375666")
+        assertEquals(27205, found?.tmdbId)
+        assertEquals("tt1375666", found?.imdbId)
+        assertEquals("Inception", found?.title)
+    }
+
+    @Test
+    fun parsesTvDetailsAndSeasonEpisodes() {
+        val tvJson = """
+            {
+              "id": 1396,
+              "name": "Breaking Bad",
+              "first_air_date": "2008-01-20",
+              "vote_average": 8.9,
+              "genres": [{"name": "Drama"}, {"name": "Crime"}],
+              "external_ids": {"imdb_id": "tt0903747"},
+              "seasons": [
+                {"season_number": 0, "name": "Specials", "episode_count": 5},
+                {"season_number": 1, "name": "Season 1", "episode_count": 7, "air_date": "2008-01-20"}
+              ]
+            }
+        """.trimIndent()
+        val details = TmdbCatalogClient.parseTvDetailsJson(tvJson)
+        assertEquals("tt0903747", details?.imdbId)
+        assertEquals(listOf("Drama", "Crime"), details?.genres)
+        assertEquals(1, details?.seasons?.size)
+        assertEquals(1, details?.seasons?.first()?.seasonNumber)
+
+        val seasonJson = """
+            {
+              "episodes": [
+                {
+                  "episode_number": 1,
+                  "season_number": 1,
+                  "name": "Pilot",
+                  "overview": "Walter White turns 50.",
+                  "air_date": "2008-01-20",
+                  "runtime": 58,
+                  "vote_average": 8.3
+                }
+              ]
+            }
+        """.trimIndent()
+        val episodes = TmdbCatalogClient.parseSeasonEpisodesJson(seasonJson, 1)
+        assertEquals(1, episodes.size)
+        assertEquals("Pilot", episodes[0].name)
+        assertEquals(58, episodes[0].runtimeMinutes)
+    }
 }

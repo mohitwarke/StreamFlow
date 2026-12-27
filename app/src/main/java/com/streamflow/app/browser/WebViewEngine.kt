@@ -48,6 +48,7 @@ class WebViewEngine(
     private var isDestroyed = false
     private var lastRecordedUrl: String? = null
     private var lastSpatialMoveMs = 0L
+    private val mediaObserver = MediaRequestObserver()
     private val performanceProfile = DevicePerformanceDetector.detect(context)
     private val effectiveUserAgent = BrowserPolicy.userAgentFor(
         userAgentOverride
@@ -119,20 +120,6 @@ class WebViewEngine(
                         )
                     }
                 }
-                val detectedSub = ExternalPlayerLauncher.detectSubtitleTrack(requestUrl)
-                if (detectedSub != null) {
-                    _state.update { current ->
-                        if (current.detectedSubtitles.any { it.url == detectedSub.url }) {
-                            current
-                        } else {
-                            val updatedSubs = current.detectedSubtitles + detectedSub
-                            current.copy(
-                                detectedSubtitles = updatedSubs,
-                                detectedMediaStream = current.detectedMediaStream?.copy(subtitleTracks = updatedSubs),
-                            )
-                        }
-                    }
-                }
                 // Low Render Mode: block third-party decorative/tracking images while keeping
                 // same-origin assets and known movie/anime poster CDNs intact.
                 if (preferences.lowRenderMode && request != null && !request.isForMainFrame) {
@@ -142,34 +129,18 @@ class WebViewEngine(
                     }
                 }
 
-                val reqHeaders = request?.requestHeaders.orEmpty()
-                val acceptHeader = (reqHeaders["Accept"] ?: reqHeaders["accept"]).orEmpty().lowercase()
-                val isMediaAccept = acceptHeader.contains("mpegurl") || acceptHeader.contains("dash+xml")
-                if ((ExternalPlayerLauncher.isDirectMediaUrl(requestUrl) || isMediaAccept) && requestUrl != null) {
-                    val referer = reqHeaders["Referer"] ?: reqHeaders["referer"] ?: _state.value.currentUrl.takeIf { it.isNotBlank() }
-                    val origin = reqHeaders["Origin"] ?: reqHeaders["origin"] ?: referer?.let { ref ->
-                        runCatching {
-                            val u = java.net.URI(ref)
-                            if (u.scheme != null && u.host != null) "${u.scheme}://${u.host}" else null
-                        }.getOrNull()
-                    }
-                    val cookie = runCatching { CookieManager.getInstance().getCookie(requestUrl) }.getOrNull()
+                if (requestUrl != null) {
+                    val reqHeaders = request?.requestHeaders.orEmpty()
                     _state.update { current ->
-                        val prevUrl = current.detectedMediaStream?.url
-                        if (ExternalPlayerLauncher.shouldReplaceDetectedStream(prevUrl, requestUrl)) {
-                            current.copy(
-                                detectedMediaStream = DetectedMediaStream(
-                                    url = requestUrl,
-                                    refererUrl = referer,
-                                    originUrl = origin,
-                                    cookieHeader = cookie,
-                                    userAgent = effectiveUserAgent,
-                                    subtitleTracks = current.detectedSubtitles,
-                                ),
-                            )
-                        } else {
-                            current
-                        }
+                        mediaObserver.processRequest(
+                            currentState = current,
+                            requestUrl = requestUrl,
+                            requestHeaders = reqHeaders,
+                            userAgent = effectiveUserAgent,
+                            cookieProvider = { url ->
+                                runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+                            },
+                        )
                     }
                 }
                 return super.shouldInterceptRequest(view, request)

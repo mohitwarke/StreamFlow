@@ -106,7 +106,8 @@ fun NativeDiscoverScreen(
 
     LaunchedEffect(searchQuery, tmdbApiKey) {
         val q = searchQuery.trim()
-        if (!hasTmdbKey || q.length < 2) {
+        val isImdbLookup = q.startsWith("tt", ignoreCase = true) && q.length >= 7
+        if ((!hasTmdbKey && !isImdbLookup) || q.length < 2) {
             tmdbSearchResults = emptyList()
             isSearchingTmdb = false
             return@LaunchedEffect
@@ -122,7 +123,9 @@ fun NativeDiscoverScreen(
             DiscoverFilter.ALL -> catalog
             DiscoverFilter.WATCHLIST -> watchlist
             DiscoverFilter.MOVIES -> catalog.filter { it.contentType == ContentType.MOVIE }
-            DiscoverFilter.SERIES -> catalog.filter { it.contentType == ContentType.SERIES }
+            DiscoverFilter.SERIES -> catalog.filter {
+                it.contentType == ContentType.SERIES || it.contentType == ContentType.EPISODE
+            }
             DiscoverFilter.LIVE -> catalog.filter { it.contentType == ContentType.LIVE_CHANNEL }
         }
         val q = searchQuery.trim()
@@ -132,7 +135,10 @@ fun NativeDiscoverScreen(
             base.filter {
                 it.title.contains(q, ignoreCase = true) ||
                     it.category.contains(q, ignoreCase = true) ||
-                    it.sourceName.contains(q, ignoreCase = true)
+                    it.sourceName.contains(q, ignoreCase = true) ||
+                    (it.imdbId?.contains(q, ignoreCase = true) == true) ||
+                    (it.tmdbId?.toString() == q) ||
+                    it.alternativeTitles.any { alt -> alt.contains(q, ignoreCase = true) }
             }
         }
         if (q.length >= 2 && tmdbSearchResults.isNotEmpty()) {

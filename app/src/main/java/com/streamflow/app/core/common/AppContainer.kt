@@ -9,6 +9,7 @@ import com.streamflow.app.data.repository.LocalWebsiteRepository
 import com.streamflow.app.data.repository.NativeCatalogRepository
 import com.streamflow.app.data.repository.PreferencesRepository
 import com.streamflow.app.data.repository.WebsiteRepository
+import com.streamflow.app.playback.PlaybackManager
 
 class AppContainer(context: Context) {
 
@@ -44,5 +45,9 @@ class AppContainer(context: Context) {
             watchlistDao = database.watchlistDao(),
             nativeSourceDao = database.nativeSourceDao(),
         )
+    }
+
+    val playbackManager: PlaybackManager by lazy {
+        PlaybackManager()
     }
 }

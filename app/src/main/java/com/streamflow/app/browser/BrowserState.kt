@@ -2,6 +2,7 @@ package com.streamflow.app.browser
 
 import com.streamflow.app.data.model.UserAgentMode
 import com.streamflow.app.data.model.WebsiteRenderMode
+import com.streamflow.app.playback.PlaybackDecisionState
 
 enum class SpatialDirection(val jsName: String) {
     UP("up"),
@@ -54,4 +55,5 @@ data class BrowserState(
     val errorMessage: String? = null,
     val detectedMediaStream: DetectedMediaStream? = null,
     val detectedSubtitles: List<DetectedSubtitleTrack> = emptyList(),
+    val decisionState: PlaybackDecisionState = PlaybackDecisionState.NO_VIDEO_STARTED,
 )

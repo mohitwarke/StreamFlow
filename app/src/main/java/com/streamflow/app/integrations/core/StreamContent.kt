@@ -3,6 +3,7 @@ package com.streamflow.app.integrations.core
 enum class ContentType(val label: String) {
     MOVIE("Movie"),
     SERIES("Series"),
+    EPISODE("Episode"),
     LIVE_CHANNEL("Live TV"),
 }
 
@@ -18,10 +19,27 @@ data class StreamContent(
     val category: String = "Featured",
     val releaseYear: Int? = null,
     val rating: Double? = null,
+    val imdbRating: Double? = null,
     val tmdbId: Int? = null,
     val imdbId: String? = null,
+    val imdbEpisodeId: String? = null,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
+    val runtimeMinutes: Int? = null,
+    val genres: List<String> = emptyList(),
+    val alternativeTitles: List<String> = emptyList(),
     val streamUrl: String? = null,
-)
+) {
+    fun toIdentity(): ContentIdentity = ContentIdentity(
+        imdbId = ImdbIdParser.normalize(imdbId),
+        tmdbId = tmdbId?.takeIf { it > 0 },
+        contentType = contentType.toIdentityType(),
+        imdbEpisodeId = ImdbIdParser.normalize(imdbEpisodeId),
+        seasonNumber = seasonNumber,
+        episodeNumber = episodeNumber,
+        alternativeTitles = alternativeTitles,
+    )
+}
 
 data class PlaybackSource(
     val streamUrl: String,

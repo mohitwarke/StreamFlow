@@ -197,69 +197,12 @@ fun NativeVideoPlayerScreen(
     val playPauseFocusRequester = remember { FocusRequester() }
 
     val exoPlayer = remember(stream.url) {
-        val headers = mutableMapOf<String, String>()
-        if (!stream.refererUrl.isNullOrBlank()) headers["Referer"] = stream.refererUrl
-        if (!stream.originUrl.isNullOrBlank()) headers["Origin"] = stream.originUrl
-        if (!stream.cookieHeader.isNullOrBlank()) headers["Cookie"] = stream.cookieHeader
-
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(stream.userAgent)
-            .setDefaultRequestProperties(headers)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
-
-        // Bounded buffer tuned for 2 GB RAM Android TV devices (Hisense A71F) with fast startup
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                12_000,
-                30_000,
-                1_000,
-                2_000,
-            )
-            .build()
-
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
-            .setLoadControl(loadControl)
-            .build()
-            .apply {
-                val trackParamsBuilder = trackSelectionParameters.buildUpon()
-                preferences.defaultVideoQuality.maxHeight?.let { maxHeight ->
-                    trackParamsBuilder.setMaxVideoSize(Int.MAX_VALUE, maxHeight)
-                }
-                preferences.preferredAudioLanguage.languageCode?.let { lang ->
-                    trackParamsBuilder.setPreferredAudioLanguage(lang)
-                }
-                val subLang = preferences.preferredSubtitleLanguage.languageCode
-                if (subLang == null) {
-                    trackParamsBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                } else {
-                    trackParamsBuilder
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        .setPreferredTextLanguage(subLang)
-                }
-                trackSelectionParameters = trackParamsBuilder.build()
-
-                val subtitleConfigs = stream.subtitleTracks.map { sub ->
-                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
-                        .setMimeType(sub.mimeType)
-                        .setLanguage(sub.language)
-                        .setLabel(sub.label)
-                        .build()
-                }
-                val mediaItem = MediaItem.Builder()
-                    .setUri(stream.url)
-                    .setSubtitleConfigurations(subtitleConfigs)
-                    .build()
-
-                setMediaItem(mediaItem)
-                if (initialPositionMs >= 10_000L) {
-                    seekTo(initialPositionMs)
-                }
-                playWhenReady = true
-                prepare()
-            }
+        Media3PlayerFactory.create(
+            context = context,
+            stream = stream,
+            preferences = preferences,
+            initialPositionMs = initialPositionMs,
+        )
     }
 
     // Immersive fullscreen + keep screen awake while native player is active
@@ -383,7 +326,7 @@ fun NativeVideoPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                errorMessage = error.localizedMessage ?: "Unable to play this stream natively."
+                errorMessage = PlayerErrorMapper.map(error).userMessage
                 controlsVisible = true
             }
         }

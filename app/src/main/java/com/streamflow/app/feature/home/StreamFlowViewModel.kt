@@ -22,6 +22,12 @@ import com.streamflow.app.data.repository.NativeSourceInfo
 import com.streamflow.app.data.repository.PreferencesRepository
 import com.streamflow.app.data.repository.WebsiteRepository
 import com.streamflow.app.integrations.core.StreamContent
+import com.streamflow.app.integrations.embeds.EmbedProvider
+import com.streamflow.app.integrations.providers.TmdbContentDetails
+import com.streamflow.app.integrations.providers.TmdbEpisodeDetails
+import com.streamflow.app.playback.PlaybackManager
+import com.streamflow.app.playback.PlaybackRequest
+import com.streamflow.app.playback.PlaybackResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +80,7 @@ class StreamFlowViewModel(
     private val websiteRepository: WebsiteRepository,
     private val preferencesRepository: PreferencesRepository,
     private val nativeCatalogRepository: NativeCatalogRepository? = null,
+    private val playbackManager: PlaybackManager = PlaybackManager(),
 ) : ViewModel() {
 
     private val statusMessage = MutableStateFlow<String?>(null)
@@ -157,6 +164,18 @@ class StreamFlowViewModel(
         val tmdbId = content.tmdbId ?: return null
         val key = uiState.value.preferences.tmdbApiKey
         return repo.fetchTrailerUrl(key, tmdbId, content.contentType)
+    }
+
+    suspend fun fetchContentDetails(content: StreamContent): TmdbContentDetails? {
+        val repo = nativeCatalogRepository ?: return null
+        val key = uiState.value.preferences.tmdbApiKey
+        return repo.fetchContentDetails(key, content)
+    }
+
+    suspend fun fetchSeasonEpisodes(tmdbId: Int, seasonNumber: Int): List<TmdbEpisodeDetails> {
+        val repo = nativeCatalogRepository ?: return emptyList()
+        val key = uiState.value.preferences.tmdbApiKey
+        return repo.fetchSeasonEpisodes(key, tmdbId, seasonNumber)
     }
 
     fun saveTmdbApiKey(apiKey: String) {
@@ -460,6 +479,41 @@ class StreamFlowViewModel(
         }
     }
 
+    suspend fun resolveDirectPlayback(content: StreamContent): PlaybackResult {
+        val url = content.streamUrl
+        val resumeMs = if (!url.isNullOrBlank()) getSavedResumePositionMs(url) else 0L
+        return playbackManager.resolve(
+            PlaybackRequest(
+                title = content.title,
+                contentType = content.contentType,
+                directStreamUrl = url,
+                preferredUserAgent = uiState.value.preferences.userAgentMode,
+                resumePositionMs = resumeMs,
+            ),
+        )
+    }
+
+    suspend fun resolveEmbedPlayback(
+        content: StreamContent,
+        provider: EmbedProvider,
+        season: Int,
+        episode: Int,
+    ): PlaybackResult {
+        return playbackManager.resolve(
+            PlaybackRequest(
+                title = content.title,
+                contentType = content.contentType,
+                embedProvider = provider,
+                tmdbId = content.tmdbId,
+                imdbId = content.imdbId,
+                season = season,
+                episode = episode,
+                preferredUserAgent = uiState.value.preferences.userAgentMode,
+                renderMode = provider.renderMode,
+            ),
+        )
+    }
+
     fun postStatusMessage(message: String) {
         statusMessage.value = message
     }
@@ -475,6 +529,7 @@ class StreamFlowViewModel(
                 websiteRepository = appContainer.websiteRepository,
                 preferencesRepository = appContainer.preferencesRepository,
                 nativeCatalogRepository = appContainer.nativeCatalogRepository,
+                playbackManager = appContainer.playbackManager,
             ) as T
         }
     }
