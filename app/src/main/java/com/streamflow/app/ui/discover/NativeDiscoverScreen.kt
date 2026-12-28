@@ -542,6 +542,12 @@ fun NativeDiscoverScreen(
             filteredItems
                 .groupBy { it.category.ifBlank { "Featured" } }
                 .map { it.key to it.value }
+                .sortedWith(
+                    compareBy<Pair<String, List<StreamContent>>> { (name, _) ->
+                        val idx = DiscoverShelfOrder.indexOf(name)
+                        if (idx >= 0) idx else DiscoverShelfOrder.size
+                    }.thenBy { it.first },
+                )
         }
     }
 
@@ -1382,82 +1388,72 @@ private fun AppleTvGenreCard(
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(16.dp)
     val style = remember(genre) { genreVisualStyle(genre) }
-    val restBrush = remember(style.accent, selected) {
+    val restBrush = remember(style.startColor, style.endColor, selected) {
         Brush.linearGradient(
             listOf(
-                Color(0xFF23232B),
-                Color(0xFF15151B),
+                style.startColor.copy(alpha = if (selected) 1f else 0.92f),
+                style.endColor.copy(alpha = if (selected) 1f else 0.95f),
             ),
         )
     }
     val activeBrush = remember {
-        Brush.linearGradient(listOf(Color(0xFFF5F5F7), Color(0xFFE8E8ED)))
+        Brush.linearGradient(listOf(Color(0xFFF5F5F7), Color(0xFFE5E5EA)))
     }
 
     val borderColor = when {
         isFocused -> Color.White
-        selected -> style.accent.copy(alpha = 0.90f)
-        else -> Color.White.copy(alpha = 0.10f)
+        selected -> Color.White.copy(alpha = 0.85f)
+        else -> Color.White.copy(alpha = 0.18f)
     }
     val textColor = if (isFocused) Color.Black else Color.White
 
     Box(
         modifier = Modifier
-            .width(if (isTv) 156.dp else 132.dp)
-            .height(if (isTv) 66.dp else 56.dp)
+            .width(if (isTv) 168.dp else 142.dp)
+            .height(if (isTv) 76.dp else 64.dp)
             .onFocusChanged { isFocused = it.isFocused }
             .tvFocusEffect(
                 focused = isFocused,
-                cornerRadius = 16.dp,
-                focusedScale = 1.04f,
+                cornerRadius = 18.dp,
+                focusedScale = 1.045f,
                 ringWidth = 0.dp,
             )
-            .clip(shape)
+            .clip(RoundedCornerShape(18.dp))
             .background(if (isFocused) activeBrush else restBrush)
             .border(
-                width = if (isFocused || selected) 1.5.dp else 1.dp,
+                width = if (isFocused || selected) 2.dp else 1.dp,
                 color = borderColor,
-                shape = shape,
+                shape = RoundedCornerShape(18.dp),
             )
             .tvClickable(onClick = onClick),
     ) {
-        // Subtle editorial bottom glow bar (Apple TV style minimal genre accent)
-        if (!isFocused) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .height(if (selected) 3.5.dp else 2.5.dp)
-                    .background(style.accent.copy(alpha = if (selected) 1f else 0.72f)),
-            )
-        }
         Icon(
             imageVector = style.icon,
             contentDescription = null,
-            tint = if (isFocused) Color.Black.copy(alpha = 0.14f) else style.accent.copy(alpha = 0.42f),
+            tint = if (isFocused) Color.Black.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.28f),
             modifier = Modifier
-                .padding(end = 12.dp, bottom = 10.dp)
-                .size(if (isTv) 28.dp else 24.dp)
+                .padding(end = 10.dp, bottom = 8.dp)
+                .size(if (isTv) 38.dp else 30.dp)
                 .align(Alignment.BottomEnd),
         )
         Column(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = genre,
                 color = textColor,
-                fontSize = if (isTv) 14.sp else 13.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = if (isTv) 15.sp else 14.sp,
+                fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (selected && !isFocused) {
                 Text(
-                    text = "Showing",
-                    color = style.accent.copy(alpha = 0.92f),
+                    text = "Active",
+                    color = Color.White.copy(alpha = 0.90f),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1467,25 +1463,56 @@ private fun AppleTvGenreCard(
 }
 
 private data class GenreVisualStyle(
-    val accent: Color,
+    val startColor: Color,
+    val endColor: Color,
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
 )
 
+private val DiscoverShelfOrder: List<String> = listOf(
+    "Trending Today",
+    "Trending TV Shows",
+    "Now Playing",
+    "Popular Movies",
+    "Top Rated Movies",
+    "Popular TV Shows",
+    "Top Rated TV Shows",
+    "Action & Adventure",
+    "Sci-Fi & Fantasy",
+    "Thriller & Mystery",
+    "Crime Movies",
+    "Drama Movies",
+    "Comedy",
+    "Horror Movies",
+    "Romance",
+    "Family Movies",
+    "Documentaries",
+    "Action & Adventure TV",
+    "Sci-Fi & Fantasy TV",
+    "Drama Series",
+    "Crime & Mystery TV",
+    "Comedy Series",
+    "Anime & Animation",
+)
+
 private fun genreVisualStyle(genre: String): GenreVisualStyle = when (genre.lowercase()) {
-    "action" -> GenreVisualStyle(Color(0xFFFF453A), Icons.Filled.Bolt)
-    "adventure" -> GenreVisualStyle(Color(0xFFFF9F0A), Icons.Filled.Public)
-    "sci-fi" -> GenreVisualStyle(Color(0xFF0A84FF), Icons.Filled.RocketLaunch)
-    "fantasy" -> GenreVisualStyle(Color(0xFF5E5CE6), Icons.Filled.AutoAwesome)
-    "thriller" -> GenreVisualStyle(Color(0xFF30B0C7), Icons.Filled.Visibility)
-    "mystery" -> GenreVisualStyle(Color(0xFF64D2FF), Icons.Filled.Search)
-    "comedy" -> GenreVisualStyle(Color(0xFFFFD60A), Icons.Filled.SentimentVerySatisfied)
-    "drama" -> GenreVisualStyle(Color(0xFFBF5AF2), Icons.Filled.TheaterComedy)
-    "crime" -> GenreVisualStyle(Color(0xFFAC8E68), Icons.Filled.LocalMovies)
-    "horror" -> GenreVisualStyle(Color(0xFFD70015), Icons.Filled.Visibility)
-    "romance" -> GenreVisualStyle(Color(0xFFFF375F), Icons.Filled.Favorite)
-    "anime", "animation" -> GenreVisualStyle(Color(0xFF32ADE6), Icons.Filled.AutoAwesome)
-    "documentary" -> GenreVisualStyle(Color(0xFF30D158), Icons.Filled.Public)
-    else -> GenreVisualStyle(Color(0xFF8E8E93), Icons.Filled.Movie)
+    "action", "action & adventure" -> GenreVisualStyle(Color(0xFFD9382E), Color(0xFF8C1D18), Icons.Filled.Bolt)
+    "adventure" -> GenreVisualStyle(Color(0xFFE07A16), Color(0xFF8A3E0A), Icons.Filled.Public)
+    "sci-fi" -> GenreVisualStyle(Color(0xFF0A66D6), Color(0xFF082E6B), Icons.Filled.RocketLaunch)
+    "fantasy" -> GenreVisualStyle(Color(0xFF6B3FD9), Color(0xFF331A75), Icons.Filled.AutoAwesome)
+    "thriller" -> GenreVisualStyle(Color(0xFF198599), Color(0xFF0D4452), Icons.Filled.Visibility)
+    "mystery" -> GenreVisualStyle(Color(0xFF2860B8), Color(0xFF142D5C), Icons.Filled.Search)
+    "comedy" -> GenreVisualStyle(Color(0xFFD4920A), Color(0xFF7A4E04), Icons.Filled.SentimentVerySatisfied)
+    "drama" -> GenreVisualStyle(Color(0xFF9C35C4), Color(0xFF4F1866), Icons.Filled.TheaterComedy)
+    "crime" -> GenreVisualStyle(Color(0xFF6E5B46), Color(0xFF33291E), Icons.Filled.LocalMovies)
+    "horror" -> GenreVisualStyle(Color(0xFFA81523), Color(0xFF4A0A10), Icons.Filled.Visibility)
+    "romance" -> GenreVisualStyle(Color(0xFFD62B5E), Color(0xFF731433), Icons.Filled.Favorite)
+    "anime" -> GenreVisualStyle(Color(0xFF1C85C9), Color(0xFF0B3C61), Icons.Filled.AutoAwesome)
+    "animation" -> GenreVisualStyle(Color(0xFF2B9CB8), Color(0xFF134D61), Icons.Filled.AutoAwesome)
+    "family" -> GenreVisualStyle(Color(0xFF219653), Color(0xFF0F4D2A), Icons.Filled.Favorite)
+    "documentary" -> GenreVisualStyle(Color(0xFF1F8A4C), Color(0xFF0D4224), Icons.Filled.Public)
+    "war" -> GenreVisualStyle(Color(0xFF5D6B53), Color(0xFF2B3325), Icons.Filled.Public)
+    "western" -> GenreVisualStyle(Color(0xFFAD622D), Color(0xFF572E11), Icons.Filled.Public)
+    else -> GenreVisualStyle(Color(0xFF42424D), Color(0xFF1E1E26), Icons.Filled.Movie)
 }
 
 @Composable

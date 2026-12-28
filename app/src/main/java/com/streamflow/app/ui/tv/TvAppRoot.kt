@@ -3,6 +3,8 @@ package com.streamflow.app.ui.tv
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -178,6 +180,10 @@ fun TvAppRoot() {
         NavHost(
             navController = navController,
             startDestination = StreamFlowDestination.DISCOVER.route,
+            enterTransition = { fadeIn(animationSpec = tween(140)) },
+            exitTransition = { fadeOut(animationSpec = tween(110)) },
+            popEnterTransition = { fadeIn(animationSpec = tween(140)) },
+            popExitTransition = { fadeOut(animationSpec = tween(110)) },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(start = 88.dp, end = 28.dp, top = 14.dp),
@@ -337,6 +343,7 @@ fun TvAppRoot() {
                             pendingConfirmation = PendingConfirmation.ClearCookies
                         },
                         isCheckingUpdate = uiState.isCheckingUpdate,
+                        hasUpdateAvailable = uiState.availableUpdate != null,
                         onCheckForUpdate = { viewModel.checkForAppUpdate() },
                     )
                 }
@@ -609,11 +616,13 @@ fun TvAppRoot() {
         }
     }
 
-    uiState.availableUpdate?.let { update ->
-        AppUpdateDialog(
-            update = update,
-            onDismiss = { viewModel.dismissUpdateDialog() },
-        )
+    if (uiState.showUpdateDialog) {
+        uiState.availableUpdate?.let { update ->
+            AppUpdateDialog(
+                update = update,
+                onDismiss = { viewModel.dismissUpdateDialog() },
+            )
+        }
     }
 
     selectedWebsiteForActions?.let { website ->

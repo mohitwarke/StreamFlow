@@ -62,6 +62,7 @@ fun TvSettingsScreen(
     onRequestClearCookies: () -> Unit,
     modifier: Modifier = Modifier,
     isCheckingUpdate: Boolean = false,
+    hasUpdateAvailable: Boolean = false,
     onCheckForUpdate: () -> Unit = {},
 ) {
     LazyColumn(
@@ -91,9 +92,17 @@ fun TvSettingsScreen(
         }
         item(key = "setting-check-update") {
             TvSettingsRow(
-                title = "Check for Updates",
-                subtitle = "Current version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) — checks GitHub Releases",
-                badgeText = if (isCheckingUpdate) "Checking…" else "Check Now",
+                title = if (hasUpdateAvailable) "Update Available" else "Check for Updates",
+                subtitle = if (hasUpdateAvailable) {
+                    "A new version is ready to download inside StreamFlow"
+                } else {
+                    "Current version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) — checks GitHub Releases"
+                },
+                badgeText = when {
+                    isCheckingUpdate -> "Checking…"
+                    hasUpdateAvailable -> "Install"
+                    else -> "Check Now"
+                },
                 isActiveBadge = true,
                 onClick = onCheckForUpdate,
             )

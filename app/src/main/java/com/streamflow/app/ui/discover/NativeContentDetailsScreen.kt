@@ -433,7 +433,7 @@ fun NativeContentDetailsScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (isTv) 260.dp else 210.dp)
+                .heightIn(min = if (isTv) 380.dp else 300.dp)
                 .background(StreamFlowColors.SurfaceVariant),
         ) {
             Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
@@ -456,44 +456,31 @@ fun NativeContentDetailsScreen(
                 )
             }
 
-            // Top scrim darkens the upper artwork so the top-aligned details stay crisp.
+            // Lighter top scrim keeps the upper banner artwork clearly visible while keeping Back crisp.
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0f to Color.Black.copy(alpha = 0.80f),
-                                0.44f to Color.Black.copy(alpha = 0.46f),
-                                0.76f to Color.Black.copy(alpha = 0.12f),
-                                1f to Color.Transparent,
-                            ),
-                        ),
-                    ),
-            )
-            // Bottom scrim melts artwork into the content surface.
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0f to Color.Transparent,
-                                0.48f to StreamFlowColors.Background.copy(alpha = 0.22f),
-                                0.76f to StreamFlowColors.Background.copy(alpha = 0.78f),
+                                0f to Color.Black.copy(alpha = 0.38f),
+                                0.35f to Color.Transparent,
+                                0.58f to StreamFlowColors.Background.copy(alpha = 0.45f),
+                                0.80f to StreamFlowColors.Background.copy(alpha = 0.84f),
                                 1f to StreamFlowColors.Background,
                             ),
                         ),
                     ),
             )
+            // Soft left-side scrim for crisp typography without darkening the right side of the banner.
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .background(
                         Brush.horizontalGradient(
                             colorStops = arrayOf(
-                                0f to Color.Black.copy(alpha = 0.58f),
-                                0.58f to Color.Black.copy(alpha = 0.10f),
+                                0f to Color.Black.copy(alpha = 0.36f),
+                                0.48f to Color.Transparent,
                                 1f to Color.Transparent,
                             ),
                         ),
@@ -502,13 +489,13 @@ fun NativeContentDetailsScreen(
 
             Column(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
+                    .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(
                         start = if (isTv) 40.dp else 16.dp,
                         end = if (isTv) 40.dp else 16.dp,
-                        top = if (isTv) 22.dp else 10.dp,
+                        top = if (isTv) 22.dp else 12.dp,
                         bottom = if (isTv) 24.dp else 18.dp,
                     ),
                 verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 7.dp),
@@ -517,6 +504,11 @@ fun NativeContentDetailsScreen(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
                     onClick = onBack,
+                )
+
+                // Breathing room so the banner artwork is clearly visible above the title.
+                androidx.compose.foundation.layout.Spacer(
+                    modifier = Modifier.height(if (isTv) 128.dp else 96.dp),
                 )
 
                 val typeLabel = effectiveContent.contentType.label.uppercase()
@@ -974,14 +966,15 @@ private fun RelatedSection(
             style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
         )
         if (isLoading) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 12.dp),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+            val cols = if (isTv) 6 else 3
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
             ) {
-                items(count = 5) {
+                repeat(cols) {
                     Box(
                         modifier = Modifier
-                            .width(posterWidth)
+                            .weight(1f)
                             .aspectRatio(2f / 3f)
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color.White.copy(alpha = 0.07f)),
@@ -989,20 +982,31 @@ private fun RelatedSection(
                 }
             }
         } else {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(
-                    horizontal = if (isTv) 4.dp else 2.dp,
-                    vertical = if (isTv) 8.dp else 4.dp,
-                ),
-                horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 12.dp),
+            val cols = if (isTv) 6 else 3
+            val rows = remember(items, cols) { items.chunked(cols) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 14.dp),
             ) {
-                items(items, key = { it.id }) { item ->
-                    RelatedPosterCard(
-                        item = item,
-                        posterWidth = posterWidth,
-                        onClick = { onSelectRelated(item) },
-                    )
+                rows.forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
+                    ) {
+                        rowItems.forEach { item ->
+                            RelatedPosterCard(
+                                item = item,
+                                posterWidth = posterWidth,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onSelectRelated(item) },
+                            )
+                        }
+                        repeat(cols - rowItems.size) {
+                            androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
@@ -1013,6 +1017,7 @@ private fun RelatedSection(
 private fun RelatedPosterCard(
     item: StreamContent,
     posterWidth: Dp,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -1024,19 +1029,24 @@ private fun RelatedPosterCard(
         item.posterUrl?.takeIf { it.isNotBlank() }?.let { url ->
             ImageRequest.Builder(context)
                 .data(url)
+                .memoryCacheKey(url)
+                .diskCacheKey(url)
+                .placeholderMemoryCacheKey(url)
                 .size(widthPx, heightPx)
+                .allowHardware(true)
                 .crossfade(false)
                 .build()
         }
     }
-    val meta = listOfNotNull(
-        item.releaseYear?.toString(),
-        item.contentType.label,
-    ).joinToString("  •  ")
+    val meta = remember(item.releaseYear, item.contentType) {
+        listOfNotNull(
+            item.releaseYear?.toString(),
+            item.contentType.label,
+        ).joinToString("  •  ")
+    }
 
     Column(
-        modifier = Modifier
-            .width(posterWidth)
+        modifier = modifier
             .onFocusChanged { isFocused = it.isFocused }
             .tvClickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1048,8 +1058,8 @@ private fun RelatedPosterCard(
                 .tvFocusEffect(
                     focused = isFocused,
                     cornerRadius = 14.dp,
-                    focusedScale = 1.07f,
-                    ringWidth = 2.5.dp,
+                    focusedScale = 1.045f,
+                    ringWidth = 2.dp,
                 )
                 .clip(RoundedCornerShape(14.dp))
                 .background(StreamFlowColors.SurfaceVariant),

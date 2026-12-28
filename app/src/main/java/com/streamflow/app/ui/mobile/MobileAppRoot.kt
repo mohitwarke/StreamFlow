@@ -4,6 +4,8 @@ import android.webkit.CookieManager
 import android.webkit.WebStorage
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -151,6 +153,10 @@ fun MobileAppRoot() {
         NavHost(
             navController = navController,
             startDestination = StreamFlowDestination.DISCOVER.route,
+            enterTransition = { fadeIn(animationSpec = tween(140)) },
+            exitTransition = { fadeOut(animationSpec = tween(110)) },
+            popEnterTransition = { fadeIn(animationSpec = tween(140)) },
+            popExitTransition = { fadeOut(animationSpec = tween(110)) },
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
@@ -322,6 +328,7 @@ fun MobileAppRoot() {
                         pendingConfirmation = MobilePendingConfirmation.ClearCookies
                     },
                     isCheckingUpdate = uiState.isCheckingUpdate,
+                    hasUpdateAvailable = uiState.availableUpdate != null,
                     onCheckForUpdate = { viewModel.checkForAppUpdate() },
                 )
             }
@@ -598,11 +605,13 @@ fun MobileAppRoot() {
         }
     }
 
-    uiState.availableUpdate?.let { update ->
-        AppUpdateDialog(
-            update = update,
-            onDismiss = { viewModel.dismissUpdateDialog() },
-        )
+    if (uiState.showUpdateDialog) {
+        uiState.availableUpdate?.let { update ->
+            AppUpdateDialog(
+                update = update,
+                onDismiss = { viewModel.dismissUpdateDialog() },
+            )
+        }
     }
 
     if (showAddEditDialog) {

@@ -83,6 +83,7 @@ data class StreamFlowUiState(
     val isOnline: Boolean = true,
     val isCheckingUpdate: Boolean = false,
     val availableUpdate: AppUpdateResult.UpdateAvailable? = null,
+    val showUpdateDialog: Boolean = false,
 ) {
     val recentlyVisited: List<WebsiteItem>
         get() = websites
@@ -133,6 +134,8 @@ class StreamFlowViewModel(
     private val statusMessage = MutableStateFlow<String?>(null)
     private val isCheckingUpdate = MutableStateFlow(false)
     private val availableUpdate = MutableStateFlow<AppUpdateResult.UpdateAvailable?>(null)
+    private val showUpdateDialog = MutableStateFlow(false)
+    private var lastAutoUpdateCheckAtMs: Long = 0L
     private val recommendationsState = MutableStateFlow(RecommendationsState())
     private var recommendationsJob: Job? = null
     private var lastRecommendationSeedKey: String? = null
@@ -192,6 +195,8 @@ class StreamFlowViewModel(
         state.copy(isCheckingUpdate = checking)
     }.combine(availableUpdate) { state, update ->
         state.copy(availableUpdate = update)
+    }.combine(showUpdateDialog) { state, show ->
+        state.copy(showUpdateDialog = show)
     }.combine(recommendationsState) { state, recs ->
         state.copy(recommendations = recs)
     }.stateIn(
@@ -216,6 +221,10 @@ class StreamFlowViewModel(
                     wasOffline = false
                     statusMessage.value = "Back online! Refreshing catalog…"
                     refreshNativeCatalog()
+                    val now = System.currentTimeMillis()
+                    if (now - lastAutoUpdateCheckAtMs > 5 * 60_000L) {
+                        checkForAppUpdate(silent = true)
+                    }
                 }
             }
         }
@@ -951,15 +960,26 @@ class StreamFlowViewModel(
     }
 
     fun checkForAppUpdate(silent: Boolean = false) {
+        if (!silent) {
+            // If an update was already detected earlier, re-open the dialog immediately without waiting.
+            if (availableUpdate.value != null) {
+                showUpdateDialog.value = true
+                return
+            }
+        }
         if (isCheckingUpdate.value) return
         viewModelScope.launch {
             isCheckingUpdate.value = true
+            lastAutoUpdateCheckAtMs = System.currentTimeMillis()
             try {
                 when (val result = AppUpdateChecker.checkLatestRelease()) {
                     is AppUpdateResult.UpdateAvailable -> {
                         availableUpdate.value = result
+                        showUpdateDialog.value = true
                     }
                     is AppUpdateResult.UpToDate -> {
+                        availableUpdate.value = null
+                        showUpdateDialog.value = false
                         if (!silent) {
                             statusMessage.value = "You're up to date (v${result.currentVersion})"
                         }
@@ -982,7 +1002,8 @@ class StreamFlowViewModel(
     }
 
     fun dismissUpdateDialog() {
-        availableUpdate.value = null
+        // Keep availableUpdate set so the Settings badge dot stays visible until the user updates.
+        showUpdateDialog.value = false
     }
 
     fun postStatusMessage(message: String) {

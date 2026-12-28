@@ -58,6 +58,7 @@ fun MobileSettingsScreen(
     onRequestClearCookies: () -> Unit,
     modifier: Modifier = Modifier,
     isCheckingUpdate: Boolean = false,
+    hasUpdateAvailable: Boolean = false,
     onCheckForUpdate: () -> Unit = {},
 ) {
     LazyColumn(
@@ -78,9 +79,17 @@ fun MobileSettingsScreen(
                 MobileSettingsHeader("App Updates")
                 MobileSettingsGroup {
                     MobileSettingsActionRow(
-                        title = "Check for Updates",
-                        subtitle = "Current version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-                        trailingText = if (isCheckingUpdate) "Checking…" else "Check Now",
+                        title = if (hasUpdateAvailable) "Update Available" else "Check for Updates",
+                        subtitle = if (hasUpdateAvailable) {
+                            "A new version is ready to download inside StreamFlow"
+                        } else {
+                            "Current version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
+                        },
+                        trailingText = when {
+                            isCheckingUpdate -> "Checking…"
+                            hasUpdateAvailable -> "Install"
+                            else -> "Check Now"
+                        },
                         onClick = onCheckForUpdate,
                     )
                 }
