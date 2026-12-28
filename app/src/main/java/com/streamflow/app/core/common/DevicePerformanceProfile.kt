@@ -14,14 +14,15 @@ data class DevicePerformanceProfile(
 ) {
     val coilMemoryCacheBytes: Int
         get() = when (tier) {
-            DeviceMemoryTier.LOW_RAM -> 6 * 1024 * 1024
-            DeviceMemoryTier.STANDARD -> 12 * 1024 * 1024
+            // Keep enough decoded posters in RAM to avoid janky re-decodes while scrolling rails.
+            DeviceMemoryTier.LOW_RAM -> 20 * 1024 * 1024
+            DeviceMemoryTier.STANDARD -> 40 * 1024 * 1024
         }
 
     val coilDiskCacheBytes: Long
         get() = when (tier) {
-            DeviceMemoryTier.LOW_RAM -> 10L * 1024 * 1024
-            DeviceMemoryTier.STANDARD -> 15L * 1024 * 1024
+            DeviceMemoryTier.LOW_RAM -> 64L * 1024 * 1024
+            DeviceMemoryTier.STANDARD -> 128L * 1024 * 1024
         }
 
     val aggressiveGpuSaver: Boolean

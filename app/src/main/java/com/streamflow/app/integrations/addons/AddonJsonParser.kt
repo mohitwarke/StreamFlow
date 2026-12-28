@@ -7,6 +7,7 @@ import com.streamflow.app.integrations.core.ImdbIdParser
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.playback.PlaybackCompatibilityChecker
 import com.streamflow.app.playback.StreamFormat
+import com.streamflow.app.playback.StreamScoring
 import org.json.JSONObject
 
 /**
@@ -255,6 +256,7 @@ object AddonJsonParser {
             }
 
             val displayTitle = rawName.ifBlank { addonName }
+            val hasMultiAudio = StreamScoring.detectMultiAudio(rawName, rawTitle, url)
             val displaySubtitle = rawTitle
                 .replace('\n', ' ')
                 .replace(Regex("""\s+"""), " ")
@@ -271,36 +273,20 @@ object AddonJsonParser {
                     url = url,
                     qualityLabel = qualityMatch,
                     formatLabel = formatLabel,
-                    priorityScore = computeScore(qualityMatch, format),
+                    priorityScore = StreamScoring.score(qualityMatch, format, hasMultiAudio),
                     refererUrl = referer,
                     originUrl = origin,
                     userAgent = userAgent,
                     cookieHeader = cookie,
                     subtitleTracks = subtitles,
+                    hasMultiAudio = hasMultiAudio,
                 ),
             )
         }
         return results
     }
 
-    internal fun computeScore(qualityLabel: String?, format: StreamFormat): Int {
-        val qualityScore = when (qualityLabel?.uppercase()) {
-            "4K" -> 50
-            "1440P" -> 45
-            "1080P" -> 40
-            "720P" -> 30
-            "480P" -> 20
-            "360P" -> 10
-            else -> 15
-        }
-        val formatScore = when (format) {
-            StreamFormat.HLS -> 15
-            StreamFormat.DASH -> 14
-            StreamFormat.MP4 -> 12
-            StreamFormat.WEBM -> 10
-            StreamFormat.MKV -> 8
-            else -> 0
-        }
-        return qualityScore + formatScore
+    internal fun computeScore(qualityLabel: String?, format: StreamFormat, hasMultiAudio: Boolean = false): Int {
+        return StreamScoring.score(qualityLabel, format, hasMultiAudio)
     }
 }

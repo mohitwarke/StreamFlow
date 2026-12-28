@@ -9,16 +9,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -54,7 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
@@ -70,16 +73,15 @@ import com.streamflow.app.playback.SourceResolutionUpdate
 import com.streamflow.app.ui.components.StreamFlowBrandHeader
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
+import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.theme.StreamFlowColors
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
-
-private enum class DetailsTab(val label: String) {
-    EPISODES("Episodes"),
-    SOURCES("Sources"),
-    INFO("Info"),
-}
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 
 @Composable
 fun NativeContentDetailsScreen(
@@ -93,6 +95,7 @@ fun NativeContentDetailsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onPlayCandidate: (ResolvedStreamCandidate) -> Unit = { onPlay() },
+    onPlayQueue: (suspend (candidates: List<ResolvedStreamCandidate>, preferred: ResolvedStreamCandidate?) -> Unit)? = null,
     onResolveStreams: (content: StreamContent, season: Int, episode: Int) -> Flow<SourceResolutionUpdate> =
         { _, _, _ -> flowOf(SourceResolutionUpdate()) },
     onLaunchEmbed: (provider: EmbedProvider, season: Int, episode: Int) -> Unit = { _, _, _ -> },
@@ -113,6 +116,7 @@ fun NativeContentDetailsScreen(
     var streamUpdate by remember(content.id) { mutableStateOf(SourceResolutionUpdate()) }
     var selectedStreamFilter by remember(content.id) { mutableStateOf("All") }
     var resolveNonce by remember(content.id) { mutableIntStateOf(0) }
+    val uiScope = rememberCoroutineScope()
 
     LaunchedEffect(content.id) {
         richDetails = try {
@@ -142,16 +146,6 @@ fun NativeContentDetailsScreen(
 
     val isSeriesLike = effectiveContent.contentType == ContentType.SERIES ||
         effectiveContent.contentType == ContentType.EPISODE
-    val availableTabs = remember(isSeriesLike) {
-        if (isSeriesLike) {
-            listOf(DetailsTab.EPISODES, DetailsTab.SOURCES, DetailsTab.INFO)
-        } else {
-            listOf(DetailsTab.SOURCES, DetailsTab.INFO)
-        }
-    }
-    var activeTab by remember(content.id, isSeriesLike) {
-        mutableStateOf(if (isSeriesLike) DetailsTab.EPISODES else DetailsTab.SOURCES)
-    }
 
     val heroImageUrl = effectiveContent.backdropUrl ?: effectiveContent.posterUrl
     val hasDirectStream = !effectiveContent.streamUrl.isNullOrBlank()
@@ -166,6 +160,10 @@ fun NativeContentDetailsScreen(
 
     var selectedSeason by remember(content.id) { mutableIntStateOf(content.seasonNumber ?: 1) }
     var selectedEpisode by remember(content.id) { mutableIntStateOf(content.episodeNumber ?: 1) }
+    var pendingAutoPlayEpisode by remember(content.id) { mutableStateOf<Int?>(null) }
+    var pendingPlayMovie by remember(content.id) { mutableStateOf(false) }
+    var isPreparingPlayback by remember(content.id) { mutableStateOf(false) }
+    var waitCapReached by remember(content.id, selectedSeason, selectedEpisode, resolveNonce) { mutableStateOf(false) }
 
     LaunchedEffect(effectiveTmdbId, selectedSeason, isSeriesLike) {
         val tmdbId = effectiveTmdbId
@@ -191,6 +189,7 @@ fun NativeContentDetailsScreen(
         resolveNonce,
     ) {
         try {
+            streamUpdate = SourceResolutionUpdate(isSearching = true)
             onResolveStreams(effectiveContent, selectedSeason, selectedEpisode).collect { update ->
                 streamUpdate = update
             }
@@ -201,19 +200,108 @@ fun NativeContentDetailsScreen(
         }
     }
 
-    val topCandidate = streamUpdate.candidates.firstOrNull()
-    val primaryPlayAction: () -> Unit = {
+    val launchCandidates: (List<ResolvedStreamCandidate>, ResolvedStreamCandidate?) -> Unit = { queue, preferred ->
+        if (onPlayQueue != null) {
+            uiScope.launch {
+                isPreparingPlayback = true
+                try {
+                    onPlayQueue(queue, preferred)
+                } finally {
+                    isPreparingPlayback = false
+                }
+            }
+        } else {
+            val chosen = preferred ?: queue.firstOrNull()
+            if (chosen != null) onPlayCandidate(chosen) else onPlay()
+        }
+    }
+
+    val launchFallbackOrPlay: (Int) -> Unit = { ep ->
         when {
-            topCandidate != null -> onPlayCandidate(topCandidate)
             hasDirectStream -> onPlay()
-            embedProviders.isNotEmpty() -> onLaunchEmbed(embedProviders.first(), selectedSeason, selectedEpisode)
+            embedProviders.isNotEmpty() -> onLaunchEmbed(embedProviders.first(), selectedSeason, ep)
             else -> onPlay()
         }
     }
+
+    // Cap wait time once a good Multi-Audio / 1080p+ / 720p stream is ready so one hung scraper doesn't stall playback.
+    LaunchedEffect(pendingPlayMovie, pendingAutoPlayEpisode, selectedSeason, selectedEpisode) {
+        if (!pendingPlayMovie && pendingAutoPlayEpisode == null) {
+            waitCapReached = false
+            return@LaunchedEffect
+        }
+        waitCapReached = false
+        delay(3_500L)
+        waitCapReached = true
+    }
+
+    val topCandidate = streamUpdate.candidates.firstOrNull()
+    val isPlayBusy = pendingPlayMovie || isPreparingPlayback || (pendingAutoPlayEpisode == selectedEpisode)
+
+    val primaryPlayAction: () -> Unit = {
+        if (!isPlayBusy) {
+            when {
+                !streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty() -> {
+                    launchCandidates(streamUpdate.candidates, null)
+                }
+                streamUpdate.isSearching -> {
+                    pendingPlayMovie = true
+                }
+                else -> launchFallbackOrPlay(selectedEpisode)
+            }
+        }
+    }
+
+    // Direct-start playback once all servers finish OR wait cap is reached with candidates available.
+    LaunchedEffect(
+        pendingPlayMovie,
+        pendingAutoPlayEpisode,
+        selectedEpisode,
+        streamUpdate.candidates,
+        streamUpdate.isSearching,
+        waitCapReached,
+    ) {
+        val targetEp = pendingAutoPlayEpisode
+        val waitingForMovie = pendingPlayMovie
+        val waitingForEpisode = targetEp != null && targetEp == selectedEpisode
+        if (!waitingForMovie && !waitingForEpisode) return@LaunchedEffect
+
+        val hasStrongCandidate = streamUpdate.candidates.any {
+            it.hasMultiAudio || it.qualityLabel in setOf("4K", "1440P", "1080P")
+        }
+        val readyToLaunch = !streamUpdate.isSearching ||
+            (waitCapReached && streamUpdate.candidates.isNotEmpty()) ||
+            (waitCapReached && hasStrongCandidate)
+
+        if (readyToLaunch) {
+            pendingPlayMovie = false
+            pendingAutoPlayEpisode = null
+            if (streamUpdate.candidates.isNotEmpty()) {
+                launchCandidates(streamUpdate.candidates, null)
+            } else {
+                launchFallbackOrPlay(targetEp ?: selectedEpisode)
+            }
+        }
+    }
+
     val primaryPlayLabel = when {
-        isSeriesLike && topCandidate?.qualityLabel != null -> "Play S${selectedSeason}E${selectedEpisode} • ${topCandidate.qualityLabel}"
+        pendingPlayMovie -> if (streamUpdate.totalSources > 0) {
+            "Checking Servers (${streamUpdate.completedSources}/${streamUpdate.totalSources})…"
+        } else {
+            "Finding Best Source…"
+        }
+        isPreparingPlayback -> "Verifying Stream…"
+        isSeriesLike && topCandidate != null -> buildString {
+            append("Play S${selectedSeason}E${selectedEpisode}")
+            topCandidate.qualityLabel?.let { append(" • $it") }
+            if (topCandidate.hasMultiAudio) append(" • Multi-Audio")
+        }
         isSeriesLike -> "Play S${selectedSeason}E${selectedEpisode}"
-        topCandidate?.qualityLabel != null -> "Play • ${topCandidate.qualityLabel}"
+        topCandidate != null -> buildString {
+            append("Play")
+            topCandidate.qualityLabel?.let { append(" • $it") }
+            if (topCandidate.hasMultiAudio) append(" • Multi-Audio")
+        }
         else -> "Play"
     }
 
@@ -240,43 +328,31 @@ fun NativeContentDetailsScreen(
             StreamFlowBrandHeader(iconSize = 24.dp, fontSize = 15.sp)
         }
 
-        // Clean Hero Backdrop
+        // Apple TV style cinematic hero backdrop
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isTv) 250.dp else 210.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(StreamFlowColors.Surface),
+                .height(if (isTv) 300.dp else 230.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(StreamFlowColors.SurfaceVariant),
         ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Filled.Movie,
+                    contentDescription = null,
+                    tint = StreamFlowColors.Muted.copy(alpha = 0.45f),
+                    modifier = Modifier.size(52.dp),
+                )
+            }
             if (!heroImageUrl.isNullOrBlank()) {
-                SubcomposeAsyncImage(
+                AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(heroImageUrl)
-                        .size(780, 440)
                         .build(),
                     contentDescription = effectiveContent.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
-                    error = {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.Movie,
-                                contentDescription = null,
-                                tint = StreamFlowColors.Muted,
-                                modifier = Modifier.size(52.dp),
-                            )
-                        }
-                    },
                 )
-            } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.Movie,
-                        contentDescription = null,
-                        tint = StreamFlowColors.Muted,
-                        modifier = Modifier.size(52.dp),
-                    )
-                }
             }
 
             Box(
@@ -284,7 +360,24 @@ fun NativeContentDetailsScreen(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color(0x88000000), Color(0xE8000000)),
+                            colorStops = arrayOf(
+                                0f to Color.Black.copy(alpha = 0.05f),
+                                0.45f to Color.Black.copy(alpha = 0.30f),
+                                1f to Color.Black.copy(alpha = 0.92f),
+                            ),
+                        ),
+                    ),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colorStops = arrayOf(
+                                0f to Color.Black.copy(alpha = 0.65f),
+                                0.55f to Color.Black.copy(alpha = 0.10f),
+                                1f to Color.Transparent,
+                            ),
                         ),
                     ),
             )
@@ -293,14 +386,15 @@ fun NativeContentDetailsScreen(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .widthIn(max = 760.dp)
-                    .padding(if (isTv) 22.dp else 16.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                    .padding(if (isTv) 28.dp else 18.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
                     text = effectiveContent.title,
                     color = Color.White,
-                    fontSize = if (isTv) 28.sp else 22.sp,
+                    fontSize = if (isTv) 34.sp else 24.sp,
                     fontWeight = FontWeight.Bold,
+                    lineHeight = if (isTv) 38.sp else 28.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -311,8 +405,8 @@ fun NativeContentDetailsScreen(
                         effectiveContent.runtimeMinutes?.let { formatRuntime(it) },
                         effectiveContent.genres.take(2).takeIf { it.isNotEmpty() }?.joinToString(" / "),
                     ).joinToString("  •  "),
-                    color = StreamFlowColors.Primary,
-                    fontSize = 13.sp,
+                    color = Color.White.copy(alpha = 0.82f),
+                    fontSize = if (isTv) 14.sp else 13.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -330,6 +424,7 @@ fun NativeContentDetailsScreen(
                     label = primaryPlayLabel,
                     icon = Icons.Filled.PlayArrow,
                     isPrimary = true,
+                    isLoading = isPlayBusy,
                     onClick = primaryPlayAction,
                     modifier = Modifier.focusRequester(primaryFocusRequester),
                 )
@@ -353,81 +448,72 @@ fun NativeContentDetailsScreen(
             }
         }
 
-        // Clean segmented tab switcher (Episodes | Sources | Info)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            availableTabs.forEach { tab ->
-                val countSuffix = if (tab == DetailsTab.SOURCES && streamUpdate.candidates.isNotEmpty()) {
-                    " (${streamUpdate.candidates.size})"
-                } else {
-                    ""
-                }
-                UniversalActionButton(
-                    label = "${tab.label}$countSuffix",
-                    isHighlighted = activeTab == tab,
-                    onClick = { activeTab = tab },
-                )
-            }
-        }
-
-        // Tab content
-        when (activeTab) {
-            DetailsTab.EPISODES -> {
-                EpisodesSection(
-                    seasons = richDetails?.seasons.orEmpty(),
-                    episodes = episodes,
-                    selectedSeason = selectedSeason,
-                    selectedEpisode = selectedEpisode,
-                    onSelectSeason = { seasonNum ->
-                        selectedSeason = seasonNum
-                        selectedEpisode = 1
-                    },
-                    onSelectEpisodeAndOpenSources = { epNum ->
-                        selectedEpisode = epNum
-                        activeTab = DetailsTab.SOURCES
-                    },
-                    onStepSeason = { delta ->
-                        val next = (selectedSeason + delta).coerceAtLeast(1)
-                        if (next != selectedSeason) {
-                            selectedSeason = next
-                            selectedEpisode = 1
+        // Stacked Apple TV layout: Episodes first (for series), then Sources directly below, then Info
+        if (isSeriesLike) {
+            EpisodesSection(
+                seasons = richDetails?.seasons.orEmpty(),
+                episodes = episodes,
+                selectedSeason = selectedSeason,
+                selectedEpisode = selectedEpisode,
+                loadingEpisode = pendingAutoPlayEpisode ?: if (isPreparingPlayback) selectedEpisode else null,
+                onSelectSeason = { seasonNum ->
+                    selectedSeason = seasonNum
+                    selectedEpisode = 1
+                    pendingAutoPlayEpisode = null
+                    pendingPlayMovie = false
+                },
+                onSelectEpisodeAndPlay = { epNum ->
+                    if (!isPreparingPlayback) {
+                        if (epNum == selectedEpisode && !streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty()) {
+                            launchCandidates(streamUpdate.candidates, null)
+                        } else {
+                            selectedEpisode = epNum
+                            pendingAutoPlayEpisode = epNum
                         }
-                    },
-                    onStepEpisode = { delta ->
-                        selectedEpisode = (selectedEpisode + delta).coerceAtLeast(1)
-                    },
-                    onBrowseSources = { activeTab = DetailsTab.SOURCES },
-                )
-            }
-
-            DetailsTab.SOURCES -> {
-                SourcesSection(
-                    streamUpdate = streamUpdate,
-                    selectedFilter = selectedStreamFilter,
-                    embedProviders = embedProviders,
-                    savedWebsites = savedWebsites,
-                    hasDirectStream = hasDirectStream,
-                    isSeriesLike = isSeriesLike,
-                    selectedSeason = selectedSeason,
-                    selectedEpisode = selectedEpisode,
-                    onSelectFilter = { selectedStreamFilter = it },
-                    onRefreshStreams = { resolveNonce++ },
-                    onOpenSourcesHub = onOpenSources,
-                    onPlayCandidate = onPlayCandidate,
-                    onLaunchEmbed = { provider ->
-                        onLaunchEmbed(provider, selectedSeason, selectedEpisode)
-                    },
-                    onOpenWebsite = onOpenWebsite,
-                )
-            }
-
-            DetailsTab.INFO -> {
-                InfoSection(
-                    content = effectiveContent,
-                    richDetails = richDetails,
-                    isSeriesLike = isSeriesLike,
-                )
-            }
+                    }
+                },
+                onStepSeason = { delta ->
+                    val next = (selectedSeason + delta).coerceAtLeast(1)
+                    if (next != selectedSeason) {
+                        selectedSeason = next
+                        selectedEpisode = 1
+                        pendingAutoPlayEpisode = null
+                    }
+                },
+                onStepEpisode = { delta ->
+                    selectedEpisode = (selectedEpisode + delta).coerceAtLeast(1)
+                    pendingAutoPlayEpisode = null
+                },
+                onBrowseSources = primaryPlayAction,
+            )
         }
+
+        SourcesSection(
+            streamUpdate = streamUpdate,
+            selectedFilter = selectedStreamFilter,
+            embedProviders = embedProviders,
+            savedWebsites = savedWebsites,
+            hasDirectStream = hasDirectStream,
+            isSeriesLike = isSeriesLike,
+            selectedSeason = selectedSeason,
+            selectedEpisode = selectedEpisode,
+            onSelectFilter = { selectedStreamFilter = it },
+            onRefreshStreams = { resolveNonce++ },
+            onOpenSourcesHub = onOpenSources,
+            onPlayCandidate = { candidate ->
+                launchCandidates(streamUpdate.candidates, candidate)
+            },
+            onLaunchEmbed = { provider ->
+                onLaunchEmbed(provider, selectedSeason, selectedEpisode)
+            },
+            onOpenWebsite = onOpenWebsite,
+        )
+
+        InfoSection(
+            content = effectiveContent,
+            richDetails = richDetails,
+            isSeriesLike = isSeriesLike,
+        )
     }
 }
 
@@ -437,13 +523,20 @@ private fun EpisodesSection(
     episodes: List<TmdbEpisodeDetails>,
     selectedSeason: Int,
     selectedEpisode: Int,
+    loadingEpisode: Int?,
     onSelectSeason: (Int) -> Unit,
-    onSelectEpisodeAndOpenSources: (Int) -> Unit,
+    onSelectEpisodeAndPlay: (Int) -> Unit,
     onStepSeason: (Int) -> Unit,
     onStepEpisode: (Int) -> Unit,
     onBrowseSources: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            text = "Episodes",
+            color = StreamFlowColors.OnBackground,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+        )
         if (seasons.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(seasons, key = { it.seasonNumber }) { season ->
@@ -476,17 +569,21 @@ private fun EpisodesSection(
                     fontWeight = FontWeight.SemiBold,
                 )
                 UniversalActionButton(label = "E+", onClick = { onStepEpisode(1) })
-                UniversalActionButton(label = "Choose Source", isPrimary = true, onClick = onBrowseSources)
+                UniversalActionButton(label = "Play", isPrimary = true, onClick = onBrowseSources)
             }
         }
 
         if (episodes.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                episodes.forEach { ep ->
-                    EpisodeRowCard(
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+            ) {
+                items(episodes, key = { "${it.seasonNumber}-${it.episodeNumber}" }) { ep ->
+                    EpisodeCard(
                         episode = ep,
                         isSelected = ep.episodeNumber == selectedEpisode,
-                        onClick = { onSelectEpisodeAndOpenSources(ep.episodeNumber) },
+                        isStarting = ep.episodeNumber == loadingEpisode,
+                        onClick = { onSelectEpisodeAndPlay(ep.episodeNumber) },
                     )
                 }
             }
@@ -495,66 +592,181 @@ private fun EpisodesSection(
 }
 
 @Composable
-private fun EpisodeRowCard(
+private fun EpisodeCard(
     episode: TmdbEpisodeDetails,
     isSelected: Boolean,
+    isStarting: Boolean,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
     var isFocused by remember { mutableStateOf(false) }
-    val borderColor = when {
-        isFocused -> StreamFlowColors.FocusBorder
-        isSelected -> StreamFlowColors.Primary
-        else -> StreamFlowColors.CardBorder
-    }
-    val bgColor = if (isFocused) StreamFlowColors.SurfaceVariant else StreamFlowColors.Surface
+    val cardWidth = if (isTv) 300.dp else 256.dp
+    val thumbShape = RoundedCornerShape(14.dp)
 
-    Row(
+    val imageRequest = remember(episode.stillUrl) {
+        episode.stillUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(512, 288)
+                .crossfade(false)
+                .build()
+        }
+    }
+
+    Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bgColor)
-            .border(if (isFocused || isSelected) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
+            .width(cardWidth)
             .onFocusChanged { isFocused = it.isFocused }
-            .clickable(onClick = onClick)
-            .padding(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // Apple TV-style 16:9 thumbnail: focus scale + white ring apply only to the artwork
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(
-                    if (isSelected) StreamFlowColors.Primary.copy(alpha = 0.2f) else StreamFlowColors.Background,
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .tvFocusEffect(
+                    focused = isFocused,
+                    cornerRadius = 14.dp,
+                    focusedScale = 1.045f,
+                    ringWidth = 2.5.dp,
+                )
+                .clip(thumbShape)
+                .background(StreamFlowColors.SurfaceVariant)
+                .border(
+                    width = if (isSelected && !isFocused) 1.5.dp else 1.dp,
+                    color = if (isSelected && !isFocused) {
+                        StreamFlowColors.Primary.copy(alpha = 0.85f)
+                    } else {
+                        StreamFlowColors.CardBorder.copy(alpha = 0.5f)
+                    },
+                    shape = thumbShape,
                 ),
-            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = "${episode.episodeNumber}",
-                color = if (isSelected) StreamFlowColors.Primary else StreamFlowColors.OnBackground,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
+            // Layered fallback icon when stillUrl is absent or loading
+            Icon(
+                imageVector = Icons.Filled.Movie,
+                contentDescription = null,
+                tint = StreamFlowColors.Muted.copy(alpha = 0.4f),
+                modifier = Modifier
+                    .size(34.dp)
+                    .align(Alignment.Center),
             )
+
+            if (imageRequest != null) {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = episode.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Bottom gradient scrim for legible badges
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.55f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.72f),
+                        ),
+                    ),
+            )
+
+            // Play indicator or starting spinner on focus/selection
+            if (isStarting || isFocused || isSelected) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .align(Alignment.Center)
+                        .clip(CircleShape)
+                        .background(
+                            if (isFocused || isStarting) Color.White.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.6f),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isStarting) {
+                        CircularProgressIndicator(
+                            color = Color.Black,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Play episode ${episode.episodeNumber}",
+                            tint = if (isFocused) Color.Black else Color.White,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
+            }
+
+            // Episode badge (bottom-left)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        if (isSelected) StreamFlowColors.Primary else Color.Black.copy(alpha = 0.72f),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = "S${episode.seasonNumber} E${episode.episodeNumber}",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            // Runtime badge (bottom-right)
+            episode.runtimeMinutes?.let { runtime ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = "${runtime}m",
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
         }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
+
+        // Context metadata below thumbnail
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val contextMeta = listOfNotNull(
+                "EPISODE ${episode.episodeNumber}",
+                episode.voteAverage?.takeIf { it > 0.0 }?.let { "★ ${String.format(Locale.US, "%.1f", it)}" },
+                episode.airDate?.takeIf { it.isNotBlank() },
+            ).joinToString("  •  ")
             Text(
-                text = episode.name,
-                color = StreamFlowColors.OnBackground,
-                fontSize = 14.sp,
+                text = contextMeta,
+                color = if (isFocused || isSelected) StreamFlowColors.Primary else StreamFlowColors.Muted,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val meta = listOfNotNull(
-                episode.airDate,
-                episode.runtimeMinutes?.let { "${it}m" },
-            ).joinToString(" • ")
-            if (meta.isNotEmpty()) {
-                Text(text = meta, color = StreamFlowColors.Primary, fontSize = 11.sp)
-            }
+            Text(
+                text = episode.name,
+                color = if (isFocused) Color.White else StreamFlowColors.OnBackground,
+                fontSize = if (isTv) 15.sp else 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (!episode.overview.isNullOrBlank()) {
                 Text(
                     text = episode.overview,
@@ -566,12 +778,6 @@ private fun EpisodeRowCard(
                 )
             }
         }
-        Icon(
-            imageVector = Icons.Filled.PlayArrow,
-            contentDescription = "Play episode",
-            tint = if (isFocused || isSelected) StreamFlowColors.Primary else StreamFlowColors.Muted,
-            modifier = Modifier.size(22.dp),
-        )
     }
 }
 
@@ -782,16 +988,22 @@ private fun StreamSourceRow(
     onClick: () -> Unit,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val borderColor = if (isFocused) StreamFlowColors.FocusBorder else StreamFlowColors.CardBorder
     val bgColor = if (isFocused) StreamFlowColors.SurfaceVariant else StreamFlowColors.Surface
+    val shape = RoundedCornerShape(14.dp)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bgColor)
-            .border(if (isFocused) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
             .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusEffect(
+                focused = isFocused,
+                cornerRadius = 14.dp,
+                focusedScale = 1.012f,
+                ringWidth = 2.dp,
+            )
+            .clip(shape)
+            .background(bgColor)
+            .border(1.dp, StreamFlowColors.CardBorder.copy(alpha = 0.6f), shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -829,8 +1041,11 @@ private fun StreamSourceRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (candidate.hasMultiAudio) {
+                SourceBadge(label = "Multi-Audio", highlight = true)
+            }
             candidate.qualityLabel?.takeIf { it.isNotBlank() }?.let {
-                SourceBadge(label = it, highlight = true)
+                SourceBadge(label = it, highlight = !candidate.hasMultiAudio)
             }
             candidate.formatLabel?.takeIf { it.isNotBlank() }?.let {
                 SourceBadge(label = it, highlight = false)

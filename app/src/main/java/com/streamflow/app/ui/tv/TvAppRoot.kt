@@ -1,7 +1,12 @@
 package com.streamflow.app.ui.tv
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,8 +17,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
@@ -25,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,11 +43,18 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -63,9 +78,11 @@ import com.streamflow.app.feature.home.StreamFlowViewModel
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.embeds.EmbedRequest
 import com.streamflow.app.integrations.embeds.EmbedUrlResolver
+import com.streamflow.app.playback.DirectPlaybackLaunch
 import com.streamflow.app.playback.PlaybackResult
 import com.streamflow.app.player.NativeVideoPlayerScreen
 import com.streamflow.app.ui.components.StreamFlowBrandHeader
+import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
 import com.streamflow.app.ui.sources.SourcesHubScreen
@@ -100,8 +117,7 @@ fun TvAppRoot() {
 
     var activeBrowserRequest by remember { mutableStateOf<BrowserLaunchRequest?>(null) }
     var selectedNativeContent by remember { mutableStateOf<StreamContent?>(null) }
-    var activeDirectPlayback by remember { mutableStateOf<Pair<StreamContent, DetectedMediaStream>?>(null) }
-    var directPlaybackResumeMs by remember { mutableLongStateOf(0L) }
+    var activeDirectPlayback by remember { mutableStateOf<DirectPlaybackLaunch?>(null) }
     var selectedWebsiteForActions by remember { mutableStateOf<WebsiteItem?>(null) }
     var showAddEditDialog by remember { mutableStateOf(false) }
     var editingWebsite by remember { mutableStateOf<WebsiteItem?>(null) }
@@ -114,18 +130,20 @@ fun TvAppRoot() {
         }
     }
 
-    activeDirectPlayback?.let { (content, stream) ->
+    activeDirectPlayback?.let { launch ->
         NativeVideoPlayerScreen(
-            title = content.title,
-            stream = stream,
+            title = launch.content.title,
+            stream = launch.stream,
             preferences = uiState.preferences,
-            initialPositionMs = directPlaybackResumeMs,
+            initialPositionMs = launch.resumePositionMs,
+            candidates = launch.candidates,
+            initialCandidateIndex = launch.initialCandidateIndex,
             onProgressSaved = { posMs, durMs ->
                 viewModel.savePlaybackProgress(
                     websiteId = null,
-                    title = content.title,
-                    pageUrl = stream.url,
-                    streamUrl = stream.url,
+                    title = launch.content.title,
+                    pageUrl = launch.stream.url,
+                    streamUrl = launch.stream.url,
                     positionMs = posMs,
                     durationMs = durMs,
                 )
@@ -188,8 +206,11 @@ fun TvAppRoot() {
                     try {
                         when (val res = viewModel.resolveDirectPlayback(content)) {
                             is PlaybackResult.NativeStream -> {
-                                directPlaybackResumeMs = res.resumePositionMs
-                                activeDirectPlayback = content to res.stream
+                                activeDirectPlayback = DirectPlaybackLaunch(
+                                    content = content,
+                                    stream = res.stream,
+                                    resumePositionMs = res.resumePositionMs,
+                                )
                             }
                             is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
                             is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
@@ -206,8 +227,12 @@ fun TvAppRoot() {
                     try {
                         when (val res = viewModel.resolveCandidatePlayback(content, candidate)) {
                             is PlaybackResult.NativeStream -> {
-                                directPlaybackResumeMs = res.resumePositionMs
-                                activeDirectPlayback = content to res.stream
+                                activeDirectPlayback = DirectPlaybackLaunch(
+                                    content = content,
+                                    stream = res.stream,
+                                    candidates = listOf(candidate),
+                                    resumePositionMs = res.resumePositionMs,
+                                )
                             }
                             is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
                             is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
@@ -217,6 +242,28 @@ fun TvAppRoot() {
                     } catch (_: Exception) {
                         viewModel.postStatusMessage("Unable to play the selected source")
                     }
+                }
+            },
+            onPlayQueue = { rawCandidates, preferred ->
+                try {
+                    val (res, orderedQueue) = viewModel.resolveQueuePlayback(content, rawCandidates, preferred)
+                    when (res) {
+                        is PlaybackResult.NativeStream -> {
+                            activeDirectPlayback = DirectPlaybackLaunch(
+                                content = content,
+                                stream = res.stream,
+                                candidates = orderedQueue,
+                                initialCandidateIndex = 0,
+                                resumePositionMs = res.resumePositionMs,
+                            )
+                        }
+                        is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
+                        is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    viewModel.postStatusMessage("Unable to start playback for ${content.title}")
                 }
             },
             onResolveStreams = { item, season, episode ->
@@ -248,8 +295,11 @@ fun TvAppRoot() {
                     try {
                         when (val res = viewModel.resolveEmbedPlayback(content, provider, season, episode)) {
                             is PlaybackResult.NativeStream -> {
-                                directPlaybackResumeMs = res.resumePositionMs
-                                activeDirectPlayback = content to res.stream
+                                activeDirectPlayback = DirectPlaybackLaunch(
+                                    content = content,
+                                    stream = res.stream,
+                                    resumePositionMs = res.resumePositionMs,
+                                )
                             }
                             is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
                             is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
@@ -312,20 +362,14 @@ fun TvAppRoot() {
             .fillMaxSize()
             .background(StreamFlowColors.Background),
     ) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            TvNavigationRail(
-                currentRoute = currentRoute,
-                onSelectDestination = navigateTo,
-            )
-
-            NavHost(
-                navController = navController,
-                startDestination = StreamFlowDestination.DISCOVER.route,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(horizontal = 36.dp, vertical = 28.dp),
-            ) {
+        // Reserve a fixed inset for the collapsed icon rail so expanding the sidebar never shifts content layout.
+        NavHost(
+            navController = navController,
+            startDestination = StreamFlowDestination.DISCOVER.route,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 88.dp, end = 28.dp, top = 14.dp),
+        ) {
                 composable(StreamFlowDestination.DISCOVER.route) {
                     NativeDiscoverScreen(
                         catalog = uiState.nativeCatalog,
@@ -337,7 +381,6 @@ fun TvAppRoot() {
                         onSelectContent = { selectedNativeContent = it },
                         onResumeContinueWatching = { item ->
                             if (item.websiteId == null && !item.streamUrl.isNullOrBlank()) {
-                                directPlaybackResumeMs = item.positionMs
                                 val pseudo = StreamContent(
                                     id = item.mediaKey,
                                     title = item.title,
@@ -345,12 +388,16 @@ fun TvAppRoot() {
                                     sourceName = "Continue Watching",
                                     streamUrl = item.streamUrl,
                                 )
-                                activeDirectPlayback = pseudo to DetectedMediaStream(
-                                    url = item.streamUrl,
-                                    refererUrl = null,
-                                    originUrl = null,
-                                    cookieHeader = null,
-                                    userAgent = BrowserPolicy.userAgentFor(uiState.preferences.userAgentMode),
+                                activeDirectPlayback = DirectPlaybackLaunch(
+                                    content = pseudo,
+                                    stream = DetectedMediaStream(
+                                        url = item.streamUrl,
+                                        refererUrl = null,
+                                        originUrl = null,
+                                        cookieHeader = null,
+                                        userAgent = BrowserPolicy.userAgentFor(uiState.preferences.userAgentMode),
+                                    ),
+                                    resumePositionMs = item.positionMs,
                                 )
                             } else {
                                 val linkedSite = item.websiteId?.let { id -> uiState.websites.find { it.id == id } }
@@ -466,7 +513,18 @@ fun TvAppRoot() {
                     )
                 }
             }
-        }
+
+        // Floating icon-only rail that expands smoothly over content when focused
+        TvFloatingSidebar(
+            currentRoute = currentRoute,
+            quickSites = remember(uiState.websites) {
+                val favs = uiState.websites.filter { it.isFavorite }
+                (favs + uiState.websites.filterNot { it.isFavorite }).take(4)
+            },
+            onSelectDestination = navigateTo,
+            onOpenWebsite = openWebsite,
+            modifier = Modifier.align(Alignment.CenterStart),
+        )
 
         uiState.statusMessage?.let { message ->
             Box(
@@ -609,61 +667,268 @@ fun TvAppRoot() {
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun TvNavigationRail(
+private fun TvFloatingSidebar(
     currentRoute: String,
+    quickSites: List<WebsiteItem>,
     onSelectDestination: (StreamFlowDestination) -> Unit,
+    onOpenWebsite: (WebsiteItem) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = Modifier
-            .width(210.dp)
-            .fillMaxHeight()
-            .background(StreamFlowColors.Surface)
-            .padding(horizontal = 16.dp, vertical = 28.dp)
-            .focusRestorer(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        StreamFlowBrandHeader(
-            iconSize = 36.dp,
-            fontSize = 21.sp,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-        )
-        Spacer(modifier = Modifier.height(12.dp))
+    var isExpanded by remember { mutableStateOf(false) }
+    val sidebarWidth by animateDpAsState(
+        targetValue = if (isExpanded) 232.dp else 64.dp,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "tvSidebarWidth",
+    )
 
-        StreamFlowDestination.entries.forEach { destination ->
-            val selected = currentRoute == destination.route
-            Surface(
-                onClick = { onSelectDestination(destination) },
-                modifier = Modifier.fillMaxWidth(),
-                shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(12.dp)),
-                colors = ClickableSurfaceDefaults.colors(
-                    containerColor = if (selected) StreamFlowColors.SurfaceVariant else StreamFlowColors.Surface,
-                    focusedContainerColor = StreamFlowColors.Primary,
-                    contentColor = if (selected) StreamFlowColors.Primary else StreamFlowColors.OnSurface,
-                    focusedContentColor = StreamFlowColors.OnPrimary,
-                ),
-                border = ClickableSurfaceDefaults.border(
-                    focusedBorder = Border(
-                        border = BorderStroke(2.dp, StreamFlowColors.FocusBorder),
-                        shape = RoundedCornerShape(12.dp),
+    val timeFormatter = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
+    var clockText by remember { mutableStateOf(timeFormatter.format(Date())) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            clockText = timeFormatter.format(Date())
+        }
+    }
+
+    val sidebarShape = RoundedCornerShape(24.dp)
+    val badgeColors = remember {
+        listOf(
+            Color(0xFF0A84FF),
+            Color(0xFF5E5CE6),
+            Color(0xFFFF9F0A),
+            Color(0xFF30D158),
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .padding(start = 14.dp, top = 16.dp, bottom = 16.dp)
+            .width(sidebarWidth)
+            .fillMaxHeight()
+            .onFocusChanged { isExpanded = it.hasFocus }
+            .clip(sidebarShape)
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0f to Color(0xFF232328).copy(alpha = if (isExpanded) 0.97f else 0.90f),
+                        0.45f to Color(0xFF19191D).copy(alpha = if (isExpanded) 0.97f else 0.90f),
+                        1f to Color(0xFF131317).copy(alpha = if (isExpanded) 0.98f else 0.92f),
                     ),
                 ),
+            )
+            .border(
+                width = 1.dp,
+                color = Color.White.copy(alpha = if (isExpanded) 0.16f else 0.10f),
+                shape = sidebarShape,
+            )
+            .padding(horizontal = if (isExpanded) 12.dp else 8.dp, vertical = 16.dp)
+            .verticalScroll(rememberScrollState())
+            .focusRestorer(),
+        horizontalAlignment = if (isExpanded) Alignment.Start else Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        // Header row: compact mark when collapsed, brand + live clock when expanded
+        if (isExpanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
+                    .padding(bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Icon(
-                        imageVector = destination.icon(),
-                        contentDescription = destination.label,
-                    )
-                    Text(
-                        text = destination.label,
-                        fontSize = 16.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    )
-                }
+                StreamFlowBrandHeader(
+                    iconSize = 26.dp,
+                    fontSize = 15.sp,
+                )
+                Text(
+                    text = clockText,
+                    color = Color.White.copy(alpha = 0.58f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
             }
+        } else {
+            Box(
+                modifier = Modifier
+                    .padding(bottom = 14.dp)
+                    .size(30.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                StreamFlowBrandHeader(
+                    iconSize = 26.dp,
+                    fontSize = 0.sp,
+                    showWordmark = false,
+                )
+            }
+        }
+
+        // Primary navigation items
+        StreamFlowDestination.entries.forEach { destination ->
+            TvSidebarItem(
+                label = destination.label,
+                icon = destination.icon(),
+                selected = currentRoute == destination.route,
+                expanded = isExpanded,
+                onClick = { onSelectDestination(destination) },
+            )
+        }
+
+        if (quickSites.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isExpanded) 6.dp else 8.dp)
+                    .height(1.dp)
+                    .background(Color.White.copy(alpha = 0.10f)),
+            )
+            if (isExpanded) {
+                Text(
+                    text = "Channels & Sites",
+                    color = Color.White.copy(alpha = 0.45f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            } else {
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+            quickSites.forEachIndexed { idx, site ->
+                TvSidebarSiteItem(
+                    name = site.name,
+                    badgeColor = badgeColors[idx % badgeColors.size],
+                    expanded = isExpanded,
+                    onClick = { onOpenWebsite(site) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvSidebarItem(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    expanded: Boolean,
+    onClick: () -> Unit,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val containerColor = when {
+        isFocused -> Color(0xFFEBEBF0)
+        selected -> Color.White.copy(alpha = 0.15f)
+        else -> Color.Transparent
+    }
+    val contentColor = when {
+        isFocused -> Color.Black
+        selected -> Color.White
+        else -> Color.White.copy(alpha = 0.80f)
+    }
+    val iconCircleColor = when {
+        isFocused -> Color.Black.copy(alpha = 0.08f)
+        selected -> Color.White.copy(alpha = 0.14f)
+        else -> Color.White.copy(alpha = 0.08f)
+    }
+
+    Row(
+        modifier = Modifier
+            .then(if (expanded) Modifier.fillMaxWidth() else Modifier)
+            .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusEffect(
+                focused = isFocused,
+                cornerRadius = 14.dp,
+                focusedScale = 1.03f,
+                ringWidth = 0.dp,
+            )
+            .clip(RoundedCornerShape(14.dp))
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (expanded) 10.dp else 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (expanded) Arrangement.spacedBy(12.dp) else Arrangement.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(iconCircleColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        if (expanded) {
+            Text(
+                text = label,
+                color = contentColor,
+                fontSize = 15.sp,
+                fontWeight = if (selected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvSidebarSiteItem(
+    name: String,
+    badgeColor: Color,
+    expanded: Boolean,
+    onClick: () -> Unit,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val containerColor = if (isFocused) Color(0xFFEBEBF0) else Color.Transparent
+    val textColor = if (isFocused) Color.Black else Color.White.copy(alpha = 0.82f)
+    val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "W"
+
+    Row(
+        modifier = Modifier
+            .then(if (expanded) Modifier.fillMaxWidth() else Modifier)
+            .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusEffect(
+                focused = isFocused,
+                cornerRadius = 14.dp,
+                focusedScale = 1.03f,
+                ringWidth = 0.dp,
+            )
+            .clip(RoundedCornerShape(14.dp))
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (expanded) 10.dp else 8.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (expanded) Arrangement.spacedBy(12.dp) else Arrangement.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(badgeColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = initial,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        if (expanded) {
+            Text(
+                text = name,
+                color = textColor,
+                fontSize = 14.sp,
+                fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

@@ -1,7 +1,9 @@
 package com.streamflow.app.data.model
 
+import androidx.compose.runtime.Immutable
 import com.streamflow.app.core.common.UrlValidator
 
+@Immutable
 data class PlaybackProgress(
     val mediaKey: String,
     val websiteId: String?,

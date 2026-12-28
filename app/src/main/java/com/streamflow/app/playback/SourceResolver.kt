@@ -107,7 +107,11 @@ class SourceResolver(
                 completed += advanceBy
                 SourceResolutionUpdate(
                     candidates = collected.values
-                        .sortedByDescending { it.priorityScore }
+                        .sortedWith(
+                            compareBy<ResolvedStreamCandidate> { SourceHealthProbe.isRecentlyFailed(it.url) }
+                                .thenByDescending { it.hasMultiAudio }
+                                .thenByDescending { it.priorityScore },
+                        )
                         .take(MAX_RESULTS),
                     completedSources = completed,
                     totalSources = total,

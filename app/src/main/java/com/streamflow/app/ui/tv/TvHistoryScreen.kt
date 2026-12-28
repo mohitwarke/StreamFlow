@@ -49,8 +49,9 @@ fun TvHistoryScreen(
                     Text(
                         text = "History",
                         color = StreamFlowColors.OnBackground,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.4).sp,
                     )
                     Text(
                         text = "Recently opened websites on this device",
@@ -82,21 +83,21 @@ fun TvHistoryScreen(
                 Surface(
                     onClick = { onSelectHistoryEntry(entry) },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(12.dp)),
+                    shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(16.dp)),
                     colors = ClickableSurfaceDefaults.colors(
                         containerColor = StreamFlowColors.Surface,
-                        focusedContainerColor = StreamFlowColors.SurfaceVariant,
+                        focusedContainerColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.10f),
                         contentColor = StreamFlowColors.OnSurface,
                         focusedContentColor = StreamFlowColors.OnBackground,
                     ),
                     border = ClickableSurfaceDefaults.border(
                         border = Border(
                             border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(16.dp),
                         ),
                         focusedBorder = Border(
-                            border = BorderStroke(2.dp, StreamFlowColors.FocusBorder),
-                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(2.5.dp, StreamFlowColors.FocusBorder),
+                            shape = RoundedCornerShape(16.dp),
                         ),
                     ),
                 ) {

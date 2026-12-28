@@ -42,8 +42,9 @@ fun MobileFavoritesScreen(
             Text(
                 text = "Favorites",
                 color = StreamFlowColors.OnBackground,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
             )
         }
 

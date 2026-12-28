@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -26,12 +27,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -54,6 +55,7 @@ import com.streamflow.app.feature.home.StreamFlowViewModel
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.embeds.EmbedRequest
 import com.streamflow.app.integrations.embeds.EmbedUrlResolver
+import com.streamflow.app.playback.DirectPlaybackLaunch
 import com.streamflow.app.playback.PlaybackResult
 import com.streamflow.app.player.NativeVideoPlayerScreen
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
@@ -90,8 +92,7 @@ fun MobileAppRoot() {
 
     var activeBrowserRequest by remember { mutableStateOf<BrowserLaunchRequest?>(null) }
     var selectedNativeContent by remember { mutableStateOf<StreamContent?>(null) }
-    var activeDirectPlayback by remember { mutableStateOf<Pair<StreamContent, DetectedMediaStream>?>(null) }
-    var directPlaybackResumeMs by remember { mutableLongStateOf(0L) }
+    var activeDirectPlayback by remember { mutableStateOf<DirectPlaybackLaunch?>(null) }
     var showAddEditDialog by remember { mutableStateOf(false) }
     var editingWebsite by remember { mutableStateOf<WebsiteItem?>(null) }
     var pendingConfirmation by remember { mutableStateOf<MobilePendingConfirmation?>(null) }
@@ -102,18 +103,20 @@ fun MobileAppRoot() {
         viewModel.clearStatusMessage()
     }
 
-    activeDirectPlayback?.let { (content, stream) ->
+    activeDirectPlayback?.let { launch ->
         NativeVideoPlayerScreen(
-            title = content.title,
-            stream = stream,
+            title = launch.content.title,
+            stream = launch.stream,
             preferences = uiState.preferences,
-            initialPositionMs = directPlaybackResumeMs,
+            initialPositionMs = launch.resumePositionMs,
+            candidates = launch.candidates,
+            initialCandidateIndex = launch.initialCandidateIndex,
             onProgressSaved = { posMs, durMs ->
                 viewModel.savePlaybackProgress(
                     websiteId = null,
-                    title = content.title,
-                    pageUrl = stream.url,
-                    streamUrl = stream.url,
+                    title = launch.content.title,
+                    pageUrl = launch.stream.url,
+                    streamUrl = launch.stream.url,
                     positionMs = posMs,
                     durationMs = durMs,
                 )
@@ -176,8 +179,11 @@ fun MobileAppRoot() {
                     try {
                         when (val res = viewModel.resolveDirectPlayback(content)) {
                             is PlaybackResult.NativeStream -> {
-                                directPlaybackResumeMs = res.resumePositionMs
-                                activeDirectPlayback = content to res.stream
+                                activeDirectPlayback = DirectPlaybackLaunch(
+                                    content = content,
+                                    stream = res.stream,
+                                    resumePositionMs = res.resumePositionMs,
+                                )
                             }
                             is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
                             is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
@@ -194,8 +200,12 @@ fun MobileAppRoot() {
                     try {
                         when (val res = viewModel.resolveCandidatePlayback(content, candidate)) {
                             is PlaybackResult.NativeStream -> {
-                                directPlaybackResumeMs = res.resumePositionMs
-                                activeDirectPlayback = content to res.stream
+                                activeDirectPlayback = DirectPlaybackLaunch(
+                                    content = content,
+                                    stream = res.stream,
+                                    candidates = listOf(candidate),
+                                    resumePositionMs = res.resumePositionMs,
+                                )
                             }
                             is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
                             is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
@@ -205,6 +215,28 @@ fun MobileAppRoot() {
                     } catch (_: Exception) {
                         viewModel.postStatusMessage("Unable to play the selected source")
                     }
+                }
+            },
+            onPlayQueue = { rawCandidates, preferred ->
+                try {
+                    val (res, orderedQueue) = viewModel.resolveQueuePlayback(content, rawCandidates, preferred)
+                    when (res) {
+                        is PlaybackResult.NativeStream -> {
+                            activeDirectPlayback = DirectPlaybackLaunch(
+                                content = content,
+                                stream = res.stream,
+                                candidates = orderedQueue,
+                                initialCandidateIndex = 0,
+                                resumePositionMs = res.resumePositionMs,
+                            )
+                        }
+                        is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
+                        is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    viewModel.postStatusMessage("Unable to start playback for ${content.title}")
                 }
             },
             onResolveStreams = { item, season, episode ->
@@ -236,8 +268,11 @@ fun MobileAppRoot() {
                     try {
                         when (val res = viewModel.resolveEmbedPlayback(content, provider, season, episode)) {
                             is PlaybackResult.NativeStream -> {
-                                directPlaybackResumeMs = res.resumePositionMs
-                                activeDirectPlayback = content to res.stream
+                                activeDirectPlayback = DirectPlaybackLaunch(
+                                    content = content,
+                                    stream = res.stream,
+                                    resumePositionMs = res.resumePositionMs,
+                                )
                             }
                             is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
                             is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
@@ -306,7 +341,10 @@ fun MobileAppRoot() {
                 StreamFlowDestination.HISTORY,
                 StreamFlowDestination.SETTINGS,
             )
-            NavigationBar(containerColor = StreamFlowColors.Surface) {
+            NavigationBar(
+                containerColor = StreamFlowColors.Surface,
+                tonalElevation = 0.dp,
+            ) {
                 mobileBottomDestinations.forEach { destination ->
                     NavigationBarItem(
                         selected = currentRoute == destination.route,
@@ -318,6 +356,13 @@ fun MobileAppRoot() {
                             )
                         },
                         label = { Text(destination.label) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Color.White,
+                            selectedTextColor = Color.White,
+                            indicatorColor = Color.White.copy(alpha = 0.14f),
+                            unselectedIconColor = StreamFlowColors.Muted,
+                            unselectedTextColor = StreamFlowColors.Muted,
+                        ),
                     )
                 }
             }
@@ -342,7 +387,6 @@ fun MobileAppRoot() {
                     onSelectContent = { selectedNativeContent = it },
                     onResumeContinueWatching = { item ->
                         if (item.websiteId == null && !item.streamUrl.isNullOrBlank()) {
-                            directPlaybackResumeMs = item.positionMs
                             val pseudo = StreamContent(
                                 id = item.mediaKey,
                                 title = item.title,
@@ -350,12 +394,16 @@ fun MobileAppRoot() {
                                 sourceName = "Continue Watching",
                                 streamUrl = item.streamUrl,
                             )
-                            activeDirectPlayback = pseudo to DetectedMediaStream(
-                                url = item.streamUrl,
-                                refererUrl = null,
-                                originUrl = null,
-                                cookieHeader = null,
-                                userAgent = BrowserPolicy.userAgentFor(uiState.preferences.userAgentMode),
+                            activeDirectPlayback = DirectPlaybackLaunch(
+                                content = pseudo,
+                                stream = DetectedMediaStream(
+                                    url = item.streamUrl,
+                                    refererUrl = null,
+                                    originUrl = null,
+                                    cookieHeader = null,
+                                    userAgent = BrowserPolicy.userAgentFor(uiState.preferences.userAgentMode),
+                                ),
+                                resumePositionMs = item.positionMs,
                             )
                         } else {
                             val linkedSite = item.websiteId?.let { id -> uiState.websites.find { it.id == id } }

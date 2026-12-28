@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Search
@@ -86,8 +87,9 @@ fun MobileWebsitesScreen(
                 Text(
                     text = "Websites",
                     color = StreamFlowColors.OnBackground,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
                 )
                 FilledTonalButton(onClick = onAddWebsiteClick) {
                     Icon(Icons.Filled.Add, contentDescription = null)
@@ -101,9 +103,19 @@ fun MobileWebsitesScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search websites or domains") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                placeholder = { Text("Search websites or domains", color = StreamFlowColors.Muted) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = StreamFlowColors.Muted) },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = StreamFlowColors.OnBackground,
+                    unfocusedTextColor = StreamFlowColors.OnBackground,
+                    focusedContainerColor = StreamFlowColors.Surface,
+                    unfocusedContainerColor = StreamFlowColors.Surface,
+                    focusedBorderColor = StreamFlowColors.FocusBorder.copy(alpha = 0.45f),
+                    unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                    cursorColor = StreamFlowColors.Primary,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

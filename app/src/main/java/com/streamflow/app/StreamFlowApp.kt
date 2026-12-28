@@ -30,7 +30,7 @@ class StreamFlowApp : Application(), ImageLoaderFactory {
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("favicon_cache"))
+                    .directory(cacheDir.resolve("image_cache"))
                     .maxSizeBytes(profile.coilDiskCacheBytes)
                     .build()
             }

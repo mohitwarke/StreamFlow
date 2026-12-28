@@ -1,5 +1,6 @@
 package com.streamflow.app.integrations.providers
 
+import androidx.compose.runtime.Immutable
 import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.ImdbIdParser
 import com.streamflow.app.integrations.core.StreamContent
@@ -28,11 +29,13 @@ data class TmdbExternalIds(
     val tvdbId: Int? = null,
 )
 
+@Immutable
 data class TmdbCastMember(
     val name: String,
     val character: String?,
 )
 
+@Immutable
 data class TmdbSeasonSummary(
     val seasonNumber: Int,
     val name: String,
@@ -41,6 +44,7 @@ data class TmdbSeasonSummary(
     val posterUrl: String?,
 )
 
+@Immutable
 data class TmdbEpisodeDetails(
     val episodeNumber: Int,
     val seasonNumber: Int,
@@ -52,6 +56,7 @@ data class TmdbEpisodeDetails(
     val voteAverage: Double?,
 )
 
+@Immutable
 data class TmdbContentDetails(
     val tmdbId: Int,
     val imdbId: String?,

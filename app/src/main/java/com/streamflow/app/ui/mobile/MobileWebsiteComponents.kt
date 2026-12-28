@@ -76,9 +76,9 @@ fun MobileWebsiteCard(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = StreamFlowColors.Surface),
-        border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
+        border = BorderStroke(1.dp, StreamFlowColors.CardBorder.copy(alpha = 0.7f)),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -179,9 +179,9 @@ fun MobileContinueWatchingCard(
 ) {
     Card(
         modifier = modifier.clickable(onClick = onResume),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = StreamFlowColors.Surface),
-        border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
+        border = BorderStroke(1.dp, StreamFlowColors.CardBorder.copy(alpha = 0.7f)),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -247,8 +247,8 @@ fun MobileContinueWatchingCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(4.dp),
-                color = StreamFlowColors.Primary,
-                trackColor = StreamFlowColors.Background,
+                color = Color.White,
+                trackColor = Color.White.copy(alpha = 0.16f),
             )
         }
     }

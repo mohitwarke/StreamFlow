@@ -1,5 +1,6 @@
 package com.streamflow.app.integrations.addons
 
+import androidx.compose.runtime.Immutable
 import com.streamflow.app.browser.DetectedSubtitleTrack
 import com.streamflow.app.playback.PlaybackDecisionState
 
@@ -40,6 +41,7 @@ data class AddonManifest(
     }
 }
 
+@Immutable
 data class ResolvedStreamCandidate(
     val id: String,
     val sourceId: String,
@@ -60,4 +62,5 @@ data class ResolvedStreamCandidate(
     val language: String? = null,
     val size: String? = null,
     val mimeType: String? = null,
+    val hasMultiAudio: Boolean = false,
 )

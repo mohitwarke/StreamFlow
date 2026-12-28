@@ -2,7 +2,6 @@ package com.streamflow.app.ui.components
 
 import android.view.KeyEvent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,9 +41,12 @@ import com.streamflow.app.ui.theme.StreamFlowColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private val FocusedFill = Color.White
+private val FocusedContent = Color.Black
+
 /**
  * Universal button that responds to BOTH touch clicks (smartphones) and D-pad OK/Enter focus (Android TV).
- * Avoids androidx.tv.material3.Surface's touch-ignoring behavior on shared TV + Mobile overlays/dialogs.
+ * Uses an Apple TV style focus state: white fill, black text and a GPU-only scale animation.
  */
 @Composable
 fun UniversalActionButton(
@@ -53,43 +56,47 @@ fun UniversalActionButton(
     icon: ImageVector? = null,
     isPrimary: Boolean = false,
     isHighlighted: Boolean = false,
+    isLoading: Boolean = false,
 ) {
     var isFocused by remember { mutableStateOf(false) }
 
     val containerColor = when {
-        isFocused -> StreamFlowColors.Primary
-        isPrimary -> StreamFlowColors.SurfaceVariant
-        isHighlighted -> StreamFlowColors.Primary.copy(alpha = 0.18f)
-        else -> StreamFlowColors.Surface
+        isFocused -> FocusedFill
+        isPrimary -> StreamFlowColors.Primary
+        isHighlighted -> Color.White.copy(alpha = 0.14f)
+        else -> StreamFlowColors.SurfaceVariant
     }
     val contentColor = when {
-        isFocused -> StreamFlowColors.OnPrimary
-        isPrimary || isHighlighted -> StreamFlowColors.Primary
-        else -> StreamFlowColors.OnSurface
-    }
-    val borderColor = when {
-        isFocused -> StreamFlowColors.FocusBorder
-        isHighlighted -> StreamFlowColors.Primary
-        else -> StreamFlowColors.CardBorder
+        isFocused -> FocusedContent
+        isPrimary -> StreamFlowColors.OnPrimary
+        isHighlighted -> StreamFlowColors.OnBackground
+        else -> StreamFlowColors.OnBackground
     }
 
     Row(
         modifier = modifier
             .heightIn(min = 42.dp)
+            .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusEffect(
+                focused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.04f,
+                ringWidth = 2.dp,
+            )
             .clip(RoundedCornerShape(10.dp))
             .background(containerColor)
-            .border(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = borderColor,
-                shape = RoundedCornerShape(10.dp),
-            )
-            .onFocusChanged { isFocused = it.isFocused }
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (icon != null) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                color = contentColor,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(18.dp),
+            )
+        } else if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
@@ -119,27 +126,28 @@ fun UniversalIconButton(
     var isFocused by remember { mutableStateOf(false) }
 
     val containerColor = when {
-        isFocused -> StreamFlowColors.Primary
-        isPrimary -> StreamFlowColors.SurfaceVariant
-        else -> StreamFlowColors.Surface.copy(alpha = 0.9f)
+        isFocused -> FocusedFill
+        isPrimary -> StreamFlowColors.Primary
+        else -> StreamFlowColors.SurfaceVariant
     }
     val contentColor = when {
-        isFocused -> StreamFlowColors.OnPrimary
-        isPrimary -> StreamFlowColors.Primary
-        else -> StreamFlowColors.OnSurface
+        isFocused -> FocusedContent
+        isPrimary -> StreamFlowColors.OnPrimary
+        else -> StreamFlowColors.OnBackground
     }
 
     Box(
         modifier = modifier
             .size(44.dp)
+            .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusEffect(
+                focused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.05f,
+                ringWidth = 2.dp,
+            )
             .clip(RoundedCornerShape(10.dp))
             .background(containerColor)
-            .border(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) StreamFlowColors.FocusBorder else StreamFlowColors.CardBorder,
-                shape = RoundedCornerShape(10.dp),
-            )
-            .onFocusChanged { isFocused = it.isFocused }
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -168,25 +176,14 @@ fun UniversalRepeatableIconButton(
     val latestOnStep by rememberUpdatedState(onStep)
     val scope = rememberCoroutineScope()
 
-    val containerColor = when {
-        isPressed || isFocused -> StreamFlowColors.Primary
-        else -> StreamFlowColors.Surface.copy(alpha = 0.9f)
-    }
-    val contentColor = when {
-        isPressed || isFocused -> StreamFlowColors.OnPrimary
-        else -> StreamFlowColors.OnSurface
-    }
+    val containerColor = if (isPressed || isFocused) FocusedFill else StreamFlowColors.SurfaceVariant
+    val contentColor = if (isPressed || isFocused) FocusedContent else StreamFlowColors.OnBackground
 
     Box(
         modifier = modifier
             .size(44.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(containerColor)
-            .border(
-                width = if (isFocused || isPressed) 2.dp else 1.dp,
-                color = if (isFocused || isPressed) StreamFlowColors.FocusBorder else StreamFlowColors.CardBorder,
-                shape = RoundedCornerShape(10.dp),
-            )
             .onFocusChanged {
                 isFocused = it.isFocused
                 if (!it.isFocused) isPressed = false
@@ -254,27 +251,31 @@ fun UniversalDialogRow(
     var isFocused by remember { mutableStateOf(false) }
 
     val containerColor = when {
-        isFocused -> StreamFlowColors.Primary
-        isSelected -> StreamFlowColors.SurfaceVariant
-        else -> StreamFlowColors.Background
+        isFocused -> FocusedFill
+        isSelected -> Color.White.copy(alpha = 0.12f)
+        else -> StreamFlowColors.Surface
     }
     val titleColor = when {
-        isFocused -> StreamFlowColors.OnPrimary
-        isSelected -> StreamFlowColors.Primary
-        else -> StreamFlowColors.OnSurface
+        isFocused -> FocusedContent
+        else -> StreamFlowColors.OnBackground
     }
-    val subtitleColor = if (isFocused) StreamFlowColors.OnPrimary.copy(alpha = 0.85f) else StreamFlowColors.Muted
+    val subtitleColor = if (isFocused) {
+        FocusedContent.copy(alpha = 0.72f)
+    } else {
+        StreamFlowColors.Muted
+    }
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(containerColor)
-            .border(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) StreamFlowColors.FocusBorder else StreamFlowColors.CardBorder,
-                shape = RoundedCornerShape(10.dp),
-            )
             .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusEffect(
+                focused = isFocused,
+                cornerRadius = 12.dp,
+                focusedScale = 1.02f,
+                ringWidth = 2.dp,
+            )
+            .clip(RoundedCornerShape(12.dp))
+            .background(containerColor)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),

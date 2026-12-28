@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Replay30
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -54,6 +55,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -88,7 +90,9 @@ import com.streamflow.app.browser.InstalledVideoPlayer
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.data.model.BrowserPreferences
+import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
 import com.streamflow.app.playback.PlaybackDecisionState
+import com.streamflow.app.playback.SourceHealthProbe
 import com.streamflow.app.ui.components.ExternalPlayerPickerDialog
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalDialogRow
@@ -101,6 +105,7 @@ import kotlin.math.abs
 private enum class TrackDialogType {
     QUALITY,
     AUDIO,
+    SOURCES,
     SUBTITLES,
     SPEED,
 }
@@ -114,6 +119,9 @@ fun NativeVideoPlayerScreen(
     preferences: BrowserPreferences,
     modifier: Modifier = Modifier,
     initialPositionMs: Long = 0L,
+    candidates: List<ResolvedStreamCandidate> = emptyList(),
+    initialCandidateIndex: Int = 0,
+    onCandidateFailed: (ResolvedStreamCandidate) -> Unit = { SourceHealthProbe.markFailed(it.url) },
     onProgressSaved: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     onFallbackToWebPlayer: (() -> Unit)? = null,
     onClose: () -> Unit,
@@ -122,6 +130,32 @@ fun NativeVideoPlayerScreen(
     val formFactor = LocalDeviceFormFactor.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    var activeCandidateIndex by remember(stream.url, candidates) {
+        mutableIntStateOf(initialCandidateIndex.coerceIn(0, (candidates.size - 1).coerceAtLeast(0)))
+    }
+    val failedCandidateUrls = remember(stream.url, candidates) { mutableStateListOf<String>() }
+    var resumePositionOverrideMs by remember(stream.url, candidates) {
+        mutableLongStateOf(initialPositionMs.coerceAtLeast(0L))
+    }
+
+    val activeCandidate = candidates.getOrNull(activeCandidateIndex)
+    val activeStream = remember(activeCandidate, stream) {
+        if (activeCandidate == null) {
+            stream
+        } else {
+            DetectedMediaStream(
+                url = activeCandidate.url,
+                refererUrl = activeCandidate.refererUrl,
+                originUrl = activeCandidate.originUrl,
+                cookieHeader = activeCandidate.cookieHeader,
+                userAgent = activeCandidate.userAgent ?: stream.userAgent,
+                extraHeaders = activeCandidate.extraHeaders,
+                subtitleTracks = activeCandidate.subtitleTracks,
+                mimeType = activeCandidate.mimeType,
+            )
+        }
+    }
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
@@ -141,11 +175,11 @@ fun NativeVideoPlayerScreen(
 
     val activeAspect = NativeAspectMode.entries[aspectIndex % NativeAspectMode.entries.size]
 
-    var controller by remember(stream.url) { mutableStateOf<NativePlaybackController?>(null) }
-    var currentPosMs by remember(stream.url) { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
-    var durationMs by remember(stream.url) { mutableLongStateOf(0L) }
-    var showExternalPicker by remember(stream.url) { mutableStateOf(false) }
-    var externalLaunchError by remember(stream.url) { mutableStateOf<String?>(null) }
+    var controller by remember(activeStream.url) { mutableStateOf<NativePlaybackController?>(null) }
+    var currentPosMs by remember(activeStream.url) { mutableLongStateOf(resumePositionOverrideMs.coerceAtLeast(0L)) }
+    var durationMs by remember(activeStream.url) { mutableLongStateOf(0L) }
+    var showExternalPicker by remember(activeStream.url) { mutableStateOf(false) }
+    var externalLaunchError by remember(activeStream.url) { mutableStateOf<String?>(null) }
 
     val installedExternalPlayers = remember(context) {
         ExternalPlayerLauncher.queryInstalledPlayers(context)
@@ -160,12 +194,12 @@ fun NativeVideoPlayerScreen(
     val surfaceFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
 
-    DisposableEffect(stream.url, lifecycleOwner) {
+    DisposableEffect(activeStream.url, lifecycleOwner) {
         val created: NativePlaybackController = Media3PlaybackController(
             context = context,
-            stream = stream,
+            stream = activeStream,
             preferences = preferences,
-            initialPositionMs = initialPositionMs.coerceAtLeast(0L),
+            initialPositionMs = resumePositionOverrideMs.coerceAtLeast(0L),
         )
         created.setAspectMode(currentAspectMode)
         controller = created
@@ -177,7 +211,10 @@ fun NativeVideoPlayerScreen(
         }
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
         onDispose {
-            currentOnProgressSaved(created.currentPositionMs(), created.durationMs())
+            val pos = created.currentPositionMs()
+            val dur = created.durationMs()
+            if (pos > 0L) resumePositionOverrideMs = pos
+            currentOnProgressSaved(pos, dur)
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             created.release()
         }
@@ -192,9 +229,9 @@ fun NativeVideoPlayerScreen(
     fun launchExternal(player: InstalledVideoPlayer?) {
         controller?.pause()
         showExternalPicker = false
-        var launched = ExternalPlayerLauncher.launch(context, stream, title, player)
+        var launched = ExternalPlayerLauncher.launch(context, activeStream, title, player)
         if (!launched && player != null) {
-            launched = ExternalPlayerLauncher.launch(context, stream, title, null)
+            launched = ExternalPlayerLauncher.launch(context, activeStream, title, null)
         }
         if (launched) {
             externalLaunchError = null
@@ -214,6 +251,27 @@ fun NativeVideoPlayerScreen(
     val selectedAudioLabel = playbackState.selectedAudioLabel
     val selectedSubtitleLabel = playbackState.selectedSubtitleLabel
     val playbackSpeed = playbackState.playbackSpeed
+
+    // Mark active candidate healthy once playback actually starts, or auto-failover if a server errors out.
+    LaunchedEffect(activeStream.url, isPlaying, isBuffering, errorMessage) {
+        val current = activeCandidate ?: return@LaunchedEffect
+        if (errorMessage == null && !isBuffering && isPlaying) {
+            SourceHealthProbe.markHealthy(current.url)
+        } else if (errorMessage != null) {
+            if (current.url !in failedCandidateUrls) {
+                failedCandidateUrls.add(current.url)
+                onCandidateFailed(current)
+            }
+            val nextIdx = candidates.indices.firstOrNull { idx ->
+                idx != activeCandidateIndex && candidates[idx].url !in failedCandidateUrls
+            }
+            if (nextIdx != null) {
+                val next = candidates[nextIdx]
+                seekHudText = "Switching server: ${next.sourceName} (${nextIdx + 1}/${candidates.size})…"
+                activeCandidateIndex = nextIdx
+            }
+        }
+    }
 
     // Immersive fullscreen + keep screen awake while native player is active
     DisposableEffect(activity) {
@@ -459,8 +517,14 @@ fun NativeVideoPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        val serverPart = activeCandidate?.let { "${it.sourceName} • " }.orEmpty()
+                        val audioCountSuffix = if (playbackState.audioTracks.size > 1) {
+                            " (${playbackState.audioTracks.size})"
+                        } else {
+                            ""
+                        }
                         Text(
-                            text = "Quality: $selectedQualityLabel • Audio: $selectedAudioLabel • CC: $selectedSubtitleLabel • ${formatSpeed(playbackSpeed)}",
+                            text = "${serverPart}Quality: $selectedQualityLabel • Audio: $selectedAudioLabel$audioCountSuffix • CC: $selectedSubtitleLabel • ${formatSpeed(playbackSpeed)}",
                             color = StreamFlowColors.Muted,
                             fontSize = 12.sp,
                             maxLines = 1,
@@ -566,7 +630,7 @@ fun NativeVideoPlayerScreen(
                         )
                     }
 
-                    // Row 2: Scrollable player option pills (Quality, Audio, Captions, Speed, Aspect, External)
+                    // Row 2: Scrollable player option pills (Quality, Audio, Sources, CC, Speed, Aspect, External)
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 2.dp),
@@ -580,11 +644,27 @@ fun NativeVideoPlayerScreen(
                             )
                         }
                         item(key = "opt-audio") {
+                            val multiTag = if (playbackState.audioTracks.size > 1) {
+                                " (${playbackState.audioTracks.size})"
+                            } else {
+                                ""
+                            }
                             UniversalActionButton(
-                                label = "Audio: $selectedAudioLabel",
+                                label = "Audio: $selectedAudioLabel$multiTag",
                                 icon = Icons.Filled.Audiotrack,
                                 onClick = { activeTrackDialog = TrackDialogType.AUDIO },
                             )
+                        }
+                        if (candidates.isNotEmpty()) {
+                            item(key = "opt-sources") {
+                                UniversalActionButton(
+                                    label = activeCandidate?.let {
+                                        "Source: ${it.sourceName} (${candidates.size})"
+                                    } ?: "Sources (${candidates.size})",
+                                    icon = Icons.Filled.Tune,
+                                    onClick = { activeTrackDialog = TrackDialogType.SOURCES },
+                                )
+                            }
                         }
                         item(key = "opt-cc") {
                             UniversalActionButton(
@@ -748,6 +828,14 @@ fun NativeVideoPlayerScreen(
                                 }
                             }
                         }
+                        if (candidates.size > 1) {
+                            item {
+                                UniversalActionButton(
+                                    label = "Switch Source (${candidates.size})",
+                                    onClick = { activeTrackDialog = TrackDialogType.SOURCES },
+                                )
+                            }
+                        }
                         if (onFallbackToWebPlayer != null) {
                             item {
                                 UniversalActionButton(
@@ -793,29 +881,45 @@ fun NativeVideoPlayerScreen(
 
     when (activeTrackDialog) {
         TrackDialogType.QUALITY -> {
-            val options = playbackState.videoTracks.ifEmpty {
+            val baseOptions = playbackState.videoTracks.ifEmpty {
                 listOf(
                     PlayerTrackItem(
                         id = VIDEO_AUTO_TRACK_ID,
                         label = "Auto",
+                        detail = "Adaptive (adjusts to bandwidth)",
                         selected = true,
                         type = PlayerTrackType.VIDEO,
                     ),
                 )
             }
+            val options = if (baseOptions.size <= 1 && candidates.size > 1) {
+                baseOptions + PlayerTrackItem(
+                    id = SWITCH_SOURCE_TRACK_ID,
+                    label = "Switch Server for Other Qualities",
+                    detail = "Browse ${candidates.size} resolved servers (4K / 1080p / 720p)",
+                    selected = false,
+                    type = PlayerTrackType.VIDEO,
+                )
+            } else {
+                baseOptions
+            }
             TrackPickerDialog(
                 title = "Select Video Quality",
                 items = options,
                 onSelect = { chosen ->
-                    controller?.selectVideoTrack(chosen.id)
-                    activeTrackDialog = null
-                    interactionNonce++
+                    if (chosen.id == SWITCH_SOURCE_TRACK_ID) {
+                        activeTrackDialog = TrackDialogType.SOURCES
+                    } else {
+                        controller?.selectVideoTrack(chosen.id)
+                        activeTrackDialog = null
+                        interactionNonce++
+                    }
                 },
                 onDismiss = { activeTrackDialog = null },
             )
         }
         TrackDialogType.AUDIO -> {
-            val options = playbackState.audioTracks.ifEmpty {
+            val baseOptions = playbackState.audioTracks.ifEmpty {
                 listOf(
                     PlayerTrackItem(
                         id = "",
@@ -826,11 +930,68 @@ fun NativeVideoPlayerScreen(
                     ),
                 )
             }
+            val options = if (baseOptions.size <= 1 && candidates.size > 1) {
+                baseOptions + PlayerTrackItem(
+                    id = SWITCH_SOURCE_TRACK_ID,
+                    label = "Switch Server for Multi-Audio",
+                    detail = "Check other servers (${candidates.count { it.hasMultiAudio }} marked Multi-Audio)",
+                    selected = false,
+                    type = PlayerTrackType.AUDIO,
+                )
+            } else {
+                baseOptions
+            }
             TrackPickerDialog(
-                title = "Select Audio Track",
+                title = if (baseOptions.size > 1) {
+                    "Audio Tracks (${baseOptions.size} available)"
+                } else {
+                    "Select Audio Track"
+                },
                 items = options,
                 onSelect = { chosen ->
-                    if (chosen.id.isNotEmpty()) controller?.selectAudioTrack(chosen.id)
+                    if (chosen.id == SWITCH_SOURCE_TRACK_ID) {
+                        activeTrackDialog = TrackDialogType.SOURCES
+                    } else {
+                        if (chosen.id.isNotEmpty()) controller?.selectAudioTrack(chosen.id)
+                        activeTrackDialog = null
+                        interactionNonce++
+                    }
+                },
+                onDismiss = { activeTrackDialog = null },
+            )
+        }
+        TrackDialogType.SOURCES -> {
+            val options = candidates.mapIndexed { idx, candidate ->
+                val isFailed = candidate.url in failedCandidateUrls
+                val tags = buildList {
+                    if (candidate.hasMultiAudio) add("Multi-Audio")
+                    candidate.qualityLabel?.takeIf { it.isNotBlank() }?.let(::add)
+                    candidate.formatLabel?.takeIf { it.isNotBlank() }?.let(::add)
+                }.joinToString(" • ")
+                val detail = listOfNotNull(
+                    candidate.language,
+                    candidate.size,
+                    if (isFailed) "Failed earlier" else null,
+                ).joinToString(" • ").ifBlank { candidate.subtitle }
+                PlayerTrackItem(
+                    id = idx.toString(),
+                    label = if (tags.isNotEmpty()) "${candidate.sourceName} — $tags" else candidate.sourceName,
+                    detail = detail,
+                    selected = idx == activeCandidateIndex,
+                    type = PlayerTrackType.VIDEO,
+                )
+            }
+            TrackPickerDialog(
+                title = "Switch Stream Source (${candidates.size})",
+                items = options,
+                onSelect = { chosen ->
+                    val nextIdx = chosen.id.toIntOrNull()
+                    if (nextIdx != null && nextIdx in candidates.indices && nextIdx != activeCandidateIndex) {
+                        resumePositionOverrideMs = currentPosMs.coerceAtLeast(0L)
+                        failedCandidateUrls.remove(candidates[nextIdx].url)
+                        seekHudText = "Switching to ${candidates[nextIdx].sourceName}…"
+                        activeCandidateIndex = nextIdx
+                    }
                     activeTrackDialog = null
                     interactionNonce++
                 },
@@ -929,6 +1090,8 @@ private fun TrackPickerDialog(
         }
     }
 }
+
+private const val SWITCH_SOURCE_TRACK_ID = "__switch_source__"
 
 private fun formatSpeed(speed: Float): String {
     return if (speed == 1.0f) "1.0x" else "${speed}x"

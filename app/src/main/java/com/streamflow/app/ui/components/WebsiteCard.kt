@@ -34,11 +34,13 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.streamflow.app.data.model.PlaybackProgress
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.ui.theme.StreamFlowColors
+
+private val TvCardShape = RoundedCornerShape(16.dp)
 
 @Composable
 fun TvWebsiteCard(
@@ -52,23 +54,23 @@ fun TvWebsiteCard(
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
-        modifier = modifier.size(width = 200.dp, height = 122.dp),
-        shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(14.dp)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+        modifier = modifier.size(width = 224.dp, height = 132.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = TvCardShape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = StreamFlowColors.Surface,
-            focusedContainerColor = StreamFlowColors.SurfaceVariant,
+            focusedContainerColor = Color.White.copy(alpha = 0.10f),
             contentColor = StreamFlowColors.OnSurface,
             focusedContentColor = StreamFlowColors.OnBackground,
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
                 border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
-                shape = RoundedCornerShape(14.dp),
+                shape = TvCardShape,
             ),
             focusedBorder = Border(
                 border = BorderStroke(2.5.dp, StreamFlowColors.FocusBorder),
-                shape = RoundedCornerShape(14.dp),
+                shape = TvCardShape,
             ),
         ),
     ) {
@@ -104,7 +106,7 @@ fun TvWebsiteCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(StreamFlowColors.Background)
+                            .background(StreamFlowColors.Background.copy(alpha = 0.7f))
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
                         Text(
@@ -121,7 +123,7 @@ fun TvWebsiteCard(
                 Text(
                     text = website.name,
                     color = StreamFlowColors.OnBackground,
-                    fontSize = 16.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -148,12 +150,13 @@ fun WebsiteAvatarBadge(
     Box(
         modifier = modifier
             .size(44.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(accentColor),
         contentAlignment = Alignment.Center,
     ) {
+        MonogramText(monogram = monogram)
         if (!faviconUrl.isNullOrBlank()) {
-            SubcomposeAsyncImage(
+            AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(faviconUrl)
                     .size(64)
@@ -163,15 +166,7 @@ fun WebsiteAvatarBadge(
                 modifier = Modifier
                     .size(28.dp)
                     .clip(RoundedCornerShape(6.dp)),
-                loading = {
-                    MonogramText(monogram = monogram)
-                },
-                error = {
-                    MonogramText(monogram = monogram)
-                },
             )
-        } else {
-            MonogramText(monogram = monogram)
         }
     }
 }
@@ -194,23 +189,23 @@ fun TvAddWebsiteCard(
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier.size(width = 200.dp, height = 122.dp),
-        shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(14.dp)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+        modifier = modifier.size(width = 224.dp, height = 132.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = TvCardShape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = StreamFlowColors.Surface,
-            focusedContainerColor = StreamFlowColors.Primary,
-            contentColor = StreamFlowColors.Primary,
-            focusedContentColor = StreamFlowColors.OnPrimary,
+            focusedContainerColor = Color.White,
+            contentColor = StreamFlowColors.OnBackground,
+            focusedContentColor = Color.Black,
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
-                border = BorderStroke(1.5.dp, StreamFlowColors.CardBorder),
-                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
+                shape = TvCardShape,
             ),
             focusedBorder = Border(
-                border = BorderStroke(2.5.dp, StreamFlowColors.FocusBorder),
-                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(2.5.dp, Color.White),
+                shape = TvCardShape,
             ),
         ),
     ) {
@@ -252,30 +247,30 @@ fun TvContinueWatchingCard(
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
-        modifier = modifier.size(width = 236.dp, height = 122.dp),
-        shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(14.dp)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+        modifier = modifier.size(width = 248.dp, height = 132.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = TvCardShape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = StreamFlowColors.Surface,
-            focusedContainerColor = StreamFlowColors.SurfaceVariant,
+            focusedContainerColor = Color.White.copy(alpha = 0.10f),
             contentColor = StreamFlowColors.OnSurface,
             focusedContentColor = StreamFlowColors.OnBackground,
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
                 border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
-                shape = RoundedCornerShape(14.dp),
+                shape = TvCardShape,
             ),
             focusedBorder = Border(
                 border = BorderStroke(2.5.dp, StreamFlowColors.FocusBorder),
-                shape = RoundedCornerShape(14.dp),
+                shape = TvCardShape,
             ),
         ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(14.dp),
+                .padding(16.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
@@ -304,7 +299,7 @@ fun TvContinueWatchingCard(
                 if (item.remainingMinutes > 0) {
                     Text(
                         text = "${item.remainingMinutes}m left",
-                        color = StreamFlowColors.Primary,
+                        color = StreamFlowColors.OnBackground,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -326,8 +321,8 @@ fun TvContinueWatchingCard(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(RoundedCornerShape(2.dp)),
-                    color = StreamFlowColors.Primary,
-                    trackColor = StreamFlowColors.Background,
+                    color = Color.White,
+                    trackColor = Color.White.copy(alpha = 0.16f),
                 )
             }
         }

@@ -1,5 +1,7 @@
 package com.streamflow.app.integrations.core
 
+import androidx.compose.runtime.Immutable
+
 enum class ContentType(val label: String) {
     MOVIE("Movie"),
     SERIES("Series"),
@@ -7,6 +9,7 @@ enum class ContentType(val label: String) {
     LIVE_CHANNEL("Live TV"),
 }
 
+@Immutable
 data class StreamContent(
     val id: String,
     val title: String,

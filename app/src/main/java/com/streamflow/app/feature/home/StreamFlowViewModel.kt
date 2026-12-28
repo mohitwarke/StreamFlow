@@ -3,6 +3,8 @@ package com.streamflow.app.feature.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.streamflow.app.browser.BrowserPolicy
+import com.streamflow.app.browser.DetectedMediaStream
 import com.streamflow.app.core.common.AppContainer
 import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.data.model.BrowserPreferences
@@ -35,6 +37,7 @@ import com.streamflow.app.integrations.scrapers.ScraperProviderInfo
 import com.streamflow.app.playback.PlaybackManager
 import com.streamflow.app.playback.PlaybackRequest
 import com.streamflow.app.playback.PlaybackResult
+import com.streamflow.app.playback.SourceHealthProbe
 import com.streamflow.app.playback.SourceResolutionUpdate
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -385,6 +388,33 @@ class StreamFlowViewModel(
             preferencesRepository.setPreferredDebridProvider(provider.id)
             statusMessage.value = "${provider.displayName} set as preferred debrid provider"
         }
+    }
+
+    suspend fun preparePlaybackQueue(
+        rawCandidates: List<ResolvedStreamCandidate>,
+        preferred: ResolvedStreamCandidate? = null,
+    ): List<ResolvedStreamCandidate> {
+        if (rawCandidates.isEmpty()) return emptyList()
+        val ordered = SourceHealthProbe.filterAndOrderPlayable(rawCandidates)
+        if (preferred == null) return ordered
+        return listOf(preferred) + ordered.filterNot { it.url == preferred.url }
+    }
+
+    suspend fun resolveQueuePlayback(
+        content: StreamContent,
+        rawCandidates: List<ResolvedStreamCandidate>,
+        preferred: ResolvedStreamCandidate? = null,
+    ): Pair<PlaybackResult, List<ResolvedStreamCandidate>> {
+        val ordered = preparePlaybackQueue(rawCandidates, preferred)
+        for (candidate in ordered) {
+            val result = resolveCandidatePlayback(content, candidate)
+            if (result !is PlaybackResult.Unavailable) {
+                val reordered = listOf(candidate) + ordered.filterNot { it.url == candidate.url }
+                return result to reordered
+            }
+        }
+        val fallback = resolveDirectPlayback(content)
+        return fallback to ordered
     }
 
     suspend fun resolveCandidatePlayback(

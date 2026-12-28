@@ -130,8 +130,9 @@ fun SourcesHubScreen(
                     Text(
                         text = "Sources",
                         color = StreamFlowColors.OnBackground,
-                        fontSize = if (formFactor == DeviceFormFactor.TV) 28.sp else 24.sp,
+                        fontSize = if (formFactor == DeviceFormFactor.TV) 32.sp else 26.sp,
                         fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.4).sp,
                     )
                     Text(
                         text = "Manage addons, playlists, scrapers, plugins, and debrid providers.",

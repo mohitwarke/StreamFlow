@@ -59,8 +59,9 @@ fun MobileSettingsScreen(
             Text(
                 text = "Settings",
                 color = StreamFlowColors.OnBackground,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
                 modifier = Modifier.padding(bottom = 4.dp),
             )
         }
@@ -242,10 +243,11 @@ fun MobileSettingsScreen(
 private fun MobileSettingsHeader(title: String) {
     Text(
         text = title,
-        color = StreamFlowColors.Primary,
-        fontSize = 13.sp,
+        color = StreamFlowColors.Muted,
+        fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(top = 8.dp),
+        letterSpacing = 0.7.sp,
+        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
     )
 }
 
@@ -261,9 +263,9 @@ private fun MobileSettingsActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = StreamFlowColors.Surface),
-        border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
+        border = BorderStroke(1.dp, StreamFlowColors.CardBorder.copy(alpha = 0.7f)),
     ) {
         Row(
             modifier = Modifier
@@ -311,9 +313,9 @@ private fun MobileSettingsSwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) },
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = StreamFlowColors.Surface),
-        border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
+        border = BorderStroke(1.dp, StreamFlowColors.CardBorder.copy(alpha = 0.7f)),
     ) {
         Row(
             modifier = Modifier

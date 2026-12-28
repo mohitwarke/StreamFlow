@@ -29,11 +29,12 @@ fun StreamFlowBrandHeader(
     modifier: Modifier = Modifier,
     iconSize: Dp = 32.dp,
     fontSize: TextUnit = 20.sp,
+    showWordmark: Boolean = true,
 ) {
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (showWordmark) 10.dp else 0.dp),
     ) {
         Image(
             painter = painterResource(id = R.drawable.ic_streamflow_mark),
@@ -43,16 +44,18 @@ fun StreamFlowBrandHeader(
                 .size(iconSize)
                 .clip(RoundedCornerShape(8.dp)),
         )
-        Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) {
-                    append("Stream")
-                }
-                withStyle(SpanStyle(color = StreamFlowColors.Primary, fontWeight = FontWeight.Bold)) {
-                    append("Flow")
-                }
-            },
-            fontSize = fontSize,
-        )
+        if (showWordmark) {
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) {
+                        append("Stream")
+                    }
+                    withStyle(SpanStyle(color = StreamFlowColors.Primary, fontWeight = FontWeight.Bold)) {
+                        append("Flow")
+                    }
+                },
+                fontSize = fontSize,
+            )
+        }
     }
 }

@@ -68,8 +68,9 @@ fun TvSettingsScreen(
                 Text(
                     text = "Settings",
                     color = StreamFlowColors.OnBackground,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
                 )
                 Text(
                     text = "Manage websites, browser behavior, and local storage",
@@ -250,7 +251,7 @@ fun TvSettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(StreamFlowColors.Surface)
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -292,9 +293,10 @@ fun TvSettingsScreen(
 private fun SettingsSectionHeader(title: String) {
     Text(
         text = title,
-        color = StreamFlowColors.Primary,
-        fontSize = 14.sp,
+        color = StreamFlowColors.Muted,
+        fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.7.sp,
         modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
     )
 }
@@ -311,21 +313,21 @@ private fun TvSettingsRow(
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(12.dp)),
+        shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(16.dp)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = StreamFlowColors.Surface,
-            focusedContainerColor = StreamFlowColors.SurfaceVariant,
+            focusedContainerColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.10f),
             contentColor = StreamFlowColors.OnSurface,
             focusedContentColor = StreamFlowColors.OnBackground,
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
                 border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(16.dp),
             ),
             focusedBorder = Border(
-                border = BorderStroke(2.dp, StreamFlowColors.FocusBorder),
-                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(2.5.dp, StreamFlowColors.FocusBorder),
+                shape = RoundedCornerShape(16.dp),
             ),
         ),
     ) {

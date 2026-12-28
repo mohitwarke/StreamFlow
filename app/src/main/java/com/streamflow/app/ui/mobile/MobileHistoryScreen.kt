@@ -47,8 +47,9 @@ fun MobileHistoryScreen(
                 Text(
                     text = "History",
                     color = StreamFlowColors.OnBackground,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
                 )
                 if (history.isNotEmpty()) {
                     TextButton(onClick = onRequestClearHistory) {
@@ -72,9 +73,9 @@ fun MobileHistoryScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onOpenHistoryEntry(entry) },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = StreamFlowColors.Surface),
-                    border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
+                    border = BorderStroke(1.dp, StreamFlowColors.CardBorder.copy(alpha = 0.7f)),
                 ) {
                     Row(
                         modifier = Modifier

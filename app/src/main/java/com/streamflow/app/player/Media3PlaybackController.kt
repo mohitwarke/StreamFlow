@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.update
 private data class VideoOption(
     val id: String,
     val label: String,
+    val detail: String? = null,
     val height: Int,
     val group: Tracks.Group? = null,
     val trackIndex: Int = -1,
@@ -204,10 +205,22 @@ class Media3PlaybackController(
                         if (!group.isTrackSupported(i)) continue
                         val format = group.getTrackFormat(i)
                         if (format.height > 0 && seenHeights.add(format.height)) {
+                            val qualityTag = when {
+                                format.height >= 2160 -> "${format.height}p (4K)"
+                                format.height >= 1440 -> "${format.height}p (2K)"
+                                format.height >= 1080 -> "${format.height}p (Full HD)"
+                                format.height >= 720 -> "${format.height}p (HD)"
+                                else -> "${format.height}p (SD)"
+                            }
+                            val bitrateDetail = format.bitrate.takeIf { it > 0 }?.let { bps ->
+                                val mbps = bps / 1_000_000.0
+                                if (mbps >= 1.0) "%.1f Mbps".format(mbps) else "${bps / 1_000} kbps"
+                            }
                             qualities.add(
                                 VideoOption(
                                     id = "v:$groupIndex:$i",
-                                    label = "${format.height}p",
+                                    label = qualityTag,
+                                    detail = listOfNotNull(bitrateDetail, format.codecs).joinToString(" • ").ifBlank { null },
                                     height = format.height,
                                     group = group,
                                     trackIndex = i,
@@ -304,6 +317,7 @@ class Media3PlaybackController(
             PlayerTrackItem(
                 id = it.id,
                 label = it.label,
+                detail = it.detail ?: if (it.id == VIDEO_AUTO_TRACK_ID) "Adaptive (adjusts to bandwidth)" else null,
                 selected = it.id == selectedVideoId,
                 type = PlayerTrackType.VIDEO,
                 height = it.height,

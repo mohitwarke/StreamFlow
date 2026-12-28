@@ -417,22 +417,23 @@ fun TvChipButton(
         onClick = onClick,
         modifier = modifier,
         shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(10.dp)),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) StreamFlowColors.SurfaceVariant else StreamFlowColors.Background,
-            focusedContainerColor = StreamFlowColors.Primary,
-            contentColor = if (selected) StreamFlowColors.Primary else StreamFlowColors.OnSurface,
-            focusedContentColor = StreamFlowColors.OnPrimary,
+            containerColor = if (selected) Color.White.copy(alpha = 0.14f) else StreamFlowColors.Surface,
+            focusedContainerColor = Color.White,
+            contentColor = if (selected) StreamFlowColors.OnBackground else StreamFlowColors.OnSurface,
+            focusedContentColor = Color.Black,
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
                 border = BorderStroke(
                     1.dp,
-                    if (selected) StreamFlowColors.Primary else StreamFlowColors.CardBorder,
+                    if (selected) Color.White.copy(alpha = 0.35f) else StreamFlowColors.CardBorder,
                 ),
                 shape = RoundedCornerShape(10.dp),
             ),
             focusedBorder = Border(
-                border = BorderStroke(2.dp, StreamFlowColors.FocusBorder),
+                border = BorderStroke(2.dp, Color.White),
                 shape = RoundedCornerShape(10.dp),
             ),
         ),
@@ -456,39 +457,38 @@ fun TvActionButton(
 ) {
     val containerColor = when {
         isDanger -> StreamFlowColors.DangerSurface
-        isPrimary -> StreamFlowColors.SurfaceVariant
-        else -> StreamFlowColors.Background
+        isPrimary -> StreamFlowColors.Primary
+        else -> StreamFlowColors.SurfaceVariant
     }
-    val focusedContainerColor = when {
-        isDanger -> StreamFlowColors.Danger
-        else -> StreamFlowColors.Primary
-    }
+    val focusedContainerColor = if (isDanger) StreamFlowColors.Danger else Color.White
     val contentColor = when {
         isDanger -> StreamFlowColors.Danger
-        isPrimary -> StreamFlowColors.Primary
-        else -> StreamFlowColors.OnSurface
+        isPrimary -> StreamFlowColors.OnPrimary
+        else -> StreamFlowColors.OnBackground
     }
+    val focusedContentColor = if (isDanger) Color.White else Color.Black
 
     Surface(
         onClick = onClick,
         modifier = modifier,
         shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(10.dp)),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = containerColor,
             focusedContainerColor = focusedContainerColor,
             contentColor = contentColor,
-            focusedContentColor = StreamFlowColors.OnPrimary,
+            focusedContentColor = focusedContentColor,
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
                 border = BorderStroke(
                     1.dp,
-                    if (isDanger) StreamFlowColors.Danger else StreamFlowColors.CardBorder,
+                    if (isDanger) StreamFlowColors.Danger.copy(alpha = 0.5f) else Color.Transparent,
                 ),
                 shape = RoundedCornerShape(10.dp),
             ),
             focusedBorder = Border(
-                border = BorderStroke(2.dp, StreamFlowColors.FocusBorder),
+                border = BorderStroke(2.dp, Color.White),
                 shape = RoundedCornerShape(10.dp),
             ),
         ),
@@ -513,11 +513,12 @@ private fun TvModalMenuItem(
 ) {
     val containerColor: Color = when {
         isDanger -> StreamFlowColors.DangerSurface
-        isHighlighted -> StreamFlowColors.SurfaceVariant
-        else -> StreamFlowColors.Background
+        isHighlighted -> Color.White.copy(alpha = 0.12f)
+        else -> StreamFlowColors.Surface
     }
-    val focusedContainerColor: Color = if (isDanger) StreamFlowColors.Danger else StreamFlowColors.Primary
-    val contentColor: Color = if (isDanger) StreamFlowColors.Danger else StreamFlowColors.OnSurface
+    val focusedContainerColor: Color = if (isDanger) StreamFlowColors.Danger else Color.White
+    val contentColor: Color = if (isDanger) StreamFlowColors.Danger else StreamFlowColors.OnBackground
+    val focusedContentColor: Color = if (isDanger) Color.White else Color.Black
 
     Surface(
         onClick = onClick,
@@ -527,11 +528,11 @@ private fun TvModalMenuItem(
             containerColor = containerColor,
             focusedContainerColor = focusedContainerColor,
             contentColor = contentColor,
-            focusedContentColor = StreamFlowColors.OnPrimary,
+            focusedContentColor = focusedContentColor,
         ),
         border = ClickableSurfaceDefaults.border(
             focusedBorder = Border(
-                border = BorderStroke(2.dp, StreamFlowColors.FocusBorder),
+                border = BorderStroke(2.dp, Color.White),
                 shape = RoundedCornerShape(12.dp),
             ),
         ),

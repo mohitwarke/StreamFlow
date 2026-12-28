@@ -11,6 +11,7 @@ import com.streamflow.app.playback.PlaybackCompatibilityChecker
 import com.streamflow.app.playback.PlaybackDecisionState
 import com.streamflow.app.playback.StreamCandidateProvider
 import com.streamflow.app.playback.StreamFormat
+import com.streamflow.app.playback.StreamScoring
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -292,7 +293,9 @@ class NativeScrapers(
 
             val rawName = name
             val rawSize = size
+            val hasMultiAudio = StreamScoring.detectMultiAudio(title, rawName, language)
             val subtitleParts = buildList {
+                if (hasMultiAudio) add("Multi-Audio")
                 rawName?.trim()?.takeIf { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }?.let(::add)
                 language?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
                 rawSize?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
@@ -307,7 +310,7 @@ class NativeScrapers(
                 url = cleanUrl,
                 qualityLabel = qualityLabel,
                 formatLabel = formatLabel,
-                priorityScore = score(qualityLabel, format) + providerBoost,
+                priorityScore = StreamScoring.score(qualityLabel, format, hasMultiAudio) + providerBoost,
                 refererUrl = referer,
                 originUrl = origin,
                 userAgent = userAgent,
@@ -318,6 +321,7 @@ class NativeScrapers(
                 language = language?.trim()?.takeIf { it.isNotEmpty() },
                 size = rawSize?.trim()?.takeIf { it.isNotEmpty() },
                 mimeType = hintMime,
+                hasMultiAudio = hasMultiAudio,
             )
         }
 
@@ -352,27 +356,6 @@ class NativeScrapers(
                 lower.endsWith(".ass") || lower.endsWith(".ssa") -> "text/x-ssa"
                 else -> "text/vtt"
             }
-        }
-
-        private fun score(qualityLabel: String?, format: StreamFormat): Int {
-            val qualityScore = when (qualityLabel?.uppercase()) {
-                "4K", "2160P" -> 50
-                "1440P" -> 45
-                "1080P" -> 40
-                "720P" -> 30
-                "480P" -> 20
-                "360P" -> 10
-                else -> 15
-            }
-            val formatScore = when (format) {
-                StreamFormat.HLS -> 15
-                StreamFormat.DASH -> 14
-                StreamFormat.MP4 -> 12
-                StreamFormat.WEBM -> 10
-                StreamFormat.MKV -> 8
-                else -> 0
-            }
-            return qualityScore + formatScore
         }
     }
 }

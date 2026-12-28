@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -75,8 +76,9 @@ fun TvWebsitesScreen(
                     Text(
                         text = "Websites",
                         color = StreamFlowColors.OnBackground,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.4).sp,
                     )
                     Text(
                         text = "${filteredWebsites.size} website(s) available",
@@ -132,6 +134,7 @@ fun TvWebsitesScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 8.dp)
                             .focusRestorer(),
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
@@ -167,6 +170,7 @@ fun TvWebsitesScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 8.dp)
                             .focusRestorer(),
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                     ) {

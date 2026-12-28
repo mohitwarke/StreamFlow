@@ -35,8 +35,8 @@ android {
         applicationId = "com.streamflow.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 33
-        versionName = "0.15.5"
+        versionCode = 35
+        versionName = "0.15.7"
 
         buildConfigField("String", "TMDB_API_KEY", "\"$tmdbApiKey\"")
 
@@ -109,6 +109,7 @@ dependencies {
     implementation(libs.androidx.tv.material)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.coil.compose)
+    implementation(libs.androidx.profileinstaller)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
