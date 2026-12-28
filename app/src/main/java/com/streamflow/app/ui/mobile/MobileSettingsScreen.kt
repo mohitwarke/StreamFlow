@@ -45,7 +45,6 @@ fun MobileSettingsScreen(
     onCycleSubtitleScale: () -> Unit,
     onCycleSubtitleStyle: () -> Unit,
     onToggleAutoLaunchPlayer: () -> Unit,
-    onConfigureTmdbKey: () -> Unit,
     onRequestClearHistory: () -> Unit,
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
@@ -83,15 +82,6 @@ fun MobileSettingsScreen(
                 onClick = onAddWebsite,
             )
         }
-        item(key = "row-tmdb-key") {
-            MobileSettingsActionRow(
-                title = "TMDB Discover API Key",
-                subtitle = "Stored locally only — powers 60 FPS native Movies, TV Shows & Search",
-                trailingText = if (preferences.hasTmdbApiKey) "Connected" else "Set Key",
-                onClick = onConfigureTmdbKey,
-            )
-        }
-
         item(key = "sec-browser") { MobileSettingsHeader("Appearance & Browser Preferences") }
         item(key = "row-theme") {
             MobileSettingsActionRow(

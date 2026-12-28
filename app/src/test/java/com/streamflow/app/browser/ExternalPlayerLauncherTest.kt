@@ -70,4 +70,14 @@ class ExternalPlayerLauncherTest {
         assertEquals("application/dash+xml", ExternalPlayerLauncher.mimeTypeFor("https://cdn.test/manifest.mpd"))
         assertEquals("video/mp4", ExternalPlayerLauncher.mimeTypeFor("https://cdn.test/clip.mp4"))
     }
+
+    @Test
+    fun selectsVlcAsPreferredExternalPlayerOnlyWhenInstalled() {
+        val mx = InstalledVideoPlayer("MX Player", "com.mxtech.videoplayer.ad", "com.mxtech.videoplayer.ad.Activity")
+        val vlc = InstalledVideoPlayer("VLC", ExternalPlayerLauncher.VLC_PACKAGE, "org.videolan.vlc.gui.video.VideoPlayerActivity")
+
+        assertEquals(vlc, ExternalPlayerLauncher.selectPreferredPlayer(listOf(mx, vlc)))
+        assertEquals(null, ExternalPlayerLauncher.selectPreferredPlayer(listOf(mx)))
+        assertEquals(null, ExternalPlayerLauncher.selectPreferredPlayer(emptyList()))
+    }
 }

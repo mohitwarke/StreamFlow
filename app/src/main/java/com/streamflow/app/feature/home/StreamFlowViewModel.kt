@@ -17,22 +17,33 @@ import com.streamflow.app.data.model.UserAgentMode
 import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.data.model.WebsiteRenderMode
+import com.streamflow.app.data.repository.AddonProbeResult
 import com.streamflow.app.data.repository.NativeCatalogRepository
 import com.streamflow.app.data.repository.NativeSourceInfo
 import com.streamflow.app.data.repository.PreferencesRepository
 import com.streamflow.app.data.repository.WebsiteRepository
+import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
 import com.streamflow.app.integrations.core.StreamContent
+import com.streamflow.app.integrations.debrid.DebridConfig
+import com.streamflow.app.integrations.debrid.DebridProviders
 import com.streamflow.app.integrations.embeds.EmbedProvider
+import com.streamflow.app.integrations.plugins.PluginManager
+import com.streamflow.app.integrations.plugins.PluginRepositoryState
 import com.streamflow.app.integrations.providers.TmdbContentDetails
 import com.streamflow.app.integrations.providers.TmdbEpisodeDetails
+import com.streamflow.app.integrations.scrapers.ScraperProviderInfo
 import com.streamflow.app.playback.PlaybackManager
 import com.streamflow.app.playback.PlaybackRequest
 import com.streamflow.app.playback.PlaybackResult
+import com.streamflow.app.playback.SourceResolutionUpdate
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -42,6 +53,8 @@ data class StreamFlowUiState(
     val continueWatching: List<PlaybackProgress> = emptyList(),
     val watchlist: List<StreamContent> = emptyList(),
     val nativeSources: List<NativeSourceInfo> = emptyList(),
+    val nativeScraperProviders: List<ScraperProviderInfo> = emptyList(),
+    val pluginState: PluginRepositoryState = PluginRepositoryState(),
     val nativeCatalog: List<StreamContent> = emptyList(),
     val isLoadingCatalog: Boolean = false,
     val catalogError: String? = null,
@@ -81,12 +94,24 @@ class StreamFlowViewModel(
     private val preferencesRepository: PreferencesRepository,
     private val nativeCatalogRepository: NativeCatalogRepository? = null,
     private val playbackManager: PlaybackManager = PlaybackManager(),
+    private val pluginManager: PluginManager? = null,
 ) : ViewModel() {
 
+    private val scraperProviders: List<ScraperProviderInfo> =
+        nativeCatalogRepository?.scraperProviders().orEmpty()
+    private val pluginStateFlow: Flow<PluginRepositoryState> =
+        pluginManager?.state ?: flowOf(PluginRepositoryState())
+    private val pluginState = pluginStateFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = PluginRepositoryState(),
+    )
     private val statusMessage = MutableStateFlow<String?>(null)
     private val nativeCatalogItems = MutableStateFlow<List<StreamContent>>(emptyList())
     private val isLoadingCatalog = MutableStateFlow(false)
     private val catalogError = MutableStateFlow<String?>(null)
+    private var catalogLoadJob: Job? = null
+    private var catalogRefreshToken: Long = 0L
 
     private val nativeSnapshotFlow = if (nativeCatalogRepository != null) {
         combine(
@@ -115,12 +140,21 @@ class StreamFlowViewModel(
             continueWatching = continueWatching,
             watchlist = nativeSnap.watchlist,
             nativeSources = nativeSnap.sources,
+            nativeScraperProviders = scraperProviders.map { provider ->
+                if (provider.requiresDebrid) {
+                    provider.copy(isAvailable = preferences.hasDebridKey)
+                } else {
+                    provider
+                }
+            },
             nativeCatalog = nativeSnap.catalog,
             isLoadingCatalog = nativeSnap.isLoading,
             catalogError = nativeSnap.error,
             preferences = preferences,
             statusMessage = null,
         )
+    }.combine(pluginState) { state, plugins ->
+        state.copy(pluginState = plugins)
     }.combine(statusMessage) { state, message ->
         state.copy(statusMessage = message)
     }.stateIn(
@@ -133,62 +167,64 @@ class StreamFlowViewModel(
         viewModelScope.launch {
             websiteRepository.ensurePreloadedWebsites()
         }
+        viewModelScope.launch {
+            pluginManager?.initialize()
+        }
         refreshNativeCatalog()
     }
 
     fun refreshNativeCatalog() {
         val repo = nativeCatalogRepository ?: return
-        viewModelScope.launch {
+        catalogLoadJob?.cancel()
+        val token = ++catalogRefreshToken
+        catalogLoadJob = viewModelScope.launch {
             isLoadingCatalog.value = true
             catalogError.value = null
             try {
                 val sources = repo.observeNativeSources().first()
                 val tmdbKey = preferencesRepository.observePreferences().first().tmdbApiKey
                 val result = repo.loadCatalog(sources, tmdbKey)
-                nativeCatalogItems.value = result.items
-                catalogError.value = result.errorMessage
+                if (token == catalogRefreshToken) {
+                    nativeCatalogItems.value = result.items
+                    catalogError.value = result.errorMessage
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (token == catalogRefreshToken) {
+                    catalogError.value = e.message ?: "Unable to load catalog"
+                }
             } finally {
-                isLoadingCatalog.value = false
+                if (token == catalogRefreshToken) {
+                    isLoadingCatalog.value = false
+                }
             }
         }
     }
 
+    private suspend fun currentTmdbApiKey(): String {
+        return preferencesRepository.observePreferences().first().tmdbApiKey
+    }
+
     suspend fun searchTmdbOnline(query: String): List<StreamContent> {
         val repo = nativeCatalogRepository ?: return emptyList()
-        val key = uiState.value.preferences.tmdbApiKey
-        return repo.searchTmdb(query, key)
+        return repo.searchTmdb(query, currentTmdbApiKey())
     }
 
     suspend fun fetchTrailerUrl(content: StreamContent): String? {
         val repo = nativeCatalogRepository ?: return null
         val tmdbId = content.tmdbId ?: return null
-        val key = uiState.value.preferences.tmdbApiKey
-        return repo.fetchTrailerUrl(key, tmdbId, content.contentType)
+        return repo.fetchTrailerUrl(currentTmdbApiKey(), tmdbId, content.contentType)
     }
 
     suspend fun fetchContentDetails(content: StreamContent): TmdbContentDetails? {
         val repo = nativeCatalogRepository ?: return null
-        val key = uiState.value.preferences.tmdbApiKey
-        return repo.fetchContentDetails(key, content)
+        return repo.fetchContentDetails(currentTmdbApiKey(), content)
     }
 
     suspend fun fetchSeasonEpisodes(tmdbId: Int, seasonNumber: Int): List<TmdbEpisodeDetails> {
         val repo = nativeCatalogRepository ?: return emptyList()
-        val key = uiState.value.preferences.tmdbApiKey
-        return repo.fetchSeasonEpisodes(key, tmdbId, seasonNumber)
-    }
-
-    fun saveTmdbApiKey(apiKey: String) {
-        viewModelScope.launch {
-            val trimmed = apiKey.trim()
-            preferencesRepository.setTmdbApiKey(trimmed)
-            statusMessage.value = if (trimmed.isNotEmpty()) {
-                "TMDB API Key saved — loading Discover catalogue…"
-            } else {
-                "TMDB API Key cleared"
-            }
-            refreshNativeCatalog()
-        }
+        return repo.fetchSeasonEpisodes(currentTmdbApiKey(), tmdbId, seasonNumber)
     }
 
     fun toggleWatchlist(item: StreamContent) {
@@ -214,6 +250,169 @@ class StreamFlowViewModel(
                 statusMessage.value = error.message ?: "Unable to add M3U playlist"
             }
         }
+    }
+
+    fun addAddonSource(name: String, rawManifestUrl: String) {
+        val repo = nativeCatalogRepository ?: return
+        viewModelScope.launch {
+            statusMessage.value = "Verifying addon manifest…"
+            repo.addAddonSource(name, rawManifestUrl).onSuccess { added ->
+                statusMessage.value = "Added addon: ${added.name}"
+                refreshNativeCatalog()
+            }.onFailure { error ->
+                statusMessage.value = error.message ?: "Unable to add addon"
+            }
+        }
+    }
+
+    fun resolveStreamsForContent(
+        content: StreamContent,
+        season: Int = 1,
+        episode: Int = 1,
+    ): Flow<SourceResolutionUpdate> {
+        val repo = nativeCatalogRepository ?: return flowOf(SourceResolutionUpdate())
+        val preferences = uiState.value.preferences
+        return repo.resolveStreams(
+            content = content,
+            sources = uiState.value.nativeSources,
+            season = season,
+            episode = episode,
+            disabledScraperIds = preferences.disabledScraperIds,
+            debridConfig = DebridConfig(
+                apiKeys = preferences.debridApiKeys,
+                preferredProviderId = preferences.preferredDebridProviderId,
+            ),
+            enabledPluginIds = preferences.enabledPluginIds,
+        )
+    }
+
+    fun addPluginRepository(rawUrl: String) {
+        val manager = pluginManager ?: return
+        viewModelScope.launch {
+            statusMessage.value = "Fetching plugin repository…"
+            manager.addRepository(rawUrl).onSuccess { repo ->
+                statusMessage.value = "Added plugin repository: ${repo.name}"
+            }.onFailure { error ->
+                statusMessage.value = error.message ?: "Unable to add plugin repository"
+            }
+        }
+    }
+
+    fun refreshPluginRepository(repoUrl: String) {
+        val manager = pluginManager ?: return
+        viewModelScope.launch {
+            statusMessage.value = "Refreshing plugin repository…"
+            manager.refreshRepository(repoUrl).onSuccess { repo ->
+                statusMessage.value = "Refreshed plugin repository: ${repo.name}"
+            }.onFailure { error ->
+                statusMessage.value = error.message ?: "Unable to refresh plugin repository"
+            }
+        }
+    }
+
+    fun removePluginRepository(repoUrl: String) {
+        val manager = pluginManager ?: return
+        viewModelScope.launch {
+            val pluginIds = uiState.value.pluginState.plugins
+                .filter { it.repositoryUrl == repoUrl }
+                .map { it.id }
+            manager.removeRepository(repoUrl)
+            pluginIds.forEach { pluginId ->
+                preferencesRepository.setPluginEnabled(pluginId, false)
+            }
+            statusMessage.value = "Removed plugin repository"
+        }
+    }
+
+    fun setPluginEnabled(pluginId: String, enabled: Boolean) {
+        val manager = pluginManager ?: return
+        val name = uiState.value.pluginState.plugins.firstOrNull { it.id == pluginId }?.name ?: pluginId
+        viewModelScope.launch {
+            if (enabled) {
+                val descriptor = uiState.value.pluginState.plugins.firstOrNull { it.id == pluginId }
+                if (descriptor?.installed != true) {
+                    statusMessage.value = "Installing $name plugin…"
+                    val result = manager.installPlugin(pluginId)
+                    if (result.isFailure) {
+                        statusMessage.value = result.exceptionOrNull()?.message ?: "Unable to install $name"
+                        return@launch
+                    }
+                }
+                preferencesRepository.setPluginEnabled(pluginId, true)
+                statusMessage.value = "$name plugin enabled"
+            } else {
+                preferencesRepository.setPluginEnabled(pluginId, false)
+                statusMessage.value = "$name plugin disabled"
+            }
+        }
+    }
+
+    fun setScraperEnabled(providerId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setScraperEnabled(providerId, enabled)
+            val name = scraperProviders.firstOrNull { it.id == providerId }?.name ?: providerId
+            statusMessage.value = if (enabled) {
+                "$name scraper enabled"
+            } else {
+                "$name scraper disabled"
+            }
+        }
+    }
+
+    fun saveDebridApiKey(providerId: String, rawApiKey: String) {
+        val provider = DebridProviders.byId(providerId) ?: return
+        val key = rawApiKey.trim()
+        viewModelScope.launch {
+            if (key.isEmpty()) {
+                preferencesRepository.setDebridApiKey(provider.id, "")
+                statusMessage.value = "${provider.displayName} API key cleared"
+                return@launch
+            }
+            statusMessage.value = "Validating ${provider.displayName} API key…"
+            val valid = nativeCatalogRepository?.validateDebridKey(provider.id, key) ?: false
+            if (!valid) {
+                statusMessage.value = "Invalid ${provider.displayName} API key or service unreachable"
+                return@launch
+            }
+            preferencesRepository.setDebridApiKey(provider.id, key)
+            statusMessage.value = "${provider.displayName} connected — Torrentio debrid ready"
+        }
+    }
+
+    fun setPreferredDebridProvider(providerId: String) {
+        val provider = DebridProviders.byId(providerId) ?: return
+        viewModelScope.launch {
+            preferencesRepository.setPreferredDebridProvider(provider.id)
+            statusMessage.value = "${provider.displayName} set as preferred debrid provider"
+        }
+    }
+
+    suspend fun resolveCandidatePlayback(
+        content: StreamContent,
+        candidate: ResolvedStreamCandidate,
+    ): PlaybackResult {
+        val resumeMs = getSavedResumePositionMs(candidate.url)
+        return playbackManager.resolve(
+            PlaybackRequest(
+                title = content.title,
+                contentType = content.contentType,
+                directStreamUrl = candidate.url,
+                directStreamMimeType = candidate.mimeType,
+                refererUrl = candidate.refererUrl,
+                originUrl = candidate.originUrl,
+                cookieHeader = candidate.cookieHeader,
+                userAgent = candidate.userAgent,
+                extraHeaders = candidate.extraHeaders,
+                subtitleTracks = candidate.subtitleTracks,
+                preferredUserAgent = uiState.value.preferences.userAgentMode,
+                resumePositionMs = resumeMs,
+            ),
+        )
+    }
+
+    suspend fun probeAddonSource(source: NativeSourceInfo): AddonProbeResult? {
+        val repo = nativeCatalogRepository ?: return null
+        return repo.probeAddon(source)
     }
 
     fun deleteNativeSource(source: NativeSourceInfo) {
@@ -530,6 +729,7 @@ class StreamFlowViewModel(
                 preferencesRepository = appContainer.preferencesRepository,
                 nativeCatalogRepository = appContainer.nativeCatalogRepository,
                 playbackManager = appContainer.playbackManager,
+                pluginManager = appContainer.pluginManager,
             ) as T
         }
     }

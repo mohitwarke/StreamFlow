@@ -10,6 +10,7 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -223,6 +224,8 @@ class ImdbCatalogSearchClient(
             }
             val body = BufferedReader(InputStreamReader(connection.inputStream)).use { it.readText() }
             body to null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             null to "IMDb indexer unavailable (${e.javaClass.simpleName})"
         } finally {

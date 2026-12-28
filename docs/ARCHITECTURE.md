@@ -1,6 +1,6 @@
 # StreamFlow — Repository Architecture
 
-> **Status Snapshot**: Reflects StreamFlow `v0.11.3` (`versionCode = 24`).
+> **Status Snapshot**: Reflects StreamFlow `v0.15.4` (`versionCode = 32`).
 > Each section explicitly distinguishes between **Implemented**, **Partially Implemented**, and **Planned** components.
 
 ---
@@ -22,11 +22,12 @@
 
 | Layer | Technology / Library | Version / Detail | Status |
 | :--- | :--- | :--- | :--- |
-| **Language** | Kotlin | `2.0.21` (JVM 17 target) | Implemented |
-| **Build System** | Gradle Kotlin DSL + Version Catalog | AGP `8.7.3`, KSP `2.0.21-1.0.28` | Implemented |
+| **Language** | Kotlin | `2.3.0` (JVM 17 target) | Implemented |
+| **Build System** | Gradle Kotlin DSL + Version Catalog | AGP `8.13.2`, KSP `2.3.0` | Implemented |
 | **UI Framework** | Jetpack Compose | BOM `2024.12.01`, Material 3, `androidx.tv:tv-material:1.0.0` | Implemented |
 | **Navigation** | Navigation Compose | `2.8.5` | Implemented |
-| **Media Player** | AndroidX Media3 (ExoPlayer, HLS, DASH, UI) | `1.5.1` | Implemented |
+| **Media Player** | AndroidX Media3 (ExoPlayer, HLS, DASH, UI) + Jellyfin FFmpeg Audio Decoder | `1.9.0` + `1.9.0+1` | Implemented |
+| **Plugin Engine** | QuickJS (`quickjs-kt-android`) + CloudStream library | `1.0.0-alpha13`, CloudStream `v4.7.0` | Implemented |
 | **Browser Engine** | Android System WebView (`WebViewEngine`) | `BrowserEngine` abstraction | Implemented |
 | **Database** | Room (KSP) | `2.6.1`, DB schema version `4` | Implemented |
 | **Preferences** | Jetpack DataStore (Preferences) | `1.1.1` | Implemented |
@@ -62,8 +63,13 @@ StreamFlow/
 │       │       ├── integrations/
 │       │       │   ├── core/              # ContentSourceAdapter, SourceCapabilities, StreamContent
 │       │       │   ├── embeds/            # EmbedProvider, EmbedProviderRegistry, EmbedUrlResolver
-│       │       │   └── providers/         # TmdbCatalogClient, OpenCatalogSourceAdapter, M3uPlaylistParser
-│       │       ├── player/                # NativeVideoPlayerScreen (Media3 ExoPlayer)
+│       │       │   ├── providers/         # TmdbCatalogClient, OpenCatalogSourceAdapter, M3uPlaylistParser
+│       │       │   ├── addons/            # Stremio addon client/parsers
+│       │       │   ├── scrapers/          # 17 native providers + Torrentio
+│       │       │   ├── debrid/            # Real-Debrid, Premiumize, Torbox
+│       │       │   └── plugins/           # QuickJS + CloudStream plugin engine
+│       │       ├── playback/              # PlaybackManager, SourceResolver, compatibility
+│       │       ├── player/                # NativePlaybackController, Media3 ExoPlayer
 │       │       └── ui/
 │       │           ├── components/        # UniversalControls, WebsiteCard
 │       │           ├── discover/          # NativeDiscoverScreen, NativeContentDetailsScreen
@@ -148,12 +154,12 @@ flowchart LR
 
 **Status**: **Implemented**
 
-Both `TvAppRoot` and `MobileAppRoot` share `StreamFlowDestination` routes:
-- `HOME` (`home`)
-- `DISCOVER` (`discover`)
-- `LIBRARY` (`library` / Websites)
-- `FAVORITES` (`favorites`)
-- `HISTORY` (`history`)
+Both `TvAppRoot` and `MobileAppRoot` share `StreamFlowDestination` routes (native-first order):
+- `DISCOVER` (`discover` — **Start destination**: Featured Spotlight, Continue Watching, Watchlist, poster carousels, search)
+- `LIBRARY` (`library` / Websites — second tab)
+- `SOURCES` (`sources` / Sources hub — third tab: addons, M3U playlists, scrapers, plugins, debrid)
+- `FAVORITES` (`favorites` — TV rail)
+- `HISTORY` (`history` — TV rail & Mobile bottom bar)
 - `SETTINGS` (`settings`)
 
 **Overlay Precedence** (shared pattern in both `TvAppRoot` and `MobileAppRoot`):
@@ -181,28 +187,46 @@ Both `TvAppRoot` and `MobileAppRoot` share `StreamFlowDestination` routes:
 
 ## 8. Catalogue Data Architecture
 
-**Status**: **Implemented (TMDB + VidSrc Feeds + IMDb Client + Open Cinema + M3U + CatalogMerger)**
+**Status**: **Implemented (TMDB + User Addons + VidSrc Feeds + IMDb Client + Open Cinema + M3U + CatalogMerger)**
 
-`LocalNativeCatalogRepository.loadCatalog(sources, tmdbApiKey)` aggregates:
+`LocalNativeCatalogRepository.loadCatalog(sources, tmdbApiKey)` fetches sources **concurrently** (`coroutineScope` + `async`) and merges them via `CatalogMerger.mergeByCategory`:
 1. **TMDB** (`TmdbCatalogClient.fetchDiscoverRows(tmdbApiKey)`) — Trending Today, Popular Movies, Top Rated Movies, Popular TV Shows.
-2. **VidSrc Catalogue Feeds** (`VidSrcCatalogClient` via `CatalogProviderRegistry`) — Latest Movies, Recently Added Movies, Latest TV Shows, Latest Episodes (with bounded page cache & TMDB enrichment).
-3. **IMDb Catalogue Provider** (`ImdbCatalogRepository` / `ImdbCatalogSearchClient`) — External indexer contract + direct IMDb ID lookup via TMDB `/find/{imdb_id}`.
-4. **Open Cinema** (`OpenCatalogSourceAdapter`) — built-in Creative Commons / open adaptive HLS test streams.
-5. **User M3U Playlists** (`M3uPlaylistParser`) — bounded up to 750,000 chars / 300 items per playlist.
-6. **Merging & Deduplication** (`CatalogMerger.mergeByCategory`) — uses `ContentIdentityMatcher` to merge metadata across providers without dropping partial results when any provider fails.
+2. **User-Supplied Stremio-Compatible Addons** (`StremioAddonClient`) — manifest verification + bounded `/catalog/{type}/{id}.json` rows (stored in existing `native_sources` table with `addon-` ID prefix; zero DB migration).
+3. **VidSrc Catalogue Feeds** (`VidSrcCatalogClient` via `CatalogProviderRegistry`) — Latest Movies, Recently Added Movies, Latest TV Shows, Latest Episodes (note: `vidsrc.mov/vapi/*` currently returns HTTP 404 upstream; handled gracefully without blocking other sources).
+4. **IMDb Catalogue Provider** (`ImdbCatalogRepository` / `ImdbCatalogSearchClient`) — External indexer contract + direct IMDb ID lookup via TMDB `/find/{imdb_id}`.
+5. **Open Cinema** (`OpenCatalogSourceAdapter`) — built-in Creative Commons / open adaptive HLS test streams.
+6. **User M3U Playlists** (`M3uPlaylistParser`) — bounded up to 750,000 chars / 300 items per playlist.
 
 ```mermaid
 flowchart TD
     NCR[LocalNativeCatalogRepository.loadCatalog] --> TMDB[TmdbCatalogClient]
+    NCR --> ADDON[StremioAddonClient]
     NCR --> VIDSRC[VidSrcCatalogClient]
     NCR --> IMDB[ImdbCatalogRepository]
     NCR --> OPEN[OpenCatalogSourceAdapter]
     NCR --> M3U[M3uPlaylistParser]
     TMDB --> MERGE[CatalogMerger]
+    ADDON --> MERGE
     VIDSRC --> MERGE
     IMDB --> MERGE
     OPEN --> MERGE
     M3U --> MERGE
+```
+
+### Parallel Stream Resolution (`playback/SourceResolver.kt`)
+
+When opening a movie or TV episode in `NativeContentDetailsScreen`, `SourceResolver` runs direct stream checks, installed Stremio-compatible addons, and the 17 built-in native cloud scrapers in parallel (`Semaphore(16)` + per-source `withTimeoutOrNull(budgetMs)`), emitting deduplicated, quality-ranked `ResolvedStreamCandidate`s incrementally into the **Native Streams** shelf while keeping **Web Embed Players** (`VIDsrc`, `SuperEmbed`) and **Saved Websites** available as WebView fallbacks.
+
+```mermaid
+flowchart LR
+    DET[NativeContentDetailsScreen] --> SR[SourceResolver channelFlow]
+    SR --> DIRECT[Direct Open Cinema / M3U]
+    SR --> ADD1[User Addon 1]
+    SR --> ADD2[User Addon N]
+    DIRECT --> UI[Ranked Native Streams Cards]
+    ADD1 --> UI
+    ADD2 --> UI
+    UI --> PM[PlaybackManager -> Media3 ExoPlayer]
 ```
 
 ---
@@ -351,12 +375,16 @@ flowchart TD
 
 ---
 
-## 17. Media3 Native Playback Workflow
+## 17. Native Playback Workflow (Media3 ExoPlayer)
 
-**Status**: **Implemented (`Media3PlayerFactory` + `PlayerErrorMapper` + `NativeVideoPlayerScreen`)**
+**Status**: **Implemented (`NativePlaybackController` + `Media3PlaybackController`)**
 
-- `Media3PlayerFactory` builds `ExoPlayer` with `DefaultHttpDataSource.Factory` (forwarding `Referer`, `Origin`, `Cookie`, and `User-Agent`), sidecar `SubtitleConfiguration`s, and bounded `DefaultLoadControl` (12s min, 30s max, 1s playback, 2s rebuffer) tuned for 2 GB RAM Android TVs.
-- `PlayerErrorMapper` classifies `PlaybackException` into DRM/protected, unsupported codec/format, or network errors and offers WebView / External Player fallback.
+- `Media3PlayerFactory` builds `ExoPlayer` with `DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON` (hardware decoders preferred; bundled `org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1` handles AC3/EAC3/DTS/TrueHD/FLAC/Opus/Vorbis/ALAC in-app when hardware cannot), `DefaultHttpDataSource.Factory` (forwarding `Referer`, `Origin`, `Cookie`, and `User-Agent`), sidecar `SubtitleConfiguration`s, and bounded `DefaultLoadControl` (12s min, 30s max, 1s playback, 2s rebuffer) tuned for 2 GB RAM Android TVs.
+- `app/proguard-rules.pro` keeps `FfmpegAudioRenderer` and `FfmpegLibrary` so R8 release shrinking does not strip reflective renderer loading.
+- `PlayerErrorMapper` classifies `PlaybackException` into DRM/protected, unsupported codec/format, or network errors and carries the `PlaybackDecisionState` into `NativePlayerState`.
+- `PlayerTrackCompatibility` inspects Media3 track metadata with runtime `Media3PlayerFactory.isFfmpegAudioAvailable` detection — suppressing legacy audio warnings when FFmpeg supports the track, while still warning for unsupported tracks and ASS/SSA subtitles (recommending an external player like VLC).
+- `NativePlaybackController` remains the small abstraction seam; `Media3PlaybackController` is the sole native engine (libmpv was removed in `v0.15.1` after its fallback crashed on the Hisense A71F).
+- Fatal playback errors surface the native error dialog. Unsupported-format errors make **Open in VLC** primary when `org.videolan.vlc` is installed (otherwise **Choose External App**), with Retry, Use Web Player (when available), Other App / External App, and Back to Site secondary. The shared high-contrast VLC/MX/Nova picker is hosted by `NativeVideoPlayerScreen`, so direct Discover playback and browser-extracted streams behave consistently and avoid a second bundled decoding engine.
 - Supports Quality, Audio track, Subtitle/Caption, Speed (`0.5x`–`2.0x`), Aspect ratio (`Fit`/`Zoom`/`Stretch`), seeking, resume, periodic progress saving, and Retry.
 
 ```mermaid
@@ -417,7 +445,8 @@ flowchart TD
 **Status**: **Implemented** (`browser/ExternalPlayerLauncher.kt`)
 
 - Queries installed video players (`PackageManager.queryIntentActivities` for `video/*` `ACTION_VIEW`).
-- Presents a high-contrast custom picker dialog (works reliably on Android TV without system chooser issues) prioritizing VLC, MX Player, and Nova Video Player.
+- Presents a shared high-contrast custom picker dialog (`ui/components/ExternalPlayerPickerDialog.kt`, works reliably on Android TV without system chooser issues) prioritizing VLC, MX Player, and Nova Video Player.
+- `selectPreferredPlayer` detects VLC (`org.videolan.vlc`) so unsupported-format and track-warning UI can offer a one-tap VLC handoff; when VLC is absent, the picker or system chooser remains available.
 - Passes stream URL, title, and HTTP headers (`headers` array / `Referer` / `User-Agent`).
 
 ---
@@ -515,7 +544,8 @@ Stores `BrowserPreferences`:
 - `themeMode` (`AMOLED_BLACK` / `DARK_SLATE`)
 - `defaultVideoQuality`, `preferredAudioLanguage`, `preferredSubtitleLanguage`, `subtitleTextScale`, `subtitleStylePreset`
 - `autoLaunchNativePlayer`
-- `tmdbApiKey` (local-only, never committed to source control)
+- `hasTmdbApiKey` (derived from build-time `BuildConfig.TMDB_API_KEY`; the key itself is never stored in DataStore or shown in the UI)
+- `enabledPluginIds`, `pluginStateJson`, `disabledScraperIds`, Debrid API keys and preferred provider
 
 ---
 
@@ -547,7 +577,7 @@ Stores `BrowserPreferences`:
 - `BrowserPolicy.isNavigationAllowed` restricts WebView navigation and M3U/subtitle URLs to `http://` and `https://` (blocks `intent://`, `file://`, `javascript:`, `market://`, `data:`).
 - `allowFileAccess = false`, `allowContentAccess = false`, `setGeolocationEnabled(false)` on `WebView`.
 - `RESOURCE_PROTECTED_MEDIA_ID` granted only on `https://` origins.
-- TMDB API keys / v4 Bearer tokens are stored locally in DataStore via `TmdbApiKeyDialog` and never hardcoded in source control.
+- TMDB API keys / v4 Bearer tokens are supplied at build time via `BuildConfig.TMDB_API_KEY` from gitignored `local.properties` and are never hardcoded in source control or exposed in the UI (the UI only receives `hasTmdbApiKey`). Debrid keys remain user-entered per provider, masked in the UI, validated before saving, and never prepopulated into dialogs.
 
 ---
 
@@ -583,3 +613,51 @@ Requires **JDK 17+**, Android SDK `compileSdk = 35`, `minSdk = 28`.
 
 1. **Optional External IMDb Indexer**: Deploy a lightweight external service ingesting IMDb `title.basics`, `title.ratings`, and `title.akas` TSVs for full offline-capable IMDb Top Rated & title browsing.
 2. **Hisense A71F Hardware Sign-off**: Run full `docs/TESTING_STRATEGY.md` checklist and `dumpsys meminfo` profiling on Android 9 TV hardware for `v1.0.0` release.
+
+---
+
+## 31. Native Cloud Scrapers & Debrid (`integrations/scrapers/`, `integrations/debrid/`)
+
+**Status**: **Implemented (Scraper Phases 1–3 — 17 active providers, Torrentio last-resort Debrid playback, provider manager, priority/retry orchestration)**
+
+- `NativeScraper` interface (`ScraperModels.kt`): `id`, `name`, `description`, `budgetMs`, `getStreams(ScrapeRequest): List<ScraperResult>`.
+- `ScraperProviderInfo` / `NativeScrapers.providerInfos(debridConfigured)`: exposes provider metadata (priority, anime-only, last-resort, requiresDebrid, availability) to the Sources Hub.
+- Provider management UI (`SourcesHubScreen`): per-provider Enable/Disable toggles persisted in DataStore (`disabledScraperIds`) plus Debrid service cards/dialogs for Real-Debrid, Premiumize, and Torbox. Torrentio is shown as a last-resort provider gated on configured Debrid credentials; the first valid Debrid key auto-enables it and clearing the last key disables it again.
+- `integrations/debrid/`:
+  - `DebridModels.kt`: provider registry, `DebridConfig` (API keys + preferred provider), torrent/link models, and MIME mapping for video file extensions.
+  - `DebridFileSelection.kt`: deterministic video file selection by filename, season/episode pattern, `fileIdx`, then largest playable video; ignores samples/subtitle/non-video entries when scanning.
+  - `DebridResolver.kt`: validates keys and resolves cached torrents via Real-Debrid (`addMagnet` → select files → `unrestrict/link`), Premiumize (`transfer/directdl`), and Torbox (`createtorrent` + `mylist` + `requestdl`). Runs up to 4 candidates concurrently with 10s per-candidate timeout, 5-minute in-memory TTL cache, and best-effort Real-Debrid cleanup on failure.
+- Debrid preferences: `debridApiKeys` (per-provider keys) and `preferredDebridProviderId` in `BrowserPreferences`, persisted in DataStore; `PreferencesRepository.setDebridApiKey` / `setPreferredDebridProvider`; `StreamFlowViewModel.saveDebridApiKey` validates before saving.
+- `SourceResolver` orchestration parity: CNCVerse/HdHub priority tier held ahead of lower tiers (7s cap), empty retry-capable providers get one second attempt (max 4 at once, 10s first-round wait / 12s retry limit), streaming providers keep incremental updates, and last-resort providers run only when every regular source produced nothing.
+- `ScraperHttp.kt`: shared OkHttp client with bounded response reads, method support for GET/POST/PUT/PATCH/DELETE, TMDB lookup directly against `api.themoviedb.org/3` using `BuildConfig.TMDB_API_KEY` (from gitignored `local.properties`), anime detection via `arm.haglund.dev`, `isVideo`/dead-host helpers.
+- `HubSupport.kt` / `HlsProbe.kt`: HubCloud resolution, redirect verification, and HLS master-playlist probing.
+- Providers (priority order): CNCVerse, HdHub, MovieBox, HDhub4u, 4KHDHub, VegaMovies, Hindmoviez, MoviesDrive, Punkflix, PurStream, 111477, MoveNerds, 4Movies, LMScript, DesiFlix, AnimeSalt, AniZone, Torrentio. Torrentio returns `infoHash`/`torrent://` sources; `NativeScrapers.resolveTorrentio` resolves top candidates through the active Debrid provider and preserves file MIME hints.
+- `NativeScrapers.kt`: registers providers, shares cached TMDB/anime lookups across providers, gates anime-only providers for series, resolves Torrentio torrents via Debrid only when configured, and maps `ScraperResult` to `ResolvedStreamCandidate` (headers split into `refererUrl`/`originUrl`/`userAgent`/`cookieHeader`/`extraHeaders`, subtitles mapped, quality/format/provider scoring, MIME-aware format classification, non-HTTP URLs filtered).
+- MIME-hint playback path: `ScraperResult.mimeType` → `ResolvedStreamCandidate.mimeType` → `PlaybackRequest.directStreamMimeType` → `DetectedMediaStream.mimeType` → `MediaItem.Builder.setMimeType`; `PlaybackCompatibilityChecker` and `DirectUrlPlaybackProvider` use the hint so extensionless Debrid links classify as MP4/WebM/MKV in Media3.
+- `LocalNativeCatalogRepository` appends scraper providers to `SourceResolver` for movie/series content using the selected TMDB key and current `DebridConfig`; `extraHeaders`, `language`, and `size` flow through `PlaybackRequest` into Media3.
+- Attribution: scraper and Debrid logic ported/adapted from Nuvio (GPLv3); plain HTTP/JSON/HTML parsing only, no DRM bypass. Review GPLv3 distribution obligations before public release.
+
+---
+
+## 32. QuickJS and CloudStream Plugin Engine (`integrations/plugins/`)
+
+**Status**: **Implemented (Scraper Phase 4)**
+
+- `PluginModels.kt` / `PluginStateCodec.kt`: plugin repository and descriptor models, install state, and persisted JSON state in DataStore (`pluginStateJson`); enabled plugin IDs are stored separately (`enabledPluginIds`, empty by default).
+- `PluginManager.kt`: repository refresh, plugin install/remove, enable/disable coordination, file management, and bounded parallel provider execution (24 results per plugin; QuickJS `35s`, CloudStream `45s` budgets) integrated into `LocalNativeCatalogRepository` alongside native scrapers and addons.
+- `QuickJsPluginRuntime.kt`: executes JavaScript plugins through QuickJS with a native fetch/hash helper bridge, Jsoup-like element selectors, bounded response reads, and a 35-second timeout.
+- `CloudStreamPluginRuntime.kt`: loads CloudStream `MainAPI` DEX plugins via `DexClassLoader` with read-only plugin files, cached API discovery, search/title/episode resolution, and a 45-second timeout.
+- Sources Hub plugin manager (`SourcesHubScreen`): browse plugin repositories, search plugins, install/enable/remove, and toggle execution; plugin updates re-download changed installed files.
+- Compatibility shims for CloudStream library classes live under `app/src/main/java/com/lagradost/`.
+
+---
+
+## 33. Playback Engine Abstraction and Fallback Policy (`player/`)
+
+**Status**: **Implemented (`v0.15.4` — Media3 1.9.0 + FFmpeg audio extension with VLC-first external handoff)**
+
+- `NativePlaybackController.kt`: retained as the small controller interface, track models (`PlayerTrackItem`), `NativePlayerState` (including `errorDecisionState` and `compatibilityNotice`), and aspect modes consumed by `NativeVideoPlayerScreen`; this keeps the door open for a future engine without coupling the UI to ExoPlayer.
+- `Media3PlaybackController.kt`: sole native engine, wrapping `Media3PlayerFactory`/ExoPlayer and mapping tracks, captions, speed, aspect, and progress into `NativePlayerState`; `onTracksChanged` runs `PlayerTrackCompatibility` and `onPlayerError` records the mapped `PlaybackDecisionState`.
+- `PlayerTrackCompatibility.kt`: detects AC3/EAC3/DTS/DTS-HD/Dolby TrueHD/AC4 audio and ASS/SSA subtitles from Media3 track info and produces a human-readable compatibility notice.
+- `libmpv` (`mpv-android-lib`), `MpvPlaybackController`, `StreamFlowMpvView`, `assets/cacert.pem`, and the `PlayerEngine` setting were removed in `v0.15.1` because the Media3-to-libmpv fallback crashed on the Hisense A71F and added substantial native size/RAM overhead.
+- Fallback policy: on fatal Media3 errors, stay on the native error dialog. Unsupported-format errors prioritize **Open in VLC** when installed (or **Choose External App** otherwise), with Retry, Use Web Player (when available), Other App / External App, and Back to Site secondary; URL, title, and headers are forwarded to the external app. Compatibility warnings offer the same external handoff before playback fails.

@@ -1,12 +1,9 @@
 package com.streamflow.app.player
 
 import android.app.Activity
-import android.net.Uri
 import android.view.KeyEvent
-import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
-import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -15,12 +12,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,12 +48,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,60 +82,21 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.PlaybackParameters
-import androidx.media3.common.Player
-import androidx.media3.common.TrackSelectionOverride
-import androidx.media3.common.Tracks
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.CaptionStyleCompat
-import androidx.media3.ui.PlayerView
 import com.streamflow.app.browser.DetectedMediaStream
+import com.streamflow.app.browser.ExternalPlayerLauncher
+import com.streamflow.app.browser.InstalledVideoPlayer
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.data.model.BrowserPreferences
-import com.streamflow.app.data.model.DefaultVideoQuality
-import com.streamflow.app.data.model.SubtitleStylePreset
+import com.streamflow.app.playback.PlaybackDecisionState
+import com.streamflow.app.ui.components.ExternalPlayerPickerDialog
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalDialogRow
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.components.UniversalRepeatableIconButton
 import com.streamflow.app.ui.theme.StreamFlowColors
 import kotlinx.coroutines.delay
-
-private data class VideoQualityOption(
-    val label: String,
-    val height: Int,
-    val group: Tracks.Group?,
-    val trackIndex: Int,
-)
-
-private data class AudioTrackOption(
-    val label: String,
-    val subtitle: String?,
-    val group: Tracks.Group?,
-    val trackIndex: Int,
-)
-
-private data class SubtitleOption(
-    val label: String,
-    val group: Tracks.Group?,
-    val trackIndex: Int,
-)
-
-@OptIn(UnstableApi::class)
-private enum class AspectResizeOption(val label: String, val resizeMode: Int) {
-    FIT("Fit", AspectRatioFrameLayout.RESIZE_MODE_FIT),
-    ZOOM("Zoom", AspectRatioFrameLayout.RESIZE_MODE_ZOOM),
-    FILL("Stretch", AspectRatioFrameLayout.RESIZE_MODE_FILL),
-}
+import kotlin.math.abs
 
 private enum class TrackDialogType {
     QUALITY,
@@ -141,69 +107,113 @@ private enum class TrackDialogType {
 
 private val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
-@OptIn(UnstableApi::class)
 @Composable
 fun NativeVideoPlayerScreen(
     title: String,
     stream: DetectedMediaStream,
     preferences: BrowserPreferences,
+    modifier: Modifier = Modifier,
     initialPositionMs: Long = 0L,
     onProgressSaved: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
-    onOpenExternalPicker: () -> Unit,
     onFallbackToWebPlayer: (() -> Unit)? = null,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val formFactor = LocalDeviceFormFactor.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val autoQualityLabel = if (preferences.defaultVideoQuality == DefaultVideoQuality.AUTO) {
-        "Auto"
-    } else {
-        "Auto (${preferences.defaultVideoQuality.label})"
-    }
-
-    var isPlaying by remember { mutableStateOf(true) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var currentPosMs by remember { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
-    var durationMs by remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
     var controlsVisible by remember { mutableStateOf(true) }
     var seekHudText by remember {
         mutableStateOf(
-            if (initialPositionMs >= 10_000L) "Resumed at ${formatMs(initialPositionMs)}" else null,
+            if (initialPositionMs >= RESUME_POSITION_THRESHOLD_MS) {
+                "Resumed at ${formatMs(initialPositionMs)}"
+            } else {
+                null
+            },
         )
     }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
     var activeTrackDialog by remember { mutableStateOf<TrackDialogType?>(null) }
-
-    var qualityOptions by remember { mutableStateOf<List<VideoQualityOption>>(emptyList()) }
-    var audioOptions by remember { mutableStateOf<List<AudioTrackOption>>(emptyList()) }
-    var subtitleOptions by remember { mutableStateOf<List<SubtitleOption>>(emptyList()) }
-
-    var selectedQualityLabel by remember { mutableStateOf(autoQualityLabel) }
-    var selectedAudioLabel by remember { mutableStateOf("Default") }
-    var selectedSubtitleLabel by remember { mutableStateOf("Off") }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var aspectIndex by remember { mutableIntStateOf(0) }
     var interactionNonce by remember { mutableLongStateOf(0L) }
 
-    val activeAspect = AspectResizeOption.entries[aspectIndex % AspectResizeOption.entries.size]
+    val activeAspect = NativeAspectMode.entries[aspectIndex % NativeAspectMode.entries.size]
+
+    var controller by remember(stream.url) { mutableStateOf<NativePlaybackController?>(null) }
+    var currentPosMs by remember(stream.url) { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
+    var durationMs by remember(stream.url) { mutableLongStateOf(0L) }
+    var showExternalPicker by remember(stream.url) { mutableStateOf(false) }
+    var externalLaunchError by remember(stream.url) { mutableStateOf<String?>(null) }
+
+    val installedExternalPlayers = remember(context) {
+        ExternalPlayerLauncher.queryInstalledPlayers(context)
+    }
+    val preferredExternalPlayer = remember(installedExternalPlayers) {
+        ExternalPlayerLauncher.selectPreferredPlayer(installedExternalPlayers)
+    }
+
+    val currentOnProgressSaved by rememberUpdatedState(onProgressSaved)
+    val currentAspectMode by rememberUpdatedState(activeAspect)
 
     val surfaceFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
 
-    val exoPlayer = remember(stream.url) {
-        Media3PlayerFactory.create(
+    DisposableEffect(stream.url, lifecycleOwner) {
+        val created: NativePlaybackController = Media3PlaybackController(
             context = context,
             stream = stream,
             preferences = preferences,
-            initialPositionMs = initialPositionMs,
+            initialPositionMs = initialPositionMs.coerceAtLeast(0L),
         )
+        created.setAspectMode(currentAspectMode)
+        controller = created
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                currentOnProgressSaved(created.currentPositionMs(), created.durationMs())
+                created.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        onDispose {
+            currentOnProgressSaved(created.currentPositionMs(), created.durationMs())
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            created.release()
+        }
     }
+
+    fun openExternalPicker() {
+        controller?.pause()
+        externalLaunchError = null
+        showExternalPicker = true
+    }
+
+    fun launchExternal(player: InstalledVideoPlayer?) {
+        controller?.pause()
+        showExternalPicker = false
+        var launched = ExternalPlayerLauncher.launch(context, stream, title, player)
+        if (!launched && player != null) {
+            launched = ExternalPlayerLauncher.launch(context, stream, title, null)
+        }
+        if (launched) {
+            externalLaunchError = null
+        } else {
+            externalLaunchError = "Could not launch an external player."
+            seekHudText = externalLaunchError
+        }
+    }
+
+    val playbackState = controller?.state?.collectAsState()?.value ?: NativePlayerState()
+    val isPlaying = playbackState.isPlaying
+    val isBuffering = playbackState.isBuffering
+    val errorMessage = playbackState.errorMessage
+    val errorDecisionState = playbackState.errorDecisionState
+    val compatibilityNotice = playbackState.compatibilityNotice
+    val selectedQualityLabel = playbackState.selectedVideoLabel
+    val selectedAudioLabel = playbackState.selectedAudioLabel
+    val selectedSubtitleLabel = playbackState.selectedSubtitleLabel
+    val playbackSpeed = playbackState.playbackSpeed
 
     // Immersive fullscreen + keep screen awake while native player is active
     DisposableEffect(activity) {
@@ -224,160 +234,29 @@ fun NativeVideoPlayerScreen(
         }
     }
 
-    DisposableEffect(exoPlayer, lifecycleOwner) {
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY) {
-                    errorMessage = null
-                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
-                    currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                }
-            }
-
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-            }
-
-            override fun onTracksChanged(tracks: Tracks) {
-                val qualities = mutableListOf(
-                    VideoQualityOption(label = autoQualityLabel, height = Int.MAX_VALUE, group = null, trackIndex = -1),
-                )
-                val audios = mutableListOf<AudioTrackOption>()
-                val subtitles = mutableListOf(
-                    SubtitleOption(label = "Off", group = null, trackIndex = -1),
-                )
-
-                var activeAudio: String? = null
-                var activeSubtitle: String? = null
-                val seenHeights = mutableSetOf<Int>()
-                tracks.groups.forEach { group ->
-                    when (group.type) {
-                        C.TRACK_TYPE_VIDEO -> {
-                            for (i in 0 until group.length) {
-                                if (!group.isTrackSupported(i)) continue
-                                val format = group.getTrackFormat(i)
-                                if (format.height > 0 && seenHeights.add(format.height)) {
-                                    qualities.add(
-                                        VideoQualityOption(
-                                            label = "${format.height}p",
-                                            height = format.height,
-                                            group = group,
-                                            trackIndex = i,
-                                        ),
-                                    )
-                                }
-                            }
-                        }
-                        C.TRACK_TYPE_AUDIO -> {
-                            for (i in 0 until group.length) {
-                                if (!group.isTrackSupported(i)) continue
-                                val format = group.getTrackFormat(i)
-                                val lang = format.label
-                                    ?: format.language?.uppercase()
-                                    ?: "Track ${audios.size + 1}"
-                                val channels = when {
-                                    format.channelCount >= 6 -> "5.1 Surround"
-                                    format.channelCount == 2 -> "Stereo"
-                                    format.channelCount == 1 -> "Mono"
-                                    else -> null
-                                }
-                                audios.add(
-                                    AudioTrackOption(
-                                        label = lang,
-                                        subtitle = listOfNotNull(channels, format.codecs).joinToString(" • ").ifBlank { null },
-                                        group = group,
-                                        trackIndex = i,
-                                    ),
-                                )
-                                if (group.isTrackSelected(i)) {
-                                    activeAudio = lang
-                                }
-                            }
-                        }
-                        C.TRACK_TYPE_TEXT -> {
-                            for (i in 0 until group.length) {
-                                val format = group.getTrackFormat(i)
-                                val label = format.label
-                                    ?: format.language?.uppercase()
-                                    ?: "Captions ${subtitles.size}"
-                                subtitles.add(
-                                    SubtitleOption(
-                                        label = label,
-                                        group = group,
-                                        trackIndex = i,
-                                    ),
-                                )
-                                if (group.isTrackSelected(i)) {
-                                    activeSubtitle = label
-                                }
-                            }
-                        }
-                    }
-                }
-
-                qualityOptions = listOf(qualities.first()) +
-                    qualities.drop(1).sortedByDescending { it.height }
-                audioOptions = audios
-                subtitleOptions = subtitles
-                if (activeAudio != null) selectedAudioLabel = activeAudio!!
-                selectedSubtitleLabel = activeSubtitle ?: "Off"
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                isBuffering = false
-                errorMessage = PlayerErrorMapper.map(error).userMessage
-                controlsVisible = true
-            }
-        }
-        exoPlayer.addListener(listener)
-
-        val lifecycleObserver = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
-                onProgressSaved(
-                    exoPlayer.currentPosition.coerceAtLeast(0L),
-                    exoPlayer.duration.coerceAtLeast(0L),
-                )
-                exoPlayer.pause()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
-
-        onDispose {
-            onProgressSaved(
-                exoPlayer.currentPosition.coerceAtLeast(0L),
-                exoPlayer.duration.coerceAtLeast(0L),
-            )
-            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
-        }
-    }
-
     // Periodically persist playback progress every 10s without triggering UI recomposition.
-    LaunchedEffect(exoPlayer, isPlaying) {
+    LaunchedEffect(controller, isPlaying) {
         if (!isPlaying) return@LaunchedEffect
         while (true) {
             delay(10_000L)
-            onProgressSaved(
-                exoPlayer.currentPosition.coerceAtLeast(0L),
-                exoPlayer.duration.coerceAtLeast(0L),
-            )
+            val active = controller ?: return@LaunchedEffect
+            currentOnProgressSaved(active.currentPositionMs(), active.durationMs())
         }
     }
 
     // Only poll playback time while controls are visible so idle playback does 0 Compose recompositions/sec.
-    LaunchedEffect(exoPlayer, controlsVisible, isScrubbing) {
+    LaunchedEffect(controller, controlsVisible, isScrubbing) {
         if (!controlsVisible || isScrubbing) return@LaunchedEffect
         while (true) {
-            currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val dur = exoPlayer.duration
+            val active = controller ?: return@LaunchedEffect
+            currentPosMs = active.currentPositionMs()
+            val dur = active.durationMs()
             if (dur > 0) durationMs = dur
             delay(500L)
         }
     }
 
-    LaunchedEffect(controlsVisible, isPlaying, interactionNonce, activeTrackDialog, isScrubbing) {
+    LaunchedEffect(controlsVisible, isPlaying, interactionNonce, activeTrackDialog, isScrubbing, errorMessage) {
         if (controlsVisible && isPlaying && !isScrubbing && activeTrackDialog == null && errorMessage == null) {
             delay(4_500L)
             controlsVisible = false
@@ -402,10 +281,11 @@ fun NativeVideoPlayerScreen(
     }
 
     fun seekBy(deltaMs: Long) {
-        val dur = exoPlayer.duration.takeIf { it > 0 } ?: durationMs
-        val target = (exoPlayer.currentPosition + deltaMs)
+        val active = controller ?: return
+        val dur = active.durationMs().takeIf { it > 0 } ?: durationMs
+        val target = (active.currentPositionMs() + deltaMs)
             .coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
-        exoPlayer.seekTo(target)
+        active.seekTo(target)
         currentPosMs = target
         val arrow = if (deltaMs > 0) "⏩ +${deltaMs / 1000}s" else "⏪ ${deltaMs / 1000}s"
         val durSuffix = if (dur > 0) " / ${formatMs(dur)}" else ""
@@ -414,12 +294,13 @@ fun NativeVideoPlayerScreen(
     }
 
     fun togglePlayPause() {
-        if (exoPlayer.isPlaying) {
-            exoPlayer.pause()
-            seekHudText = "⏸  ${formatMs(exoPlayer.currentPosition)}"
+        val active = controller ?: return
+        if (playbackState.isPlaying) {
+            active.pause()
+            seekHudText = "⏸  ${formatMs(active.currentPositionMs())}"
         } else {
-            exoPlayer.play()
-            seekHudText = "▶  ${formatMs(exoPlayer.currentPosition)}"
+            active.play()
+            seekHudText = "▶  ${formatMs(active.currentPositionMs())}"
         }
         interactionNonce++
     }
@@ -512,32 +393,16 @@ fun NativeVideoPlayerScreen(
                 }
             },
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    keepScreenOn = true
-                    resizeMode = activeAspect.resizeMode
-                    subtitleView?.apply {
-                        setStyle(buildCaptionStyle(preferences.subtitleStylePreset))
-                        setFractionalTextSize(preferences.subtitleTextScale.fractionalSize)
-                    }
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                }
-            },
-            update = { view ->
-                view.resizeMode = activeAspect.resizeMode
-                view.subtitleView?.apply {
-                    setStyle(buildCaptionStyle(preferences.subtitleStylePreset))
-                    setFractionalTextSize(preferences.subtitleTextScale.fractionalSize)
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+        val activeController = controller
+        if (activeController != null) {
+            key(activeController) {
+                AndroidView(
+                    factory = { ctx -> activeController.createView(ctx) },
+                    update = { view -> activeController.updateView(view) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
 
         if (isBuffering && errorMessage == null) {
             CircularProgressIndicator(
@@ -649,7 +514,7 @@ fun NativeVideoPlayerScreen(
                         onValueChangeFinished = {
                             if (durationMs > 0L) {
                                 val target = (scrubFraction * durationMs).toLong()
-                                exoPlayer.seekTo(target)
+                                controller?.seekTo(target)
                                 currentPosMs = target
                             }
                             isScrubbing = false
@@ -740,8 +605,10 @@ fun NativeVideoPlayerScreen(
                                 label = activeAspect.label,
                                 icon = Icons.Filled.AspectRatio,
                                 onClick = {
-                                    aspectIndex = (aspectIndex + 1) % AspectResizeOption.entries.size
-                                    seekHudText = "Screen: ${AspectResizeOption.entries[aspectIndex].label}"
+                                    aspectIndex = (aspectIndex + 1) % NativeAspectMode.entries.size
+                                    val mode = NativeAspectMode.entries[aspectIndex]
+                                    controller?.setAspectMode(mode)
+                                    seekHudText = "Screen: ${mode.label}"
                                     interactionNonce++
                                 },
                             )
@@ -750,13 +617,54 @@ fun NativeVideoPlayerScreen(
                             UniversalActionButton(
                                 label = "External",
                                 icon = Icons.AutoMirrored.Filled.OpenInNew,
-                                onClick = {
-                                    exoPlayer.pause()
-                                    onOpenExternalPicker()
-                                },
+                                onClick = { openExternalPicker() },
                             )
                         }
                     }
+                }
+            }
+        }
+
+        val unsupportedFormat = errorDecisionState == PlaybackDecisionState.UNSUPPORTED_FORMAT
+        val preferredExternalLabel = preferredExternalPlayer?.label
+
+        if (compatibilityNotice != null && errorMessage == null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                    )
+                    .padding(
+                        top = if (controlsVisible) 80.dp else 12.dp,
+                        start = 16.dp,
+                        end = 16.dp,
+                    )
+                    .widthIn(max = 560.dp)
+                    .background(StreamFlowColors.Surface.copy(alpha = 0.94f), RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = compatibilityNotice,
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                if (preferredExternalLabel != null) {
+                    UniversalActionButton(
+                        label = "Open in $preferredExternalLabel",
+                        icon = Icons.AutoMirrored.Filled.OpenInNew,
+                        isPrimary = true,
+                        onClick = { launchExternal(preferredExternalPlayer) },
+                    )
+                } else {
+                    UniversalActionButton(
+                        label = "Choose External App",
+                        icon = Icons.AutoMirrored.Filled.OpenInNew,
+                        isPrimary = true,
+                        onClick = { openExternalPicker() },
+                    )
                 }
             }
         }
@@ -785,22 +693,60 @@ fun NativeVideoPlayerScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = errorMessage.orEmpty(),
+                        text = errorMessage,
                         color = StreamFlowColors.Muted,
                         fontSize = 13.sp,
                     )
+                    if (externalLaunchError != null) {
+                        Text(
+                            text = externalLaunchError.orEmpty(),
+                            color = StreamFlowColors.FavoriteGold,
+                            fontSize = 12.sp,
+                        )
+                    }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        item {
-                            UniversalActionButton(
-                                label = "Retry",
-                                isPrimary = true,
-                                onClick = {
-                                    errorMessage = null
-                                    isBuffering = true
-                                    exoPlayer.prepare()
-                                    exoPlayer.play()
-                                },
-                            )
+                        when {
+                            unsupportedFormat && preferredExternalPlayer != null -> {
+                                item {
+                                    UniversalActionButton(
+                                        label = "Open in ${preferredExternalLabel ?: "VLC"}",
+                                        icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                        isPrimary = true,
+                                        onClick = { launchExternal(preferredExternalPlayer) },
+                                    )
+                                }
+                                item {
+                                    UniversalActionButton(
+                                        label = "Retry",
+                                        onClick = { controller?.retry() },
+                                    )
+                                }
+                            }
+                            unsupportedFormat -> {
+                                item {
+                                    UniversalActionButton(
+                                        label = "Choose External App",
+                                        icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                        isPrimary = true,
+                                        onClick = { openExternalPicker() },
+                                    )
+                                }
+                                item {
+                                    UniversalActionButton(
+                                        label = "Retry",
+                                        onClick = { controller?.retry() },
+                                    )
+                                }
+                            }
+                            else -> {
+                                item {
+                                    UniversalActionButton(
+                                        label = "Retry",
+                                        isPrimary = true,
+                                        onClick = { controller?.retry() },
+                                    )
+                                }
+                            }
                         }
                         if (onFallbackToWebPlayer != null) {
                             item {
@@ -810,11 +756,20 @@ fun NativeVideoPlayerScreen(
                                 )
                             }
                         }
-                        item {
-                            UniversalActionButton(
-                                label = "External App",
-                                onClick = onOpenExternalPicker,
-                            )
+                        if (unsupportedFormat && preferredExternalPlayer != null) {
+                            item {
+                                UniversalActionButton(
+                                    label = "Other App",
+                                    onClick = { openExternalPicker() },
+                                )
+                            }
+                        } else if (!unsupportedFormat) {
+                            item {
+                                UniversalActionButton(
+                                    label = "External App",
+                                    onClick = { openExternalPicker() },
+                                )
+                            }
                         }
                         item {
                             UniversalActionButton(
@@ -828,35 +783,31 @@ fun NativeVideoPlayerScreen(
         }
     }
 
+    if (showExternalPicker) {
+        ExternalPlayerPickerDialog(
+            players = installedExternalPlayers,
+            onSelectPlayer = { player -> launchExternal(player) },
+            onDismiss = { showExternalPicker = false },
+        )
+    }
+
     when (activeTrackDialog) {
         TrackDialogType.QUALITY -> {
-            val options = qualityOptions.ifEmpty {
-                listOf(VideoQualityOption(autoQualityLabel, Int.MAX_VALUE, null, -1))
+            val options = playbackState.videoTracks.ifEmpty {
+                listOf(
+                    PlayerTrackItem(
+                        id = VIDEO_AUTO_TRACK_ID,
+                        label = "Auto",
+                        selected = true,
+                        type = PlayerTrackType.VIDEO,
+                    ),
+                )
             }
             TrackPickerDialog(
                 title = "Select Video Quality",
-                items = options.map { it.label to null },
-                selectedLabel = selectedQualityLabel,
-                onSelect = { index ->
-                    val chosen = options.getOrNull(index) ?: return@TrackPickerDialog
-                    val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                    if (chosen.group != null && chosen.trackIndex >= 0) {
-                        builder
-                            .clearVideoSizeConstraints()
-                            .addOverride(
-                                TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.trackIndex),
-                            )
-                    } else {
-                        val maxHeight = preferences.defaultVideoQuality.maxHeight
-                        if (maxHeight != null) {
-                            builder.setMaxVideoSize(Int.MAX_VALUE, maxHeight)
-                        } else {
-                            builder.clearVideoSizeConstraints()
-                        }
-                    }
-                    exoPlayer.trackSelectionParameters = builder.build()
-                    selectedQualityLabel = chosen.label
+                items = options,
+                onSelect = { chosen ->
+                    controller?.selectVideoTrack(chosen.id)
                     activeTrackDialog = null
                     interactionNonce++
                 },
@@ -864,24 +815,22 @@ fun NativeVideoPlayerScreen(
             )
         }
         TrackDialogType.AUDIO -> {
-            val options = audioOptions.ifEmpty {
-                listOf(AudioTrackOption("Default Audio", "Only one audio track in this stream", null, -1))
+            val options = playbackState.audioTracks.ifEmpty {
+                listOf(
+                    PlayerTrackItem(
+                        id = "",
+                        label = "Default Audio",
+                        detail = "Only one audio track in this stream",
+                        selected = true,
+                        type = PlayerTrackType.AUDIO,
+                    ),
+                )
             }
             TrackPickerDialog(
                 title = "Select Audio Track",
-                items = options.map { it.label to it.subtitle },
-                selectedLabel = selectedAudioLabel,
-                onSelect = { index ->
-                    val chosen = options.getOrNull(index) ?: return@TrackPickerDialog
-                    if (chosen.group != null && chosen.trackIndex >= 0) {
-                        val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                            .addOverride(
-                                TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.trackIndex),
-                            )
-                        exoPlayer.trackSelectionParameters = builder.build()
-                        selectedAudioLabel = chosen.label
-                    }
+                items = options,
+                onSelect = { chosen ->
+                    if (chosen.id.isNotEmpty()) controller?.selectAudioTrack(chosen.id)
                     activeTrackDialog = null
                     interactionNonce++
                 },
@@ -889,27 +838,21 @@ fun NativeVideoPlayerScreen(
             )
         }
         TrackDialogType.SUBTITLES -> {
-            val options = subtitleOptions.ifEmpty {
-                listOf(SubtitleOption("Off", null, -1))
+            val options = playbackState.subtitleTracks.ifEmpty {
+                listOf(
+                    PlayerTrackItem(
+                        id = SUBTITLE_OFF_TRACK_ID,
+                        label = "Off",
+                        selected = true,
+                        type = PlayerTrackType.SUBTITLE,
+                    ),
+                )
             }
             TrackPickerDialog(
                 title = "Select Captions / Subtitles",
-                items = options.map { it.label to null },
-                selectedLabel = selectedSubtitleLabel,
-                onSelect = { index ->
-                    val chosen = options.getOrNull(index) ?: return@TrackPickerDialog
-                    val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                    if (chosen.group == null) {
-                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                    } else {
-                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        builder.addOverride(
-                            TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.trackIndex),
-                        )
-                    }
-                    exoPlayer.trackSelectionParameters = builder.build()
-                    selectedSubtitleLabel = chosen.label
+                items = options,
+                onSelect = { chosen ->
+                    controller?.selectSubtitleTrack(chosen.id)
                     activeTrackDialog = null
                     interactionNonce++
                 },
@@ -917,14 +860,20 @@ fun NativeVideoPlayerScreen(
             )
         }
         TrackDialogType.SPEED -> {
+            val options = PLAYBACK_SPEEDS.map { speed ->
+                PlayerTrackItem(
+                    id = speed.toString(),
+                    label = formatSpeed(speed),
+                    selected = abs(speed - playbackSpeed) < 0.001f,
+                    type = PlayerTrackType.VIDEO,
+                )
+            }
             TrackPickerDialog(
                 title = "Playback Speed",
-                items = PLAYBACK_SPEEDS.map { formatSpeed(it) to null },
-                selectedLabel = formatSpeed(playbackSpeed),
-                onSelect = { index ->
-                    val speed = PLAYBACK_SPEEDS.getOrNull(index) ?: 1.0f
-                    playbackSpeed = speed
-                    exoPlayer.playbackParameters = PlaybackParameters(speed)
+                items = options,
+                onSelect = { chosen ->
+                    val speed = chosen.id.toFloatOrNull() ?: 1.0f
+                    controller?.setSpeed(speed)
                     activeTrackDialog = null
                     interactionNonce++
                 },
@@ -938,9 +887,8 @@ fun NativeVideoPlayerScreen(
 @Composable
 private fun TrackPickerDialog(
     title: String,
-    items: List<Pair<String, String?>>,
-    selectedLabel: String,
-    onSelect: (Int) -> Unit,
+    items: List<PlayerTrackItem>,
+    onSelect: (PlayerTrackItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val firstFocus = remember { FocusRequester() }
@@ -967,48 +915,18 @@ private fun TrackPickerDialog(
                 fontSize = 19.sp,
                 fontWeight = FontWeight.SemiBold,
             )
-            items.forEachIndexed { index, (label, subtitle) ->
+            items.forEachIndexed { index, item ->
                 UniversalDialogRow(
-                    title = label,
-                    subtitle = subtitle,
-                    isSelected = label == selectedLabel,
-                    onClick = { onSelect(index) },
+                    title = item.label,
+                    subtitle = item.detail,
+                    isSelected = item.selected,
+                    onClick = { onSelect(item) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier),
                 )
             }
         }
-    }
-}
-
-@OptIn(UnstableApi::class)
-private fun buildCaptionStyle(preset: SubtitleStylePreset): CaptionStyleCompat {
-    return when (preset) {
-        SubtitleStylePreset.WHITE_TRANSLUCENT -> CaptionStyleCompat(
-            android.graphics.Color.WHITE,
-            android.graphics.Color.argb(160, 0, 0, 0),
-            android.graphics.Color.TRANSPARENT,
-            CaptionStyleCompat.EDGE_TYPE_NONE,
-            android.graphics.Color.BLACK,
-            null,
-        )
-        SubtitleStylePreset.YELLOW_BLACK -> CaptionStyleCompat(
-            android.graphics.Color.rgb(253, 224, 71),
-            android.graphics.Color.argb(220, 0, 0, 0),
-            android.graphics.Color.TRANSPARENT,
-            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-            android.graphics.Color.BLACK,
-            null,
-        )
-        SubtitleStylePreset.WHITE_OUTLINE -> CaptionStyleCompat(
-            android.graphics.Color.WHITE,
-            android.graphics.Color.TRANSPARENT,
-            android.graphics.Color.TRANSPARENT,
-            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-            android.graphics.Color.BLACK,
-            null,
-        )
     }
 }
 

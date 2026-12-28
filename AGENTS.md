@@ -13,23 +13,13 @@ StreamFlow is a lightweight, universal streaming website browser for Android TV 
 - UI: Jetpack Compose (`androidx.tv:tv-material` + standard Compose `LazyRow`/`LazyColumn` on TV; Material 3 on mobile)
 - Browser engine: Android WebView (initial), with a `BrowserEngine` abstraction for future alternatives
 - TV WebView interaction: Hybrid navigation — cursor-free Smart D-pad navigation by default + on-demand native Pointer Mode (`dispatchTouchEvent`, hidden by default) for Cloudflare verification, cross-origin iframes, and custom layouts + TV remote media-key forwarding
-- Video player: Dual path — website's HTML5 player (native fullscreen via `onShowCustomView`) + optional in-app hardware `SurfaceView` **AndroidX Media3 / ExoPlayer** for detected non-DRM HLS/DASH/MP4 streams (with native Quality & Captions picker and live WebView Cookie/Referer forwarding), plus custom high-contrast External Player picker (VLC / MX / Nova)
+- Video player: Dual path — website's HTML5 player (native fullscreen via `onShowCustomView`) + in-app **AndroidX Media3 / ExoPlayer** (`SurfaceView`, hardware decoders first + `media3-ffmpeg-decoder` audio fallback for AC3/EAC3/DTS/TrueHD/FLAC/Opus/Vorbis/ALAC) for detected non-DRM HLS/DASH/MP4 streams (native Quality, Audio, Captions, speed, aspect picker, live WebView Cookie/Referer forwarding), with ASS/SSA + remaining unsupported-track compatibility warnings and VLC-first / custom high-contrast External Player picker (VLC / MX / Nova) handoff on unsupported formats
+- Source resolution: Parallel `SourceResolver` combining Stremio-compatible addons, 17 native cloud scrapers, Debrid/Torrentio last-resort playback, and a QuickJS / CloudStream plugin engine (`integrations/plugins/`)
 - Database: Room
 - Preferences: DataStore
 - Architecture: MVVM with lightweight manual DI (`AppContainer`)
 - Async: Kotlin Coroutines and Flow
 - Build: Single `:app` Gradle module (Kotlin DSL + version catalog)
-
-## Key Constraints (must be respected)
-
-- One active WebView instance at a time; no background tabs, no preloading; fully destroy WebView when leaving Browser.
-- Cursor-free default TV experience with optional on-demand Pointer Mode (hidden by default) strictly for cross-origin iframes / Cloudflare / custom layouts.
-- Do not scrape or redistribute third-party website content.
-- Do not bypass DRM, authentication, subscriptions, or access controls.
-- Preserve Android 9 (API 28) compatibility.
-- Prioritize the Hisense A71F's 2 GB RAM constraint and Mali-470 MP GPU.
-- Handle `WebViewClient.onRenderProcessGone`, `onShowCustomView` fullscreen video, and pop-up/`intent://` redirect blocking.
-- Do not implement multiple tabs, user accounts, cloud sync, backend services, custom Chromium engine, AI recommendations, or complex analytics in the MVP.
 
 ## Repository Structure
 
@@ -64,9 +54,17 @@ StreamFlow/
 │       │   │   ├── BrowserSession.kt
 │       │   │   ├── BrowserScreen.kt
 │       │   │   └── BrowserState.kt
+│       │   ├── integrations/
+│       │   │   ├── addons/      (Stremio addon client, parsers, models)
+│       │   │   ├── debrid/      (Real-Debrid, Premiumize, Torbox)
+│       │   │   ├── plugins/     (QuickJS + CloudStream plugin engine)
+│       │   │   └── scrapers/    (17 native providers + Torrentio)
+│       │   ├── playback/        (PlaybackManager, SourceResolver, compatibility)
+│       │   ├── player/          (NativePlaybackController, Media3 ExoPlayer)
 │       │   └── ui/
 │       │       ├── tv/
 │       │       ├── mobile/
+│       │       ├── sources/     (SourcesHubScreen)
 │       │       ├── components/
 │       │       └── theme/
 │       └── res/
@@ -84,33 +82,39 @@ StreamFlow/
 └── Plan.md          (project plan — keep updated)
 ```
 
-## Standing Rules for Agents
+## Working Guidelines
 
-1. **Planning first**: Do not implement the entire application at once. Work incrementally, one milestone at a time.
-2. **Verify before changing**: Inspect the workspace, environment, and existing files before making changes.
-3. **No unrelated fixes**: Do not fix pre-existing issues unrelated to the current request.
-4. **Update documentation**: When changes affect architecture, setup, or planning, update `AGENTS.md`, `Plan.md`, and relevant `docs/` files.
-5. **Windows paths**: Use backslash (`\`) separators for Windows file paths.
-6. **No secrets**: Never commit credentials or secrets into source code.
-7. **Testing**: Build and verify after each implementation milestone. Add focused tests for new behavior.
-8. **Git commits**: Never include `Co-authored-by` or AI attribution trailers in commit messages.
-9. **Proactive bug audit & APK version**: Before finishing any milestone, proactively audit new and affected code (plus Android Lint) for layout, focus, lifecycle, memory, and edge-case bugs, fix them, rebuild `app-debug.apk`, and always report the current `versionName` and `versionCode`.
+1. **Verify before changing**: Inspect the workspace, environment, and existing files before making changes.
+2. **Implement completely**: Plan first for complex or ambiguous tasks; otherwise implement the requested work completely.
+3. **Stay focused**: Keep changes focused on the request, but fix issues that block or directly affect the requested change.
+4. **Documentation**: Update `AGENTS.md`, `Plan.md`, and relevant `docs/` when behavior, architecture, or setup changes and it helps future work.
+5. **No secrets**: Never commit credentials or secrets into source code.
+6. **Testing**: Build and verify after implementation. Add focused tests for new behavior.
+7. **Git commits**: Never include `Co-authored-by` or AI attribution trailers in commit messages.
+8. **Quality check**: Run relevant tests and Android Lint for affected code, and fix bugs found in new or affected code. When building an APK, report the current `versionName` and `versionCode`.
 
-## Files to Keep Updated
+## Useful Documentation
 
 - `AGENTS.md` — this file; update when project structure, constraints, or stack change.
-- `Plan.md` — high-level project plan and roadmap; update when milestones or scope change.
+- `Plan.md` — high-level project plan and roadmap.
 - `docs/` — detailed planning documents (PROJECT_PLAN.md, ARCHITECTURE.md, DEVELOPMENT_SETUP.md, TESTING_STRATEGY.md).
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Current Phase**: **Plan 2 M1–M9 Complete — Native TMDB Discover Diagnostics & Verified Open Cinema (`v0.10.1`, `versionCode = 18`)** — Added TMDB v3 + v4 Bearer token support and visible Discover error banner (surfaces HTTP 401 or ISP DNS blocks on `api.themoviedb.org`), replaced dead 403 Open Cinema URLs with verified 200 OK multi-audio/multi-subtitle adaptive HLS streams, 8 unit test suites (23 tests), Android Lint (0 errors), and signed `4.9 MB` universal release APK. Ready for final `v1.0.0` Hisense A71F sign-off.\n- **Added VIDsrc (`vidsrc.mov`) & SuperEmbed (`multiembed.mov`) as WebView-native player sources** — Registered both as preloaded websites (`site-vidsrc`, `site-superembed`) with `ORIGINAL_WEB` render mode and desktop User-Agent. Added `VideoSourceUrlBuilder` (`core/common/`) to construct embed URLs from IMDB/TMDB IDs with optional subtitle injection. Embed URLs are routed to `BrowserScreen` (WebView) instead of ExoPlayer, since both services expose iframe-only players (no direct stream URLs). No API keys required; no scraping; no DRM bypass.
-- **Locked Product & Architecture Decisions**:
+- **Latest (`v0.15.5`, `versionCode = 33`)**: Padded mobile `ic_launcher.png` mipmap icons (72% scale, matching `#0B101B` canvas, zero watermark); removed mobile top brand header while keeping `StreamFlowBrandHeader` on TV rail and Details; expanded TMDB Discover from 4 to **12 curated genre/discovery rows** fetched with bounded concurrency (`Semaphore(4)`), hid `"Adaptive Test Streams"` from the front Discover page (still searchable), and added **`FEATURED`** spotlight pill + **`Top Picks For You`** suggestions row.
+- **Previous (`v0.15.4`, `versionCode = 32`)**: Aligned Media3 to `1.9.0` + `org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1`; removed all TMDB API-key UI/manual entry (key comes only from build-time `BuildConfig.TMDB_API_KEY` via gitignored `local.properties`, UI receives `hasTmdbApiKey` only) and hardened the Debrid key dialog (starts blank, shows existing-key notice, offers Remove Key); codebase-wide bug/lifecycle audit fixes (destroy-guarded WebView callbacks, request-keyed BrowserScreen session state, guarded LaunchedEffect/scope launches, null-safe URL/error handling, removed `runBlocking` from QuickJS runtime, guarded catalog async loads); **redesigned navigation & Discover UI to be native-first and low-complexity** (`DISCOVER` is now the start/first screen with Featured Spotlight, Continue Watching, Watchlist, clean search/filter pills, and subtle `"Metadata by TMDB"` footer; `LIBRARY` Websites is second; `SOURCES` is third; removed `Add Addon`, `Add M3U`, saved-source chips, `"TMDB Connected"` clutter, and duplicated dialogs from Discover).
+- **Previous (`v0.15.3`, `versionCode = 31`)**: Added `org.jellyfin.media3:media3-ffmpeg-decoder` (`DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON` in `Media3PlayerFactory.kt`) for in-app software decoding of AC3/EAC3/DTS/TrueHD/FLAC/Opus/Vorbis/ALAC while keeping hardware decoders preferred and staying on a single Media3 engine. `PlayerTrackCompatibility` suppresses legacy audio warnings when FFmpeg supports the track and continues warning for ASS/SSA subtitles and unsupported tracks.
+- **Previous (`v0.15.2`, `versionCode = 30`)**: Hardened Media3-only external handoff — `PlayerTrackCompatibility` inspects Media3 tracks and shows an in-player notice for AC3/EAC3/DTS/TrueHD/AC4 audio or ASS/SSA subtitles, and unsupported-format errors make **Open in VLC** the primary action when VLC is installed (otherwise Choose External App), with Retry / Use Web Player / Other App as secondary actions. `NativeVideoPlayerScreen` now hosts the shared high-contrast external-player picker/chooser for browser and direct playback; libmpv remains removed since `v0.15.1`.
+- **Previous (`v0.15.1`, `versionCode = 29`)**: Removed libmpv after the Hisense A71F fallback crash; `player/` keeps `NativePlaybackController` + `Media3PlaybackController` only (Media3 ExoPlayer hardware path). Removed `mpv-android-lib`, bundled `cacert.pem`, `PlayerEngine` preference/UI, and the `THIRD_PARTY_NOTICES.md` mpv entry.
+- **Scraper Roadmap (prioritized per user)**: Phase 1 native scraper suite (`v0.12.0`, `versionCode = 25`) complete; Phase 2 provider management + orchestration parity (`v0.13.0`, `versionCode = 26`) complete; Phase 3 Debrid/Torrentio playback (`v0.14.0`, `versionCode = 27`) complete; Phase 4 QuickJS/CloudStream plugin engine complete; Phase 5 dual-engine playback attempted (`v0.15.0`, `versionCode = 28`), libmpv removed in `v0.15.1` (`versionCode = 29`), Media3 external-handoff/track-warning hardening added in `v0.15.2` (`versionCode = 30`), the lean Media3 FFmpeg audio extension added in `v0.15.3` (`versionCode = 31`), and Media3 `1.9.0` alignment + API-key UI removal + codebase audit in `v0.15.4` (`versionCode = 32`). **Next: core Phase 6 — Hisense A71F hardware validation, then Phase 7 release preparation.**
+- **Phase 1 (`v0.12.0`, `versionCode = 25`)**: Phase 1 native cloud scraper suite added under `app/src/main/java/com/streamflow/app/integrations/scrapers/` — 17 ported providers (CNCVerse, HdHub, MovieBox, HDhub4u, 4KHDHub, VegaMovies, Hindmoviez, MoviesDrive, Punkflix, PurStream, 111477, MoveNerds, 4Movies, LMScript, DesiFlix, AnimeSalt, AniZone; Torrentio parser ported but disabled) wired into `SourceResolver` in parallel with addons; `extraHeaders`/`language`/`size` forwarded to Media3. Unit tests cover registry order, candidate mapping, and failure isolation.
+- **Historical handoff notes** (below): **Plan 2 M1–M9 Complete — Native TMDB Discover Diagnostics & Verified Open Cinema (`v0.10.1`, `versionCode = 18`)** — Added TMDB v3 + v4 Bearer token support and visible Discover error banner (surfaces HTTP 401 or ISP DNS blocks on `api.themoviedb.org`), replaced dead 403 Open Cinema URLs with verified 200 OK multi-audio/multi-subtitle adaptive HLS streams, 8 unit test suites (23 tests), Android Lint (0 errors), and signed `4.9 MB` universal release APK. Ready for final `v1.0.0` Hisense A71F sign-off.\n- **Added VIDsrc (`vidsrc.mov`) & SuperEmbed (`multiembed.mov`) as WebView-native player sources** — Registered both as preloaded websites (`site-vidsrc`, `site-superembed`) with `ORIGINAL_WEB` render mode and desktop User-Agent. Added `VideoSourceUrlBuilder` (`core/common/`) to construct embed URLs from IMDB/TMDB IDs with optional subtitle injection. Embed URLs are routed to `BrowserScreen` (WebView) instead of ExoPlayer, since both services expose iframe-only players (no direct stream URLs). No API keys required; no scraping; no DRM bypass.
+- **Current Product & Architecture Decisions** (can evolve with user direction):
   - **Single Universal APK**: One APK supports both Android TV and smartphones via runtime `DeviceFormFactor` detection (`UiModeManager` + `FEATURE_LEANBACK`).
   - **Cursor-Free TV Navigation**: Netflix/Prime-style D-pad navigation on native screens and JS Spatial Navigation (focus ring + `MutationObserver` for SPAs, **no visible mouse cursor**) inside WebView pages, plus TV remote media-key forwarding.
-  - **Video Player**: Website's own HTML5 `<video>` player expanded to native fullscreen via `WebChromeClient.onShowCustomView` (no custom video extraction / no ExoPlayer in MVP).
+  - **Video Player**: Website's own HTML5 `<video>` player expanded to native fullscreen via `WebChromeClient.onShowCustomView`, plus native direct-stream playback via Media3 ExoPlayer with hardware decoders first and the Jellyfin FFmpeg audio extension (`media3-ffmpeg-decoder`, kept by R8 rules, runtime `isFfmpegAudioAvailable` check) as lean fallback for AC3/EAC3/DTS/TrueHD/FLAC/Opus/Vorbis/ALAC; remaining unsupported audio and ASS/SSA subtitles show an in-player compatibility notice, and unsupported-format errors prefer VLC (then the External Player picker / Web Player / Retry). libmpv was removed in `v0.15.1` after a hardware crash.
   - **Representative Test Site**: `https://cinejoy.pk/` (inspected and confirmed to be a SvelteKit SPA using ES modules, client-side routing, and `/service-worker.js` — tracked via `doUpdateVisitedHistory` and `MutationObserver`).
-  - **Build Toolchain**: Requires **JDK 17+** (verified with OpenJDK 21); APK targets `minSdk = 28` (Android 9) and `compileSdk = 35`.
+  - **Build Toolchain**: Requires **JDK 17+** (verified with OpenJDK 21); APK targets `minSdk = 28` (Android 9) and `compileSdk = 36`.
 - **Completed**:
   - **Phase 1–5**: Full universal Android TV + Smartphone app (Gradle 8.9, Coil bounded cache, Room + DataStore, `StreamFlowViewModel`, TV & Mobile Material 3 UI, `WebViewEngine` with spatial D-pad navigation, fullscreen video, crash recovery, and pop-up/`intent://` blocking).
   - **Phase 6 — Testing & Optimization (`v0.3.0`, `versionCode = 3`)**:

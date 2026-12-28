@@ -22,7 +22,7 @@ class DirectUrlPlaybackProvider : NativePlaybackProvider {
         if (rawUrl.isNullOrEmpty()) {
             return PlaybackResult.Unavailable("No direct stream URL provided", PlaybackDecisionState.NO_DIRECT_STREAM_EXPOSED)
         }
-        val state = PlaybackCompatibilityChecker.decideState(rawUrl)
+        val state = PlaybackCompatibilityChecker.decideState(rawUrl, request.directStreamMimeType)
         if (state != PlaybackDecisionState.COMPATIBLE_STREAM_DETECTED) {
             return PlaybackResult.Unavailable(
                 reason = "Stream format is not directly compatible with Media3 ($state)",
@@ -37,7 +37,9 @@ class DirectUrlPlaybackProvider : NativePlaybackProvider {
             originUrl = request.originUrl,
             cookieHeader = request.cookieHeader,
             userAgent = ua,
+            extraHeaders = request.extraHeaders,
             subtitleTracks = request.subtitleTracks,
+            mimeType = request.directStreamMimeType,
         )
         return PlaybackResult.NativeStream(
             title = request.title,

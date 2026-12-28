@@ -1,0 +1,1163 @@
+package com.streamflow.app.ui.sources
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.streamflow.app.core.common.DeviceFormFactor
+import com.streamflow.app.core.common.LocalDeviceFormFactor
+import com.streamflow.app.core.common.UrlValidationResult
+import com.streamflow.app.core.common.UrlValidator
+import com.streamflow.app.data.repository.AddonProbeResult
+import com.streamflow.app.data.repository.NativeSourceInfo
+import com.streamflow.app.integrations.debrid.DebridProvider
+import com.streamflow.app.integrations.debrid.DebridProviders
+import com.streamflow.app.integrations.plugins.PluginDescriptor
+import com.streamflow.app.integrations.plugins.PluginKind
+import com.streamflow.app.integrations.plugins.PluginRepository
+import com.streamflow.app.integrations.plugins.PluginRepositoryState
+import com.streamflow.app.integrations.scrapers.ScraperProviderInfo
+import com.streamflow.app.ui.components.UniversalActionButton
+import com.streamflow.app.ui.components.UniversalIconButton
+import com.streamflow.app.ui.theme.StreamFlowColors
+import kotlinx.coroutines.launch
+
+@Composable
+fun SourcesHubScreen(
+    nativeSources: List<NativeSourceInfo>,
+    hasTmdbKey: Boolean,
+    savedWebsiteCount: Int,
+    scraperProviders: List<ScraperProviderInfo> = emptyList(),
+    disabledScraperIds: Set<String> = emptySet(),
+    onToggleScraper: (String, Boolean) -> Unit = { _, _ -> },
+    debridApiKeys: Map<String, String> = emptyMap(),
+    preferredDebridProviderId: String = "",
+    onSaveDebridKey: (String, String) -> Unit = { _, _ -> },
+    onSelectPreferredDebrid: (String) -> Unit = {},
+    pluginState: PluginRepositoryState = PluginRepositoryState(),
+    enabledPluginIds: Set<String> = emptySet(),
+    onAddPluginRepository: (String) -> Unit = {},
+    onRefreshPluginRepository: (String) -> Unit = {},
+    onRemovePluginRepository: (String) -> Unit = {},
+    modifier: Modifier = Modifier,
+    onTogglePlugin: (String, Boolean) -> Unit = { _, _ -> },
+    onAddAddonSource: (name: String, manifestUrl: String) -> Unit,
+    onAddM3uSource: (name: String, playlistUrl: String) -> Unit,
+    onDeleteNativeSource: (NativeSourceInfo) -> Unit,
+    onProbeAddon: suspend (NativeSourceInfo) -> AddonProbeResult?,
+    onOpenWebsites: () -> Unit,
+    onRefreshCatalog: () -> Unit,
+) {
+    val formFactor = LocalDeviceFormFactor.current
+    val scope = rememberCoroutineScope()
+
+    val addons = remember(nativeSources) { nativeSources.filter { it.isAddon } }
+    val m3uPlaylists = remember(nativeSources) { nativeSources.filter { it.isM3u } }
+    val activeScraperCount = scraperProviders.count { it.isAvailable && it.id !in disabledScraperIds }
+    val configuredDebridCount = DebridProviders.all.count { provider ->
+        debridApiKeys[provider.id]?.isNotBlank() == true
+    }
+    val activeDebridProviderId = DebridProviders.activeProviderId(debridApiKeys, preferredDebridProviderId)
+    val activeDebridName = activeDebridProviderId?.let { DebridProviders.displayName(it) }
+    val activePluginCount = pluginState.plugins.count { it.installed && it.id in enabledPluginIds }
+
+    var showAddAddonDialog by remember { mutableStateOf(false) }
+    var showAddM3uDialog by remember { mutableStateOf(false) }
+    var showAddPluginDialog by remember { mutableStateOf(false) }
+    var debridDialogProviderId by remember { mutableStateOf<String?>(null) }
+    val probeResults = remember { mutableStateMapOf<String, AddonProbeResult>() }
+    val probingIds = remember { mutableStateMapOf<String, Boolean>() }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            horizontal = if (formFactor == DeviceFormFactor.TV) 28.dp else 16.dp,
+            vertical = if (formFactor == DeviceFormFactor.TV) 20.dp else 14.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        item(key = "sources-header") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Sources",
+                        color = StreamFlowColors.OnBackground,
+                        fontSize = if (formFactor == DeviceFormFactor.TV) 28.sp else 24.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Manage addons, playlists, scrapers, plugins, and debrid providers.",
+                        color = StreamFlowColors.Muted,
+                        fontSize = 13.sp,
+                    )
+                }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    item {
+                        UniversalActionButton(
+                            label = "Add Addon",
+                            icon = Icons.Filled.Extension,
+                            isPrimary = true,
+                            onClick = { showAddAddonDialog = true },
+                        )
+                    }
+                    item {
+                        UniversalActionButton(
+                            label = "Add M3U",
+                            icon = Icons.Filled.Add,
+                            onClick = { showAddM3uDialog = true },
+                        )
+                    }
+                    item {
+                        UniversalActionButton(
+                            label = "Add Plugin Repo",
+                            icon = Icons.Filled.Extension,
+                            onClick = { showAddPluginDialog = true },
+                        )
+                    }
+                    item {
+                        UniversalIconButton(
+                            icon = Icons.Filled.Refresh,
+                            contentDescription = "Refresh all sources",
+                            onClick = onRefreshCatalog,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Built-in Provider Status Section
+        item(key = "built-in-section") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Built-in Providers",
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                BuiltInSourceCard(
+                    icon = Icons.Filled.Key,
+                    title = "TMDB Metadata & Episodes",
+                    subtitle = if (hasTmdbKey) {
+                        "Connected — Posters, Ratings, Cast, External IMDb IDs, TV Seasons & Episodes"
+                    } else {
+                        "Unavailable — TMDB metadata is not configured for this build"
+                    },
+                    badgeText = if (hasTmdbKey) "Active" else "Unavailable",
+                    isHealthy = hasTmdbKey,
+                )
+                BuiltInSourceCard(
+                    icon = Icons.Filled.Extension,
+                    title = "Native Cloud Scrapers ($activeScraperCount/${scraperProviders.size})",
+                    subtitle = "Parallel HLS/DASH/MP4 providers with priority tiers, automatic retries, and per-provider controls below",
+                    badgeText = if (activeScraperCount > 0) "Active" else "All Off",
+                    isHealthy = activeScraperCount > 0,
+                )
+                BuiltInSourceCard(
+                    icon = Icons.Filled.Extension,
+                    title = "Plugin Repositories (${pluginState.repositories.size} repos · $activePluginCount active)",
+                    subtitle = "QuickJS JavaScript scrapers and CloudStream .cs3 extensions run on-demand in the background with bounded timeouts",
+                    badgeText = if (activePluginCount > 0) "Active" else if (pluginState.repositories.isNotEmpty()) "Ready" else "Optional",
+                    isHealthy = activePluginCount > 0,
+                )
+                BuiltInSourceCard(
+                    icon = Icons.Filled.Key,
+                    title = "Debrid Services ($configuredDebridCount/${DebridProviders.all.size})",
+                    subtitle = if (activeDebridName != null) {
+                        "$activeDebridName connected — Torrentio magnets resolve to native Media3 streams"
+                    } else {
+                        "Connect Real-Debrid, Premiumize, or Torbox below to unlock Torrentio cached streams"
+                    },
+                    badgeText = if (configuredDebridCount > 0) "Active" else "Optional",
+                    isHealthy = configuredDebridCount > 0,
+                )
+                BuiltInSourceCard(
+                    icon = Icons.Filled.Movie,
+                    title = "Open Cinema (Adaptive HLS)",
+                    subtitle = "5 built-in Creative Commons & adaptive test streams playing natively in Media3 ExoPlayer",
+                    badgeText = "Active",
+                    isHealthy = true,
+                )
+                BuiltInSourceCard(
+                    icon = Icons.Filled.Language,
+                    title = "Web Embed & Saved Websites",
+                    subtitle = "$savedWebsiteCount saved websites + VIDsrc & SuperEmbed WebView fallback players",
+                    badgeText = "Active",
+                    isHealthy = true,
+                    actionLabel = "Open Websites",
+                    onAction = onOpenWebsites,
+                )
+            }
+        }
+
+        // Debrid Provider Management
+        item(key = "debrid-header") {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "Debrid Services ($configuredDebridCount connected)",
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Torrentio is an optional last-resort source. Connect a debrid account to turn its magnets into direct Media3 links; API keys remain on this device and Torrentio is enabled automatically for your first key.",
+                    color = StreamFlowColors.Muted,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+        items(DebridProviders.all, key = { "debrid-${it.id}" }) { provider ->
+            val configured = debridApiKeys[provider.id]?.isNotBlank() == true
+            DebridProviderCard(
+                provider = provider,
+                isConfigured = configured,
+                isPreferred = configured && activeDebridProviderId == provider.id,
+                onOpenKey = { debridDialogProviderId = provider.id },
+                onClearKey = { onSaveDebridKey(provider.id, "") },
+                onSelectPreferred = { onSelectPreferredDebrid(provider.id) },
+            )
+        }
+
+        // Native Cloud Scraper Provider Management
+        if (scraperProviders.isNotEmpty()) {
+            item(key = "scrapers-header") {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = "Native Cloud Scrapers ($activeScraperCount active)",
+                        color = StreamFlowColors.OnBackground,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Priority providers resolve first; disabled providers are skipped for future lookups.",
+                        color = StreamFlowColors.Muted,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+            items(scraperProviders, key = { "scraper-${it.id}" }) { provider ->
+                ScraperProviderCard(
+                    provider = provider,
+                    enabled = provider.id !in disabledScraperIds,
+                    onToggle = { enabled -> onToggleScraper(provider.id, enabled) },
+                )
+            }
+        }
+
+        // Plugin Repository & Community Plugin Management
+        item(key = "plugins-header") {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "Plugin Repositories (${pluginState.repositories.size})",
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Add a QuickJS scraper bundle manifest or CloudStream repository manifest. Plugins are downloaded when enabled and run alongside native scrapers.",
+                    color = StreamFlowColors.Muted,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+
+        if (pluginState.repositories.isEmpty()) {
+            item(key = "plugins-empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(StreamFlowColors.Surface)
+                        .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+                        .padding(18.dp),
+                ) {
+                    Text(
+                        text = "No plugin repositories added. Tap Add Plugin Repo to import a QuickJS or CloudStream repository manifest URL.",
+                        color = StreamFlowColors.Muted,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                    )
+                }
+            }
+        } else {
+            items(pluginState.repositories, key = { "plugin-repo-${it.url}" }) { repo ->
+                val repoPlugins = pluginState.plugins.filter { it.repositoryUrl == repo.url }
+                PluginRepositoryCard(
+                    repository = repo,
+                    plugins = repoPlugins,
+                    enabledPluginIds = enabledPluginIds,
+                    onRefresh = { onRefreshPluginRepository(repo.url) },
+                    onRemove = { onRemovePluginRepository(repo.url) },
+                    onTogglePlugin = onTogglePlugin,
+                )
+            }
+        }
+
+        // Stremio-Compatible Addons Section
+        item(key = "addons-header") {
+            Text(
+                text = "Stremio-Compatible Addons (${addons.size})",
+                color = StreamFlowColors.OnBackground,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        if (addons.isEmpty()) {
+            item(key = "addons-empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(StreamFlowColors.Surface)
+                        .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+                        .padding(18.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "No addons installed yet",
+                            color = StreamFlowColors.OnBackground,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Add any user-supplied http://, https://, or stremio:// manifest.json addon URL. StreamFlow queries all installed addons in parallel via SourceResolver and plays direct HTTP streams natively in Media3 ExoPlayer.",
+                            color = StreamFlowColors.Muted,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                        )
+                    }
+                }
+            }
+        } else {
+            items(addons, key = { it.id }) { addon ->
+                val probe = probeResults[addon.id]
+                val isProbing = probingIds[addon.id] == true
+                InstalledSourceCard(
+                    icon = Icons.Filled.Extension,
+                    source = addon,
+                    statusText = probe?.message ?: "Manifest configured • tap Test to check latency & capabilities",
+                    isHealthy = probe?.isHealthy,
+                    isTesting = isProbing,
+                    onTest = {
+                        scope.launch {
+                            probingIds[addon.id] = true
+                            val result = onProbeAddon(addon)
+                            if (result != null) {
+                                probeResults[addon.id] = result
+                            }
+                            probingIds[addon.id] = false
+                        }
+                    },
+                    onRemove = { onDeleteNativeSource(addon) },
+                )
+            }
+        }
+
+        // M3U Playlists Section
+        item(key = "m3u-header") {
+            Text(
+                text = "M3U Playlists (${m3uPlaylists.size})",
+                color = StreamFlowColors.OnBackground,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        if (m3uPlaylists.isEmpty()) {
+            item(key = "m3u-empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(StreamFlowColors.Surface)
+                        .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+                        .padding(18.dp),
+                ) {
+                    Text(
+                        text = "No M3U playlists added. Tap Add M3U to import live TV or VOD streams.",
+                        color = StreamFlowColors.Muted,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        } else {
+            items(m3uPlaylists, key = { it.id }) { playlist ->
+                InstalledSourceCard(
+                    icon = Icons.Filled.LiveTv,
+                    source = playlist,
+                    statusText = "M3U Playlist • bounded to 300 entries for 2 GB RAM TVs",
+                    isHealthy = true,
+                    isTesting = false,
+                    onTest = null,
+                    onRemove = { onDeleteNativeSource(playlist) },
+                )
+            }
+        }
+    }
+
+    val debridDialogProvider = DebridProviders.byId(debridDialogProviderId)
+    if (debridDialogProvider != null) {
+        DebridKeyDialog(
+            provider = debridDialogProvider,
+            hasExistingKey = debridApiKeys[debridDialogProvider.id]?.isNotBlank() == true,
+            onDismiss = { debridDialogProviderId = null },
+            onSave = { key ->
+                onSaveDebridKey(debridDialogProvider.id, key)
+                debridDialogProviderId = null
+            },
+        )
+    }
+
+    if (showAddAddonDialog) {
+        SourcesUrlDialog(
+            title = "Add Stremio-Compatible Addon",
+            description = "Paste an http://, https://, or stremio:// manifest.json URL. Direct HTTP streams play natively in Media3 ExoPlayer.",
+            urlLabel = "Manifest URL (https://.../manifest.json)",
+            allowStremioScheme = true,
+            confirmLabel = "Add Addon",
+            onDismiss = { showAddAddonDialog = false },
+            onSave = { name, url ->
+                onAddAddonSource(name, url)
+                showAddAddonDialog = false
+            },
+        )
+    }
+
+    if (showAddM3uDialog) {
+        SourcesUrlDialog(
+            title = "Add M3U Playlist",
+            description = "Import an http:// or https:// #EXTM3U playlist for live TV or VOD streams.",
+            urlLabel = "Playlist URL (https://.../playlist.m3u)",
+            allowStremioScheme = false,
+            confirmLabel = "Add M3U",
+            onDismiss = { showAddM3uDialog = false },
+            onSave = { name, url ->
+                onAddM3uSource(name, url)
+                showAddM3uDialog = false
+            },
+        )
+    }
+
+    if (showAddPluginDialog) {
+        SourcesUrlDialog(
+            title = "Add Plugin Repository",
+            description = "Paste an http:// or https:// repository manifest URL. Supports QuickJS plugin manifests, CloudStream repository manifests with pluginLists, and direct CloudStream plugin arrays.",
+            urlLabel = "Manifest URL (https://.../manifest.json or plugins.json)",
+            allowStremioScheme = false,
+            confirmLabel = "Add Repository",
+            onDismiss = { showAddPluginDialog = false },
+            onSave = { _, url ->
+                onAddPluginRepository(url)
+                showAddPluginDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun PluginRepositoryCard(
+    repository: PluginRepository,
+    plugins: List<PluginDescriptor>,
+    enabledPluginIds: Set<String>,
+    onRefresh: () -> Unit,
+    onRemove: () -> Unit,
+    onTogglePlugin: (String, Boolean) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(StreamFlowColors.Surface)
+            .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = repository.name.ifBlank { "Plugin Repository" },
+                        color = StreamFlowColors.OnBackground,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    ScraperBadge(
+                        text = if (repository.kind == PluginKind.QUICKJS) "QuickJS" else "CloudStream",
+                        color = if (repository.kind == PluginKind.QUICKJS) StreamFlowColors.Primary else StreamFlowColors.FavoriteGold,
+                    )
+                    ScraperBadge(text = "${plugins.size} plugins", color = StreamFlowColors.Muted)
+                }
+                Text(
+                    text = repository.url,
+                    color = StreamFlowColors.Muted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (repository.description.isNotBlank()) {
+                    Text(
+                        text = repository.description,
+                        color = StreamFlowColors.Muted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+            }
+            UniversalIconButton(
+                icon = Icons.Filled.Refresh,
+                contentDescription = "Refresh plugin repository",
+                onClick = onRefresh,
+            )
+            UniversalActionButton(
+                label = "Remove",
+                icon = Icons.Filled.Delete,
+                onClick = onRemove,
+            )
+        }
+        plugins.forEach { plugin ->
+            val enabled = plugin.installed && plugin.id in enabledPluginIds
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StreamFlowColors.SurfaceVariant.copy(alpha = 0.5f))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = plugin.name,
+                                color = if (enabled) StreamFlowColors.OnBackground else StreamFlowColors.Muted,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (plugin.version.isNotBlank()) {
+                                ScraperBadge("v${plugin.version}", StreamFlowColors.Muted)
+                            }
+                            if (plugin.isAnimeOnly) {
+                                ScraperBadge("Anime", StreamFlowColors.FavoriteGold)
+                            }
+                            if (enabled) {
+                                ScraperBadge("Enabled", StreamFlowColors.Primary)
+                            } else if (plugin.installed) {
+                                ScraperBadge("Installed", StreamFlowColors.Primary)
+                            }
+                        }
+                        Text(
+                            text = plugin.error?.let { "Error: $it" }
+                                ?: plugin.description.ifBlank { "No description provided" },
+                            color = if (plugin.error != null) StreamFlowColors.Danger else StreamFlowColors.Muted,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        )
+                    }
+                    UniversalActionButton(
+                        label = if (enabled) "Disable" else if (plugin.installed) "Enable" else "Install & Enable",
+                        icon = if (enabled) Icons.Filled.CheckCircle else Icons.Filled.Add,
+                        isPrimary = !enabled,
+                        isHighlighted = enabled,
+                        onClick = { onTogglePlugin(plugin.id, !enabled) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BuiltInSourceCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    badgeText: String,
+    isHealthy: Boolean,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(StreamFlowColors.Surface)
+            .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+            .padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (isHealthy) StreamFlowColors.Primary else StreamFlowColors.FavoriteGold,
+            modifier = Modifier.size(26.dp),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = title,
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (isHealthy) {
+                                StreamFlowColors.Primary.copy(alpha = 0.2f)
+                            } else {
+                                StreamFlowColors.FavoriteGold.copy(alpha = 0.2f)
+                            },
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = badgeText,
+                        color = if (isHealthy) StreamFlowColors.Primary else StreamFlowColors.FavoriteGold,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Text(
+                text = subtitle,
+                color = StreamFlowColors.Muted,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+        }
+        if (actionLabel != null && onAction != null) {
+            UniversalActionButton(label = actionLabel, onClick = onAction)
+        }
+    }
+}
+
+@Composable
+private fun DebridProviderCard(
+    provider: DebridProvider,
+    isConfigured: Boolean,
+    isPreferred: Boolean,
+    onOpenKey: () -> Unit,
+    onClearKey: () -> Unit,
+    onSelectPreferred: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(StreamFlowColors.Surface)
+            .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Key,
+                contentDescription = null,
+                tint = if (isConfigured) StreamFlowColors.Primary else StreamFlowColors.Muted,
+                modifier = Modifier.size(22.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = provider.displayName,
+                        color = StreamFlowColors.OnBackground,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    when {
+                        isConfigured && isPreferred -> ScraperBadge("Preferred", StreamFlowColors.Primary)
+                        isConfigured -> ScraperBadge("Connected", StreamFlowColors.Primary)
+                        else -> ScraperBadge("Not Connected", StreamFlowColors.Muted)
+                    }
+                }
+                Text(
+                    text = if (isConfigured) {
+                        "${provider.description} · API key saved locally on this device"
+                    } else {
+                        "${provider.description} · ${provider.apiKeyHint}"
+                    },
+                    color = StreamFlowColors.Muted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            UniversalActionButton(
+                label = if (isConfigured) "Update Key" else "Add Key",
+                icon = Icons.Filled.Key,
+                isPrimary = !isConfigured,
+                onClick = onOpenKey,
+            )
+            if (isConfigured) {
+                UniversalActionButton(
+                    label = "Clear",
+                    icon = Icons.Filled.Delete,
+                    onClick = onClearKey,
+                )
+            }
+        }
+        if (isConfigured && !isPreferred) {
+            UniversalActionButton(
+                label = "Use as Preferred",
+                icon = Icons.Filled.CheckCircle,
+                onClick = onSelectPreferred,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DebridKeyDialog(
+    provider: DebridProvider,
+    hasExistingKey: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var apiKey by remember(provider.id) { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val firstFocus = remember(provider.id) { FocusRequester() }
+    LaunchedEffect(provider.id) {
+        runCatching { firstFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(min = 320.dp, max = 520.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(StreamFlowColors.SurfaceVariant)
+                .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(16.dp))
+                .padding(24.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "${provider.displayName} API Key",
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = if (hasExistingKey) {
+                        "A key is already saved on this device. Enter a new key to replace it, or remove the saved key. Keys are only sent to ${provider.displayName} to resolve Torrentio streams."
+                    } else {
+                        "Stored locally on this device and only sent to ${provider.displayName} to resolve Torrentio streams. StreamFlow validates the key before saving it."
+                    },
+                    color = StreamFlowColors.Muted,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = {
+                        apiKey = it
+                        error = null
+                    },
+                    label = { Text(if (hasExistingKey) "New ${provider.apiKeyHint}" else provider.apiKeyHint) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(firstFocus),
+                )
+                error?.let { message ->
+                    Text(text = message, color = StreamFlowColors.Danger, fontSize = 12.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                ) {
+                    if (hasExistingKey) {
+                        UniversalActionButton(
+                            label = "Remove Key",
+                            onClick = { onSave("") },
+                        )
+                    }
+                    UniversalActionButton(label = "Cancel", onClick = onDismiss)
+                    UniversalActionButton(
+                        label = "Validate & Save",
+                        isPrimary = true,
+                        onClick = {
+                            val trimmed = apiKey.trim()
+                            if (trimmed.isEmpty()) {
+                                error = "Enter your ${provider.displayName} API key."
+                            } else {
+                                onSave(trimmed)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScraperProviderCard(
+    provider: ScraperProviderInfo,
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(StreamFlowColors.Surface)
+            .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = provider.name,
+                        color = if (enabled || !provider.isAvailable) {
+                            StreamFlowColors.OnBackground
+                        } else {
+                            StreamFlowColors.Muted
+                        },
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (provider.isPriority) {
+                        ScraperBadge("Priority", StreamFlowColors.Primary)
+                    }
+                    if (provider.isAnimeOnly) {
+                        ScraperBadge("Anime", StreamFlowColors.FavoriteGold)
+                    }
+                    if (provider.isLastResort) {
+                        ScraperBadge("Last Resort", StreamFlowColors.FavoriteGold)
+                    }
+                    if (provider.requiresDebrid) {
+                        ScraperBadge("Debrid", StreamFlowColors.Primary)
+                    }
+                }
+                Text(
+                    text = when {
+                        provider.isAvailable && provider.requiresDebrid ->
+                            "${provider.description} · debrid connected · timeout ${provider.budgetMs / 1000}s"
+                        provider.isAvailable ->
+                            "${provider.description} · timeout ${provider.budgetMs / 1000}s"
+                        provider.requiresDebrid ->
+                            "${provider.description} · add a Debrid API key above to unlock"
+                        else -> "${provider.description} · currently unavailable"
+                    },
+                    color = StreamFlowColors.Muted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+            if (provider.isAvailable) {
+                UniversalActionButton(
+                    label = if (enabled) "Disable" else "Enable",
+                    icon = if (enabled) Icons.Filled.CheckCircle else Icons.Filled.Add,
+                    isPrimary = !enabled,
+                    isHighlighted = enabled,
+                    onClick = { onToggle(!enabled) },
+                )
+            } else {
+                ScraperBadge("Key Needed", StreamFlowColors.Muted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScraperBadge(text: String, color: androidx.compose.ui.graphics.Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(color.copy(alpha = 0.18f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = text,
+            color = color,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+private fun InstalledSourceCard(
+    icon: ImageVector,
+    source: NativeSourceInfo,
+    statusText: String,
+    isHealthy: Boolean?,
+    isTesting: Boolean,
+    onTest: (() -> Unit)?,
+    onRemove: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(StreamFlowColors.Surface)
+            .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = StreamFlowColors.Primary,
+                modifier = Modifier.size(24.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = source.name,
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = source.playlistUrl,
+                    color = StreamFlowColors.Muted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (isTesting) {
+                CircularProgressIndicator(
+                    color = StreamFlowColors.Primary,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp),
+                )
+            } else if (isHealthy != null) {
+                Icon(
+                    imageVector = if (isHealthy) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = if (isHealthy) StreamFlowColors.Primary else StreamFlowColors.Danger,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        Text(
+            text = statusText,
+            color = if (isHealthy == false) StreamFlowColors.Danger else StreamFlowColors.Muted,
+            fontSize = 12.sp,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (onTest != null) {
+                UniversalActionButton(
+                    label = if (isTesting) "Testing…" else "Test",
+                    icon = Icons.Filled.Refresh,
+                    onClick = { if (!isTesting) onTest() },
+                )
+            }
+            UniversalActionButton(
+                label = "Remove",
+                icon = Icons.Filled.Delete,
+                onClick = onRemove,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SourcesUrlDialog(
+    title: String,
+    description: String,
+    urlLabel: String,
+    allowStremioScheme: Boolean,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onSave: (name: String, url: String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(min = 320.dp, max = 520.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(StreamFlowColors.SurfaceVariant)
+                .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(16.dp))
+                .padding(24.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = title,
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = description,
+                    color = StreamFlowColors.Muted,
+                    fontSize = 13.sp,
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Custom Name (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = {
+                        url = it
+                        error = null
+                    },
+                    label = { Text(urlLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let { message ->
+                    Text(text = message, color = StreamFlowColors.Danger, fontSize = 12.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                ) {
+                    UniversalActionButton(label = "Cancel", onClick = onDismiss)
+                    UniversalActionButton(
+                        label = confirmLabel,
+                        isPrimary = true,
+                        onClick = {
+                            val trimmed = url.trim()
+                            val isValid = (allowStremioScheme && trimmed.startsWith("stremio://", ignoreCase = true)) ||
+                                UrlValidator.validateAndNormalize(trimmed) is UrlValidationResult.Valid
+                            if (!isValid) {
+                                error = if (allowStremioScheme) {
+                                    "Enter a valid http://, https://, or stremio:// URL."
+                                } else {
+                                    "Enter a valid http:// or https:// URL."
+                                }
+                            } else {
+                                onSave(name.trim(), trimmed)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}

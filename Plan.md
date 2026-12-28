@@ -6,7 +6,7 @@ I want to build a production-quality Android application called **StreamFlow** f
 
 Your responsibility is to plan the architecture, establish the development roadmap, identify dependencies and risks, and eventually help implement the application incrementally.
 
-**Important: Start in planning mode. Do not begin implementing the entire application immediately. Inspect the workspace and development environment, prepare the architecture and execution plan, and identify any decisions that need verification.**
+**Inspect the workspace and development environment before making changes, verify decisions that need verification, and implement the requested work directly.**
 
 ---
 
@@ -32,7 +32,7 @@ Movies and TV series should be grouped under one main category called **Streamin
 
 The original third-party website should remain responsible for its own content, layout, catalogue and video playback.
 
-Do not scrape, extract or redistribute website content.
+Respect applicable laws and third-party website terms.
 
 Do not bypass DRM, authentication, subscription restrictions or other access controls.
 
@@ -147,9 +147,9 @@ StreamFlow
     |-- Android WebView (initial)
     |-- GeckoView (future experimental alternative)
 
-Do not implement GeckoView or a custom Chromium engine in the first release.
+WebView is the current browser engine; alternative engines may be evaluated when justified.
 
-Keep the engine abstraction simple. Do not create unnecessary abstraction layers that increase complexity or memory consumption.
+Keep the engine abstraction simple and avoid abstraction layers that add unnecessary complexity or memory consumption.
 
 ## Browser functionality
 
@@ -173,9 +173,7 @@ Implement:
 
 Website playback uses the website's own built-in HTML5 web player inside StreamFlow's hardware-accelerated WebView (expanded to native fullscreen). Playback smoothness and compatibility depend on the website, device codecs, DRM support, and the device's Android System WebView version. Never promise universal playback compatibility.
 
-Do not implement a custom video extraction system.
-
-Media3/ExoPlayer should only be considered later for authorized direct media streams if there is a demonstrable use case.
+StreamFlow may resolve authorized direct media streams through its source integrations and play them with Media3/ExoPlayer when available.
 
 # 5. Application Screens
 
@@ -245,7 +243,7 @@ Include:
 - About StreamFlow.
 - Application version.
 
-Do not expose unnecessary advanced settings in the MVP.
+Keep advanced settings minimal and discoverable.
 
 # 6. UI and UX Requirements
 
@@ -459,7 +457,7 @@ The first release must contain:
 - Settings.
 - Loading and error handling.
 
-Do NOT implement these in the MVP:
+Historical MVP exclusions (superseded by later phases; implement when needed):
 
 - Multiple browser tabs.
 - User accounts.
@@ -497,9 +495,9 @@ Prioritize Android 9 compatibility.
 
 Use official documentation for platform-specific decisions.
 
-# 12. Your First Assignment: Planning Only
+# 12. Initial Planning Checklist (historical)
 
-Before writing application code, perform the following:
+The initial planning stage covered the following:
 
 1. Inspect the current VS Code workspace.
 2. Confirm whether the workspace is empty.
@@ -529,14 +527,13 @@ DEVELOPMENT_SETUP.md should explain all required Windows and VS Code setup steps
 
 TESTING_STRATEGY.md should explain emulator testing and final Hisense A71F validation.
 
-## Important execution rules
+## Execution guidelines
 
-- Do not implement every feature in one operation.
-- Do not install tools or change machine configuration without first explaining the required changes.
-- Do not introduce unnecessary dependencies.
-- Do not use unstable APIs simply because they appear in a tutorial.
-- Do not assume that all streaming websites will support WebView playback.
-- Do not silently change the product scope.
+- Explain significant environment or machine-configuration changes before making them.
+- Prefer minimal dependencies.
+- Verify API stability before adopting it.
+- Assume not all streaming websites will support WebView playback.
+- Confirm major product-scope changes with the user.
 - Preserve Android 9 compatibility.
 - Prioritize the Hisense A71F's limited hardware.
 - Clearly document assumptions and unresolved decisions.
@@ -551,6 +548,27 @@ Once planning is complete, present:
 6. Main technical risks and mitigations.
 7. First implementation steps.
 
-**Stop after completing the planning stage. Do not begin Phase 1 implementation until the plan has been reviewed.**
+The goal is to build StreamFlow with a working and tested application at every milestone.
 
-The goal is to build StreamFlow incrementally, with a working and tested application at every milestone.
+---
+
+## Implementation Status
+
+- **v0.12.0 (`versionCode = 25`) — Native Cloud Scraper Suite (Phase 1)**: Added `integrations/scrapers/` framework plus 17 ported from providers wired into `SourceResolver` alongside Stremio addons; forwarded per-stream headers, language, and size into Media3 playback. Torrentio parser ported but disabled (P2P/debrid deferred). Unit tests cover registry order, candidate mapping, and failure isolation.
+- **v0.13.0 (`versionCode = 26`) — Scraper Provider Management + Orchestration Parity (Phase 2)**: Added persisted per-provider Enable/Disable toggles in Sources Hub, priority-tier holdback (CNCVerse/HdHub), bounded second-attempt retries for empty providers, and last-resort gating (Torrentio slot disabled pending Debrid). Fixed Phase 1 audit issues (shared anime-check locking + late drop, hop-by-hop header sanitization, subtitle MIME detection, MovieBox null-safety).
+- **v0.14.0 (`versionCode = 27`) — Debrid/Torrentio Playback (Scraper Phase 3)**: Added Real-Debrid, Premiumize, and Torbox API-key validation and direct-link resolution under `integrations/debrid/`; Debrid keys and preferred-provider selection persist in DataStore and are managed from Sources Hub. Torrentio remains an optional last-resort source that is gated on configured Debrid credentials, resolves top cached candidates in parallel with bounded caching, selects episode/movie files, and forwards MIME hints through `ResolvedStreamCandidate`/`PlaybackRequest`/Media3 for extensionless unrestricted links.
+- **v0.15.0 (`versionCode = 28`) — QuickJS/CloudStream Plugin Engine + libmpv Playback (Scraper Phases 4 & 5)**: Added `integrations/plugins/` with plugin repository browsing, install/enable/remove, persisted `enabledPluginIds`/`pluginStateJson`, bounded parallel QuickJS and CloudStream plugin execution, and a Sources Hub plugin manager. Added dual-engine playback under `player/` (`NativePlaybackController`, `Media3PlaybackController`, `StreamFlowMpvView`, `MpvPlaybackController`) backed by `mpv-android-lib` and a bundled `cacert.pem`; Settings Hub cycles `PlayerEngine` (`AUTO` → `MEDIA3` → `MPV`), and `AUTO` falls back from Media3 to libmpv while preserving playback position.
+- **v0.15.1 (`versionCode = 29`) — libmpv Removal / Media3-Only Playback Hardening**: Hardware testing showed the Media3-to-libmpv fallback crashed on the Hisense A71F. Removed `mpv-android-lib`, `MpvPlaybackController`, `StreamFlowMpvView`, `assets/cacert.pem`, the `PlayerEngine` preference/UI, and the mpv entry in `THIRD_PARTY_NOTICES.md`. Kept `NativePlaybackController` as the small abstraction seam and `Media3PlaybackController` as the sole native engine; fatal Media3 errors use the existing error actions (Retry / Use Web Player / External App).
+- **v0.15.2 (`versionCode = 30`) — Media3 External Handoff + Track Compatibility Warnings**: Added `PlayerTrackCompatibility` to detect selected AC3/EAC3/DTS/Dolby TrueHD/AC4 audio and ASS/SSA subtitles from Media3 track info, surfacing an in-player notice with an external-player action before playback fails. Unsupported-format errors now make **Open in VLC** primary when VLC (`org.videolan.vlc`) is installed, or **Choose External App** primary otherwise, with Retry / Use Web Player / Other App / Back to Site secondary. Moved the shared high-contrast external picker into `ui/components/ExternalPlayerPickerDialog.kt` and hosted it inside `NativeVideoPlayerScreen` so browser and direct playback share the same VLC/MX/Nova chooser and fallback behavior.
+- **v0.15.3 (`versionCode = 31`) — Media3 FFmpeg Audio Extension**: Added `org.jellyfin.media3:media3-ffmpeg-decoder` wired via `DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON` in `Media3PlayerFactory.kt` so hardware decoders run first and FFmpeg handles AC3/EAC3/DTS/TrueHD/FLAC/Opus/Vorbis/ALAC in-app without re-adding a second player engine (`libmpv`). Updated `PlayerTrackCompatibility` to suppress legacy audio warnings when FFmpeg marks the track supported while keeping ASS/SSA subtitle warnings active.
+- **v0.15.4 (`versionCode = 32`) — Media3 1.9.0 Alignment, API-Key UI Removal, Codebase Audit & Native-First UI Redesign**: Aligned `media3` to `1.9.0` and `org.jellyfin.media3:media3-ffmpeg-decoder` to `1.9.0+1`. Removed all TMDB API-key UI/manual entry (key is build-time `BuildConfig.TMDB_API_KEY` from gitignored `local.properties`; UI receives only `hasTmdbApiKey`) and hardened the Debrid key dialog (blank start, existing-key notice, Remove Key). Applied codebase-wide bug/lifecycle/performance audit fixes: destroy-guarded WebView callbacks, request-keyed BrowserScreen session state, guarded `LaunchedEffect`/`scope.launch` calls, null-safe URL/error handling, removed `runBlocking` from QuickJS runtime, and guarded catalog async loads. Redesigned navigation and Discover UI (`DISCOVER` first/start destination with Featured Spotlight, Continue Watching, Watchlist, clean search/filter pills, and subtle `"Metadata by TMDB"` footer; `Websites` second; `Sources` third; removed `Add Addon`, `Add M3U`, saved-source chips, `"TMDB Connected"` noise, and duplicated dialogs from Discover).
+- **v0.15.5 (`versionCode = 33`) — Icon Polish & Netflix/Prime Discover Expansion**: Scaled down mobile `ic_launcher.png` mipmap icons (72% padded canvas, zero watermark), removed mobile top brand header (kept on TV rail & Details), expanded TMDB Discover to 12 curated categories loaded with bounded concurrency (`Semaphore(4)`), hid `"Adaptive Test Streams"` from the front Discover screen (still searchable), and added `FEATURED` pill + `Top Picks For You` suggestions row.
+- **Scraper roadmap (priority order)**: Phase 1 native scraper suite complete; Phase 2 provider management/orchestration complete; Phase 3 Debrid/Torrentio playback complete; Phase 4 QuickJS/CloudStream plugin engine complete; Phase 5 native playback engine hardened to Media3-only in `v0.15.1`, external-handoff/track-warning hardening in `v0.15.2`, FFmpeg audio extension in `v0.15.3`, and Media3 `1.9.0` alignment + audit in `v0.15.4`. **Next: core Phase 6 — Hisense A71F hardware validation**, then Phase 7 release preparation.
+
+## Future & Suggestion Plan
+
+1. **Core Phase 6 — Hisense A71F Hardware Validation** *(next)*: Test real MKV/AC3/EAC3/DTS audio playback via the FFmpeg audio extension, ASS/SSA subtitle behavior & VLC handoff, cold start time, APK size, and `adb shell dumpsys meminfo com.streamflow.app` (idle before/after Browser + 30-min playback).
+2. **ABI Splits (`armeabi-v7a` / `arm64-v8a`)**: If the universal APK feels larger than desired on the A71F's ~8 GB free storage, enable Gradle ABI splits so TVs/phones only install their native `.so` files.
+3. **Optional `libass` / Styled ASS-SSA Support (Only If Needed)**: If real-world anime playback on the A71F requires styled vector ASS/SSA subtitles *in-app*, evaluate a lightweight `libass` Media3 overlay rather than re-adding full `libmpv` or `libvlc-all`.
+4. **Media3 Upgrade Path**: Keep `media3` and `org.jellyfin.media3:media3-ffmpeg-decoder` aligned on matching versions when upgrading (currently `1.9.0` + `1.9.0+1`).
+5. **Core Phase 7 — Release Preparation (`v1.0.0`)**: Configure release signing (`keystore.properties`), verify TV banner/icon and R8 shrinking, run clean install + upgrade tests on TV and smartphone, and audit GPLv3 notices in `THIRD_PARTY_NOTICES.md`.

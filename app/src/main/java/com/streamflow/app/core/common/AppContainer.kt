@@ -9,7 +9,13 @@ import com.streamflow.app.data.repository.LocalWebsiteRepository
 import com.streamflow.app.data.repository.NativeCatalogRepository
 import com.streamflow.app.data.repository.PreferencesRepository
 import com.streamflow.app.data.repository.WebsiteRepository
+import com.streamflow.app.integrations.plugins.CloudStreamPluginRuntime
+import com.streamflow.app.integrations.plugins.PluginKind
+import com.streamflow.app.integrations.plugins.PluginManager
+import com.streamflow.app.integrations.plugins.PluginRuntime
+import com.streamflow.app.integrations.plugins.QuickJsPluginRuntime
 import com.streamflow.app.playback.PlaybackManager
+import java.io.File
 
 class AppContainer(context: Context) {
 
@@ -40,10 +46,24 @@ class AppContainer(context: Context) {
         LocalPreferencesRepository(preferencesDataStore)
     }
 
+    val pluginManager: PluginManager by lazy {
+        val runtimes: Map<PluginKind, PluginRuntime> = mapOf(
+            PluginKind.QUICKJS to QuickJsPluginRuntime(),
+            PluginKind.CLOUDSTREAM to CloudStreamPluginRuntime(appContext),
+        )
+        PluginManager(
+            storageDir = File(appContext.filesDir, "plugins"),
+            runtimes = runtimes,
+            readPersistedState = { preferencesDataStore.getPluginStateJson() },
+            writePersistedState = { raw -> preferencesDataStore.setPluginStateJson(raw) },
+        )
+    }
+
     val nativeCatalogRepository: NativeCatalogRepository by lazy {
         LocalNativeCatalogRepository(
             watchlistDao = database.watchlistDao(),
             nativeSourceDao = database.nativeSourceDao(),
+            pluginManager = pluginManager,
         )
     }
 

@@ -4,7 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import androidx.core.net.toUri
 import java.net.URI
 
 data class InstalledVideoPlayer(
@@ -14,6 +14,8 @@ data class InstalledVideoPlayer(
 )
 
 object ExternalPlayerLauncher {
+
+    const val VLC_PACKAGE = "org.videolan.vlc"
 
     private val DIRECT_MEDIA_EXTENSIONS = listOf(".m3u8", ".mpd", ".mp4", ".webm", ".mkv")
     private val SEGMENT_HINTS = listOf("seg-", "segment", "chunk", "init.mp4", "frag", "bytestart=", "range=", ".ts", ".m4s", ".cmfv", ".cmfa")
@@ -34,7 +36,7 @@ object ExternalPlayerLauncher {
      */
     fun isDirectMediaUrl(rawUrl: String?): Boolean {
         if (!BrowserPolicy.isNavigationAllowed(rawUrl)) return false
-        val trimmed = rawUrl!!.trim()
+        val trimmed = rawUrl?.trim() ?: return false
         val decodedLower = runCatching { java.net.URLDecoder.decode(trimmed, "UTF-8") }
             .getOrDefault(trimmed)
             .lowercase()
@@ -141,7 +143,7 @@ object ExternalPlayerLauncher {
      */
     fun detectSubtitleTrack(rawUrl: String?): DetectedSubtitleTrack? {
         if (!BrowserPolicy.isNavigationAllowed(rawUrl)) return null
-        val trimmed = rawUrl!!.trim()
+        val trimmed = rawUrl?.trim() ?: return null
         val uri = try {
             URI(trimmed)
         } catch (_: Exception) {
@@ -214,7 +216,7 @@ object ExternalPlayerLauncher {
     @Suppress("DEPRECATION")
     fun queryInstalledPlayers(context: Context): List<InstalledVideoPlayer> {
         val probe = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse("https://example.com/video.mp4"), "video/*")
+            setDataAndType("https://example.com/video.mp4".toUri(), "video/*")
         }
         val pm = context.packageManager
         val resolved = runCatching {
@@ -231,8 +233,11 @@ object ExternalPlayerLauncher {
                     activityName = info.activityInfo.name,
                 )
             }
-            .sortedBy { if (it.packageName == "org.videolan.vlc") "0_${it.label}" else "1_${it.label}" }
+            .sortedBy { if (it.packageName == VLC_PACKAGE) "0_${it.label}" else "1_${it.label}" }
     }
+
+    fun selectPreferredPlayer(players: List<InstalledVideoPlayer>): InstalledVideoPlayer? =
+        players.firstOrNull { it.packageName == VLC_PACKAGE }
 
     fun launch(
         context: Context,
@@ -241,7 +246,7 @@ object ExternalPlayerLauncher {
         targetPlayer: InstalledVideoPlayer? = null,
     ): Boolean {
         if (!BrowserPolicy.isNavigationAllowed(stream.url)) return false
-        val uri = Uri.parse(stream.url)
+        val uri = stream.url.toUri()
 
         val headersList = mutableListOf<String>()
         if (!stream.refererUrl.isNullOrBlank()) {

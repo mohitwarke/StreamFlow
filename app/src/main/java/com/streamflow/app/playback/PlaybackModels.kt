@@ -32,6 +32,7 @@ data class PlaybackRequest(
     val title: String,
     val contentType: ContentType = ContentType.MOVIE,
     val directStreamUrl: String? = null,
+    val directStreamMimeType: String? = null,
     val embedProvider: EmbedProvider? = null,
     val tmdbId: Int? = null,
     val imdbId: String? = null,
@@ -46,5 +47,6 @@ data class PlaybackRequest(
     val originUrl: String? = null,
     val cookieHeader: String? = null,
     val userAgent: String? = null,
+    val extraHeaders: Map<String, String> = emptyMap(),
     val subtitleTracks: List<DetectedSubtitleTrack> = emptyList(),
 )

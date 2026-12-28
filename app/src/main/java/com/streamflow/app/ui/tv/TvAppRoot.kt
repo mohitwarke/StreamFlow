@@ -16,9 +16,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
@@ -57,7 +57,6 @@ import com.streamflow.app.browser.BrowserLaunchRequest
 import com.streamflow.app.browser.BrowserPolicy
 import com.streamflow.app.browser.BrowserScreen
 import com.streamflow.app.browser.DetectedMediaStream
-import com.streamflow.app.browser.ExternalPlayerLauncher
 import com.streamflow.app.core.navigation.StreamFlowDestination
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.feature.home.StreamFlowViewModel
@@ -66,10 +65,12 @@ import com.streamflow.app.integrations.embeds.EmbedRequest
 import com.streamflow.app.integrations.embeds.EmbedUrlResolver
 import com.streamflow.app.playback.PlaybackResult
 import com.streamflow.app.player.NativeVideoPlayerScreen
+import com.streamflow.app.ui.components.StreamFlowBrandHeader
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
-import com.streamflow.app.ui.discover.TmdbApiKeyDialog
+import com.streamflow.app.ui.sources.SourcesHubScreen
 import com.streamflow.app.ui.theme.StreamFlowColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -94,7 +95,7 @@ fun TvAppRoot() {
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: StreamFlowDestination.HOME.route
+    val currentRoute = backStackEntry?.destination?.route ?: StreamFlowDestination.DISCOVER.route
     val scope = rememberCoroutineScope()
 
     var activeBrowserRequest by remember { mutableStateOf<BrowserLaunchRequest?>(null) }
@@ -103,7 +104,6 @@ fun TvAppRoot() {
     var directPlaybackResumeMs by remember { mutableLongStateOf(0L) }
     var selectedWebsiteForActions by remember { mutableStateOf<WebsiteItem?>(null) }
     var showAddEditDialog by remember { mutableStateOf(false) }
-    var showTmdbKeyDialog by remember { mutableStateOf(false) }
     var editingWebsite by remember { mutableStateOf<WebsiteItem?>(null) }
     var pendingConfirmation by remember { mutableStateOf<PendingConfirmation?>(null) }
 
@@ -129,9 +129,6 @@ fun TvAppRoot() {
                     positionMs = posMs,
                     durationMs = durMs,
                 )
-            },
-            onOpenExternalPicker = {
-                ExternalPlayerLauncher.launch(context, stream, content.title)
             },
             onClose = { activeDirectPlayback = null },
         )
@@ -188,45 +185,92 @@ fun TvAppRoot() {
             savedWebsites = uiState.websites,
             onPlay = {
                 scope.launch {
-                    when (val res = viewModel.resolveDirectPlayback(content)) {
-                        is PlaybackResult.NativeStream -> {
-                            directPlaybackResumeMs = res.resumePositionMs
-                            activeDirectPlayback = content to res.stream
+                    try {
+                        when (val res = viewModel.resolveDirectPlayback(content)) {
+                            is PlaybackResult.NativeStream -> {
+                                directPlaybackResumeMs = res.resumePositionMs
+                                activeDirectPlayback = content to res.stream
+                            }
+                            is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
+                            is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
                         }
-                        is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
-                        is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        viewModel.postStatusMessage("Unable to start playback for ${content.title}")
                     }
                 }
             },
+            onPlayCandidate = { candidate ->
+                scope.launch {
+                    try {
+                        when (val res = viewModel.resolveCandidatePlayback(content, candidate)) {
+                            is PlaybackResult.NativeStream -> {
+                                directPlaybackResumeMs = res.resumePositionMs
+                                activeDirectPlayback = content to res.stream
+                            }
+                            is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
+                            is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        viewModel.postStatusMessage("Unable to play the selected source")
+                    }
+                }
+            },
+            onResolveStreams = { item, season, episode ->
+                viewModel.resolveStreamsForContent(item, season, episode)
+            },
             onWatchTrailer = {
                 scope.launch {
-                    val trailerUrl = viewModel.fetchTrailerUrl(content)
-                    if (trailerUrl != null) {
-                        selectedNativeContent = null
-                        activeBrowserRequest = BrowserLaunchRequest(
-                            websiteId = null,
-                            title = "${content.title} — Trailer",
-                            url = trailerUrl,
-                        )
-                    } else {
-                        viewModel.postStatusMessage("No official trailer found for ${content.title}")
+                    try {
+                        val trailerUrl = viewModel.fetchTrailerUrl(content)
+                        if (trailerUrl != null) {
+                            selectedNativeContent = null
+                            activeBrowserRequest = BrowserLaunchRequest(
+                                websiteId = null,
+                                title = "${content.title} — Trailer",
+                                url = trailerUrl,
+                            )
+                        } else {
+                            viewModel.postStatusMessage("No official trailer found for ${content.title}")
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        viewModel.postStatusMessage("Unable to load trailer for ${content.title}")
                     }
                 }
             },
             onLaunchEmbed = { provider, season, episode ->
                 scope.launch {
-                    when (val res = viewModel.resolveEmbedPlayback(content, provider, season, episode)) {
-                        is PlaybackResult.NativeStream -> {
-                            directPlaybackResumeMs = res.resumePositionMs
-                            activeDirectPlayback = content to res.stream
+                    try {
+                        when (val res = viewModel.resolveEmbedPlayback(content, provider, season, episode)) {
+                            is PlaybackResult.NativeStream -> {
+                                directPlaybackResumeMs = res.resumePositionMs
+                                activeDirectPlayback = content to res.stream
+                            }
+                            is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
+                            is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
                         }
-                        is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
-                        is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        viewModel.postStatusMessage("Unable to open ${provider.name}")
                     }
                 }
             },
             onLoadDetails = { item -> viewModel.fetchContentDetails(item) },
             onLoadSeasonEpisodes = { tmdbId, seasonNum -> viewModel.fetchSeasonEpisodes(tmdbId, seasonNum) },
+            onOpenSources = {
+                selectedNativeContent = null
+                navController.navigate(StreamFlowDestination.SOURCES.route) {
+                    popUpTo(StreamFlowDestination.DISCOVER.route) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            },
             onOpenWebsite = { site ->
                 selectedNativeContent = null
                 viewModel.recordVisit(site)
@@ -257,7 +301,7 @@ fun TvAppRoot() {
 
     val navigateTo: (StreamFlowDestination) -> Unit = { destination ->
         navController.navigate(destination.route) {
-            popUpTo(StreamFlowDestination.HOME.route) { saveState = true }
+            popUpTo(StreamFlowDestination.DISCOVER.route) { saveState = true }
             launchSingleTop = true
             restoreState = true
         }
@@ -276,17 +320,21 @@ fun TvAppRoot() {
 
             NavHost(
                 navController = navController,
-                startDestination = StreamFlowDestination.HOME.route,
+                startDestination = StreamFlowDestination.DISCOVER.route,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .padding(horizontal = 36.dp, vertical = 28.dp),
             ) {
-                composable(StreamFlowDestination.HOME.route) {
-                    TvHomeScreen(
-                        uiState = uiState,
-                        onOpenWebsite = openWebsite,
-                        onShowWebsiteOptions = { selectedWebsiteForActions = it },
+                composable(StreamFlowDestination.DISCOVER.route) {
+                    NativeDiscoverScreen(
+                        catalog = uiState.nativeCatalog,
+                        watchlist = uiState.watchlist,
+                        continueWatching = uiState.continueWatching,
+                        hasTmdbKey = uiState.preferences.hasTmdbApiKey,
+                        isLoading = uiState.isLoadingCatalog,
+                        catalogError = uiState.catalogError,
+                        onSelectContent = { selectedNativeContent = it },
                         onResumeContinueWatching = { item ->
                             if (item.websiteId == null && !item.streamUrl.isNullOrBlank()) {
                                 directPlaybackResumeMs = item.positionMs
@@ -317,26 +365,34 @@ fun TvAppRoot() {
                             }
                         },
                         onRemoveContinueWatching = { viewModel.removeContinueWatching(it) },
-                        onAddWebsiteClick = {
-                            editingWebsite = null
-                            showAddEditDialog = true
-                        },
+                        onRefresh = { viewModel.refreshNativeCatalog() },
+                        onSearchTmdb = { query -> viewModel.searchTmdbOnline(query) },
                     )
                 }
-                composable(StreamFlowDestination.DISCOVER.route) {
-                    NativeDiscoverScreen(
-                        catalog = uiState.nativeCatalog,
-                        watchlist = uiState.watchlist,
+                composable(StreamFlowDestination.SOURCES.route) {
+                    SourcesHubScreen(
                         nativeSources = uiState.nativeSources,
-                        tmdbApiKey = uiState.preferences.tmdbApiKey,
-                        isLoading = uiState.isLoadingCatalog,
-                        catalogError = uiState.catalogError,
-                        onSelectContent = { selectedNativeContent = it },
-                        onRefresh = { viewModel.refreshNativeCatalog() },
-                        onSaveTmdbApiKey = { viewModel.saveTmdbApiKey(it) },
-                        onSearchTmdb = { query -> viewModel.searchTmdbOnline(query) },
+                        hasTmdbKey = uiState.preferences.hasTmdbApiKey,
+                        savedWebsiteCount = uiState.websites.size,
+                        scraperProviders = uiState.nativeScraperProviders,
+                        disabledScraperIds = uiState.preferences.disabledScraperIds,
+                        onToggleScraper = { id, enabled -> viewModel.setScraperEnabled(id, enabled) },
+                        debridApiKeys = uiState.preferences.debridApiKeys,
+                        preferredDebridProviderId = uiState.preferences.preferredDebridProviderId,
+                        onSaveDebridKey = { id, key -> viewModel.saveDebridApiKey(id, key) },
+                        onSelectPreferredDebrid = { id -> viewModel.setPreferredDebridProvider(id) },
+                        pluginState = uiState.pluginState,
+                        enabledPluginIds = uiState.preferences.enabledPluginIds,
+                        onAddPluginRepository = { url -> viewModel.addPluginRepository(url) },
+                        onRefreshPluginRepository = { url -> viewModel.refreshPluginRepository(url) },
+                        onRemovePluginRepository = { url -> viewModel.removePluginRepository(url) },
+                        onTogglePlugin = { id, enabled -> viewModel.setPluginEnabled(id, enabled) },
+                        onAddAddonSource = { name, url -> viewModel.addAddonSource(name, url) },
                         onAddM3uSource = { name, url -> viewModel.addM3uSource(name, url) },
                         onDeleteNativeSource = { viewModel.deleteNativeSource(it) },
+                        onProbeAddon = { source -> viewModel.probeAddonSource(source) },
+                        onOpenWebsites = { navigateTo(StreamFlowDestination.LIBRARY) },
+                        onRefreshCatalog = { viewModel.refreshNativeCatalog() },
                     )
                 }
                 composable(StreamFlowDestination.LIBRARY.route) {
@@ -398,7 +454,6 @@ fun TvAppRoot() {
                         onCycleSubtitleScale = { viewModel.cycleSubtitleTextScale() },
                         onCycleSubtitleStyle = { viewModel.cycleSubtitleStylePreset() },
                         onToggleAutoLaunchPlayer = { viewModel.toggleAutoLaunchNativePlayer() },
-                        onConfigureTmdbKey = { showTmdbKeyDialog = true },
                         onRequestClearHistory = {
                             pendingConfirmation = PendingConfirmation.ClearHistory
                         },
@@ -452,17 +507,6 @@ fun TvAppRoot() {
             onDelete = {
                 selectedWebsiteForActions = null
                 pendingConfirmation = PendingConfirmation.DeleteWebsite(website)
-            },
-        )
-    }
-
-    if (showTmdbKeyDialog) {
-        TmdbApiKeyDialog(
-            currentKey = uiState.preferences.tmdbApiKey,
-            onDismiss = { showTmdbKeyDialog = false },
-            onSave = { key ->
-                viewModel.saveTmdbApiKey(key)
-                showTmdbKeyDialog = false
             },
         )
     }
@@ -578,12 +622,10 @@ private fun TvNavigationRail(
             .focusRestorer(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = "StreamFlow",
-            color = StreamFlowColors.Primary,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        StreamFlowBrandHeader(
+            iconSize = 36.dp,
+            fontSize = 21.sp,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
         )
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -627,9 +669,9 @@ private fun TvNavigationRail(
 }
 
 private fun StreamFlowDestination.icon(): ImageVector = when (this) {
-    StreamFlowDestination.HOME -> Icons.Filled.Home
     StreamFlowDestination.DISCOVER -> Icons.Filled.Explore
     StreamFlowDestination.LIBRARY -> Icons.Filled.Language
+    StreamFlowDestination.SOURCES -> Icons.Filled.Extension
     StreamFlowDestination.FAVORITES -> Icons.Filled.Favorite
     StreamFlowDestination.HISTORY -> Icons.Filled.History
     StreamFlowDestination.SETTINGS -> Icons.Filled.Settings

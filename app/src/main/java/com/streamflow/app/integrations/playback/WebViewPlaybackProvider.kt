@@ -49,7 +49,7 @@ class WebViewPlaybackProvider : NativePlaybackProvider {
         }
 
         val pageUrl = request.webPageUrl?.trim()
-        if (!BrowserPolicy.isNavigationAllowed(pageUrl)) {
+        if (!BrowserPolicy.isNavigationAllowed(pageUrl) || pageUrl.isNullOrBlank()) {
             return PlaybackResult.Unavailable(
                 reason = "Invalid or unsupported URL",
                 state = PlaybackDecisionState.DETECTION_FAILED,
@@ -60,7 +60,7 @@ class WebViewPlaybackProvider : NativePlaybackProvider {
             launchRequest = BrowserLaunchRequest(
                 websiteId = request.websiteId,
                 title = request.title,
-                url = pageUrl!!,
+                url = pageUrl,
                 preferredUserAgent = request.preferredUserAgent,
                 renderMode = request.renderMode,
                 resumePositionMs = request.resumePositionMs,

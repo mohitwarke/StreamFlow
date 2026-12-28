@@ -8,7 +8,13 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -77,33 +83,50 @@ object TmdbCatalogClient {
     private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w780"
     private const val MAX_ITEMS_PER_ROW = 16
 
-    suspend fun fetchDiscoverRows(apiKey: String): TmdbFetchResult {
+    suspend fun fetchDiscoverRows(apiKey: String): TmdbFetchResult = coroutineScope {
         val cleanKey = apiKey.trim()
-        if (cleanKey.isEmpty()) return TmdbFetchResult(emptyList())
-
-        val results = mutableListOf<StreamContent>()
-        var firstError: String? = null
+        if (cleanKey.isEmpty()) return@coroutineScope TmdbFetchResult(emptyList())
 
         val endpoints = listOf(
             Triple("$API_BASE/trending/all/day?language=en-US", "Trending Today", null),
+            Triple("$API_BASE/movie/now_playing?language=en-US&page=1", "Now Playing", ContentType.MOVIE),
             Triple("$API_BASE/movie/popular?language=en-US&page=1", "Popular Movies", ContentType.MOVIE),
             Triple("$API_BASE/movie/top_rated?language=en-US&page=1", "Top Rated Movies", ContentType.MOVIE),
             Triple("$API_BASE/tv/popular?language=en-US&page=1", "Popular TV Shows", ContentType.SERIES),
+            Triple("$API_BASE/tv/top_rated?language=en-US&page=1", "Top Rated TV Shows", ContentType.SERIES),
+            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=28&page=1", "Action & Adventure", ContentType.MOVIE),
+            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=878&page=1", "Sci-Fi & Fantasy", ContentType.MOVIE),
+            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=53&page=1", "Thriller & Mystery", ContentType.MOVIE),
+            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=35&page=1", "Comedy", ContentType.MOVIE),
+            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=16&page=1", "Anime & Animation", ContentType.SERIES),
+            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=99&page=1", "Documentaries", ContentType.MOVIE),
         )
 
-        for ((endpoint, category, forcedType) in endpoints) {
-            val response = fetchEndpoint(endpoint, cleanKey, category, forcedType)
-            results.addAll(response.items)
-            if (response.errorMessage != null && firstError == null) {
-                firstError = response.errorMessage
-                // If auth failed (401) or host unreachable, don't stall waiting on 3 more identical timeouts.
-                if (results.isEmpty()) break
-            }
+        // Probe the first row first so a 401/DNS failure returns fast without stalling on 11 timeouts.
+        val (firstUrl, firstCat, firstType) = endpoints.first()
+        val firstResp = fetchEndpoint(firstUrl, cleanKey, firstCat, firstType)
+        if (firstResp.items.isEmpty() && firstResp.errorMessage != null) {
+            return@coroutineScope TmdbFetchResult(emptyList(), firstResp.errorMessage)
         }
 
-        return TmdbFetchResult(
-            items = results,
-            errorMessage = if (results.isEmpty()) firstError else null,
+        // Bounded concurrency (max 4 in flight) keeps 2 GB RAM Android TVs smooth and fast.
+        val semaphore = Semaphore(4)
+        val rest = endpoints.drop(1).map { (endpoint, category, forcedType) ->
+            async {
+                semaphore.withPermit {
+                    fetchEndpoint(endpoint, cleanKey, category, forcedType)
+                }
+            }
+        }.awaitAll()
+
+        val allItems = buildList {
+            addAll(firstResp.items)
+            rest.forEach { addAll(it.items) }
+        }
+        val firstError = firstResp.errorMessage ?: rest.firstNotNullOfOrNull { it.errorMessage }
+        TmdbFetchResult(
+            items = allItems,
+            errorMessage = if (allItems.isEmpty()) firstError else null,
         )
     }
 
@@ -540,7 +563,7 @@ object TmdbCatalogClient {
                 val code = connection.responseCode
                 if (code !in 200..299) {
                     val hint = when (code) {
-                        401 -> "TMDB rejected API key (HTTP 401). Check your key in TMDB Key settings."
+                        401 -> "TMDB rejected the configured API key (HTTP 401)."
                         else -> "TMDB returned HTTP $code."
                     }
                     return@withContext null to hint
@@ -549,6 +572,8 @@ object TmdbCatalogClient {
                     reader.readText()
                 }
                 body to null
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val reason = e.javaClass.simpleName
                 null to "Could not reach api.themoviedb.org ($reason). Some ISPs block TMDB DNS — try setting Private DNS to dns.google or 1.1.1.1."

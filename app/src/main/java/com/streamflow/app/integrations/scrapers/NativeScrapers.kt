@@ -1,0 +1,378 @@
+package com.streamflow.app.integrations.scrapers
+
+import com.streamflow.app.browser.DetectedSubtitleTrack
+import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
+import com.streamflow.app.integrations.debrid.DebridConfig
+import com.streamflow.app.integrations.debrid.DebridProviders
+import com.streamflow.app.integrations.debrid.DebridResolver
+import com.streamflow.app.integrations.debrid.DebridTorrent
+import com.streamflow.app.integrations.debrid.videoMimeTypeForFileName
+import com.streamflow.app.playback.PlaybackCompatibilityChecker
+import com.streamflow.app.playback.PlaybackDecisionState
+import com.streamflow.app.playback.StreamCandidateProvider
+import com.streamflow.app.playback.StreamFormat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Registry of built-in native scrapers (adapted from upstream GPLv3 sources; see THIRD_PARTY_NOTICES.md) plus adapters that expose
+ * each scraper as a [StreamCandidateProvider] for [com.streamflow.app.playback.SourceResolver].
+ */
+class NativeScrapers(
+    private val http: ScraperHttp = ScraperHttp.shared,
+    val providers: List<NativeScraper> = defaultProviders(http),
+    private val debridResolver: DebridResolver = DebridResolver(http),
+) {
+
+    /** Wraps every matching native scraper as a parallel candidate provider for one content request. */
+    fun candidateProviders(
+        request: ScrapeRequest,
+        enabledIds: Set<String>? = null,
+        debridConfig: DebridConfig = DebridConfig.NONE,
+    ): List<StreamCandidateProvider> = candidateProviders(enabledIds, debridConfig) { request }
+
+    /**
+     * Same as above, but resolves the [ScrapeRequest] lazily once (e.g. TMDB/IMDb id bridging) and shares
+     * the result across every scraper provider.
+     */
+    fun candidateProviders(
+        enabledIds: Set<String>? = null,
+        debridConfig: DebridConfig = DebridConfig.NONE,
+        requestProvider: suspend () -> ScrapeRequest?,
+    ): List<StreamCandidateProvider> {
+        val total = providers.size
+        val debridReady = debridConfig.hasAnyKey
+        val eligible = providers.filter { scraper ->
+            if (scraper.id == TORRENTIO_SCRAPER_ID && !debridReady) return@filter false
+            if (enabledIds == null) scraper.id !in LAST_RESORT_IDS else scraper.id in enabledIds
+        }
+        val requestMutex = Mutex()
+        var requestResolved = false
+        var cachedRequest: ScrapeRequest? = null
+        suspend fun sharedRequest(): ScrapeRequest? = requestMutex.withLock {
+            if (!requestResolved) {
+                cachedRequest = requestProvider()
+                requestResolved = true
+            }
+            cachedRequest
+        }
+
+        return eligible.map { scraper ->
+            val index = providers.indexOf(scraper).coerceAtLeast(0)
+            val providerBoost = if (total <= 1) 0 else ((total - 1 - index) * 10) / (total - 1)
+            object : StreamCandidateProvider {
+                override val providerId: String = scraper.id
+                override val displayName: String = displayName(scraper)
+                override val budgetMs: Long = scraper.budgetMs + if (
+                    scraper.id == TORRENTIO_SCRAPER_ID && debridReady
+                ) {
+                    DEBRID_RESOLUTION_BUDGET_MS
+                } else {
+                    1_500L
+                }
+                override val isPriority: Boolean = scraper.id in PRIORITY_IDS
+                override val isLastResort: Boolean = scraper.id in LAST_RESORT_IDS
+                override val supportsRetry: Boolean = scraper.id !in LAST_RESORT_IDS
+
+                override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> {
+                    val request = sharedRequest() ?: return emptyList()
+                    if (scraper.id in ANIME_ONLY_IDS) {
+                        val isAnime = withTimeoutOrNull(ANIME_CHECK_WAIT_MS) {
+                            http.isAnimeTmdb(request.tmdbId, isMovie = request.isMovie)
+                        } ?: return emptyList()
+                        if (!isAnime) return emptyList()
+                    }
+                    val results = try {
+                        withTimeoutOrNull(scraper.budgetMs) { scraper.getStreams(request) }.orEmpty()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    val playable = if (scraper.id == TORRENTIO_SCRAPER_ID) {
+                        if (debridReady) resolveTorrentio(results, request, debridConfig) else emptyList()
+                    } else {
+                        results
+                    }
+                    return playable
+                        .mapNotNull { it.toResolvedCandidate(scraper, providerBoost) }
+                        .take(MAX_RESULTS_PER_SCRAPER)
+                }
+            }
+        }
+    }
+
+    /** Metadata for the Sources Hub provider manager (priority order preserved). */
+    fun providerInfos(debridConfigured: Boolean = false): List<ScraperProviderInfo> = providers.map { scraper ->
+        val requiresDebrid = scraper.id == TORRENTIO_SCRAPER_ID
+        ScraperProviderInfo(
+            id = scraper.id,
+            name = displayName(scraper),
+            description = scraper.description,
+            budgetMs = scraper.budgetMs,
+            isPriority = scraper.id in PRIORITY_IDS,
+            isAnimeOnly = scraper.id in ANIME_ONLY_IDS,
+            isLastResort = scraper.id in LAST_RESORT_IDS,
+            requiresDebrid = requiresDebrid,
+            isAvailable = if (requiresDebrid) debridConfigured else scraper.id !in UNAVAILABLE_IDS,
+        )
+    }
+
+    private suspend fun resolveTorrentio(
+        results: List<ScraperResult>,
+        request: ScrapeRequest,
+        config: DebridConfig,
+    ): List<ScraperResult> {
+        if (results.isEmpty()) return emptyList()
+        val torrents = results.mapNotNull { result ->
+            val hash = result.torrentHash() ?: return@mapNotNull null
+            DebridTorrent(
+                hash = hash,
+                fileIdx = result.fileIdx,
+                fileName = result.fileName,
+                title = result.title,
+                season = if (request.isMovie) null else request.season,
+                episode = if (request.isMovie) null else request.episode,
+            )
+        }
+        val resolved = debridResolver.resolveTorrents(config, torrents)
+        if (resolved.isEmpty()) return emptyList()
+        val byKey = resolved.associateBy {
+            torrentKey(it.torrent.hash, it.torrent.fileIdx, it.torrent.fileName)
+        }
+        return results.mapNotNull { result ->
+            val hash = result.torrentHash() ?: return@mapNotNull null
+            val link = byKey[torrentKey(hash, result.fileIdx, result.fileName)]?.link ?: return@mapNotNull null
+            val mime = videoMimeTypeForFileName(link.fileName) ?: result.mimeType
+            result.copy(
+                url = link.url,
+                fileName = link.fileName ?: result.fileName,
+                mimeType = mime,
+                provider = "Torrentio · ${DebridProviders.shortName(link.providerId)}",
+                type = when {
+                    mime?.contains("matroska", ignoreCase = true) == true -> "mkv"
+                    mime?.contains("webm", ignoreCase = true) == true -> "webm"
+                    mime?.contains("mp4", ignoreCase = true) == true -> "mp4"
+                    else -> "direct"
+                },
+            )
+        }
+    }
+
+    private fun torrentKey(hash: String, fileIdx: Int?, fileName: String?): String =
+        "${hash.lowercase()}:${fileIdx ?: -1}:${fileName.orEmpty()}"
+
+    private fun ScraperResult.torrentHash(): String? {
+        infoHash?.trim()?.lowercase()?.takeIf { HASH_REGEX.matches(it) }?.let { return it }
+        return TORRENT_URL_REGEX.find(url.trim())?.groupValues?.get(1)?.lowercase()
+            ?.takeIf { HASH_REGEX.matches(it) }
+    }
+
+    suspend fun scrape(scraper: NativeScraper, request: ScrapeRequest): List<ScraperResult> =
+        try {
+            withTimeoutOrNull(scraper.budgetMs) { scraper.getStreams(request) }.orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+    suspend fun validateDebridKey(providerId: String, apiKey: String): Boolean =
+        debridResolver.validate(providerId, apiKey)
+
+    companion object {
+        private const val MAX_RESULTS_PER_SCRAPER = 24
+        private const val ANIME_CHECK_WAIT_MS = 2_000L
+        private const val DEBRID_RESOLUTION_BUDGET_MS = 12_500L
+
+        fun resultToCandidate(
+            scraper: NativeScraper,
+            result: ScraperResult,
+            providerBoost: Int,
+        ): ResolvedStreamCandidate? = result.toResolvedCandidate(scraper, providerBoost)
+
+        val PRIORITY_IDS = setOf("streamflow-cncverse", "streamflow-hdhub")
+        val ANIME_ONLY_IDS = setOf("streamflow-animesalt", "streamflow-anizone")
+        val LAST_RESORT_IDS = setOf(TORRENTIO_SCRAPER_ID)
+        val UNAVAILABLE_IDS = emptySet<String>()
+        private val HASH_REGEX = Regex("^[0-9a-f]{40}$")
+        private val TORRENT_URL_REGEX = Regex("^torrent://([0-9a-fA-F]{40})(?:/.*)?$")
+        private val EXCLUDED_FORWARD_HEADERS = setOf(
+            "referer",
+            "origin",
+            "user-agent",
+            "cookie",
+            "host",
+            "connection",
+            "content-length",
+            "accept-encoding",
+            "transfer-encoding",
+        )
+
+        private val QUALITY_4K = Regex("2160p|4k|uhd", RegexOption.IGNORE_CASE)
+
+        /**
+         * Priority order: CNCVerse > HdHub > MovieBox > HDhub4u > 4KHDHub >
+         * VegaMovies > Hindmoviez > MoviesDrive > Punkflix > PurStream > 111477 > MoveNerds >
+         * 4Movies > LMScript > DesiFlix > AnimeSalt > AniZone.
+         * Torrentio is registered as a disabled-by-default last-resort provider resolved via configured debrid.
+         */
+        fun defaultProviders(http: ScraperHttp): List<NativeScraper> = listOf(
+            CncVerseScraper(http),
+            HdHubScraper(http),
+            MovieBoxScraper(http),
+            Hdhub4uScraper(http),
+            FourKHdHubScraper(http),
+            VegaMoviesScraper(http),
+            HindmoviezScraper(http),
+            MoviesDriveScraper(http),
+            PunkflixScraper(http),
+            PurStreamScraper(http),
+            Addon111477Scraper(http),
+            MoveNerdsScraper(http),
+            FourMoviesScraper(http),
+            LmScriptScraper(http),
+            DesiFlixScraper(http),
+            AnimeSaltScraper(http),
+            AniZoneScraper(http),
+            TorrentioScraper(http),
+        )
+
+        fun displayName(scraper: NativeScraper): String =
+            scraper.name.substringAfter("· ").trim().ifBlank { scraper.name }
+
+        internal fun ScraperResult.toResolvedCandidate(
+            scraper: NativeScraper,
+            providerBoost: Int,
+        ): ResolvedStreamCandidate? {
+            val cleanUrl = url.trim()
+            if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+                return null
+            }
+            val sourceName = provider?.takeIf { it.isNotBlank() }?.trim() ?: displayName(scraper)
+            val hintMime = mimeType?.trim()?.takeIf { it.isNotEmpty() }
+            val format = PlaybackCompatibilityChecker.classifyFormat(cleanUrl, hintMime)
+            if (format == StreamFormat.BLOB_OR_MSE || format == StreamFormat.PROTECTED_DRM) return null
+
+            val formatLabel = typeLabel(type, format)
+            val qualityLabel = quality
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.equals("Unknown", ignoreCase = true) }
+                ?.let { if (QUALITY_4K.containsMatchIn(it)) "4K" else it }
+
+            val headers = headers.orEmpty()
+            fun header(name: String): String? = headers.entries
+                .firstOrNull { it.key.equals(name, ignoreCase = true) }
+                ?.value
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            val referer = header("Referer")
+            val origin = header("Origin")
+            val userAgent = header("User-Agent")
+            val cookie = header("Cookie")
+            val extraHeaders = headers.filterKeys { key ->
+                key.lowercase() !in EXCLUDED_FORWARD_HEADERS
+            }
+
+            val subtitleTracks = subtitles.mapNotNull { sub ->
+                val subUrl = sub.url.trim()
+                if (!subUrl.startsWith("http://", ignoreCase = true) && !subUrl.startsWith("https://", ignoreCase = true)) {
+                    return@mapNotNull null
+                }
+                val lang = sub.lang.trim().takeIf { it.isNotEmpty() }
+                DetectedSubtitleTrack(
+                    url = subUrl,
+                    label = sub.label?.trim()?.takeIf { it.isNotEmpty() } ?: lang?.uppercase() ?: "Subtitle",
+                    language = lang,
+                    mimeType = subtitleMimeType(subUrl),
+                )
+            }
+
+            val rawName = name
+            val rawSize = size
+            val subtitleParts = buildList {
+                rawName?.trim()?.takeIf { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }?.let(::add)
+                language?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                rawSize?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            }.distinct()
+
+            return ResolvedStreamCandidate(
+                id = "${scraper.id}-${cleanUrl.hashCode()}",
+                sourceId = scraper.id,
+                sourceName = sourceName,
+                title = title.trim().ifBlank { name?.trim()?.ifBlank { sourceName } ?: sourceName },
+                subtitle = subtitleParts.joinToString(" · ").takeIf { it.isNotEmpty() },
+                url = cleanUrl,
+                qualityLabel = qualityLabel,
+                formatLabel = formatLabel,
+                priorityScore = score(qualityLabel, format) + providerBoost,
+                refererUrl = referer,
+                originUrl = origin,
+                userAgent = userAgent,
+                cookieHeader = cookie,
+                extraHeaders = extraHeaders,
+                subtitleTracks = subtitleTracks,
+                decisionState = PlaybackDecisionState.COMPATIBLE_STREAM_DETECTED,
+                language = language?.trim()?.takeIf { it.isNotEmpty() },
+                size = rawSize?.trim()?.takeIf { it.isNotEmpty() },
+                mimeType = hintMime,
+            )
+        }
+
+        private fun typeLabel(rawType: String?, format: StreamFormat): String = when (rawType?.lowercase()) {
+            "hls" -> "HLS"
+            "dash" -> "DASH"
+            "mp4" -> "MP4"
+            "mkv" -> "MKV"
+            "webm" -> "WebM"
+            "direct" -> when (format) {
+                StreamFormat.HLS -> "HLS"
+                StreamFormat.DASH -> "DASH"
+                StreamFormat.MP4 -> "MP4"
+                StreamFormat.WEBM -> "WebM"
+                StreamFormat.MKV -> "MKV"
+                else -> "Direct"
+            }
+            else -> when (format) {
+                StreamFormat.HLS -> "HLS"
+                StreamFormat.DASH -> "DASH"
+                StreamFormat.MP4 -> "MP4"
+                StreamFormat.WEBM -> "WebM"
+                StreamFormat.MKV -> "MKV"
+                else -> "Stream"
+            }
+        }
+
+        private fun subtitleMimeType(url: String): String {
+            val lower = url.substringBefore('?').substringBefore('#').lowercase()
+            return when {
+                lower.endsWith(".srt") -> "application/x-subrip"
+                lower.endsWith(".ass") || lower.endsWith(".ssa") -> "text/x-ssa"
+                else -> "text/vtt"
+            }
+        }
+
+        private fun score(qualityLabel: String?, format: StreamFormat): Int {
+            val qualityScore = when (qualityLabel?.uppercase()) {
+                "4K", "2160P" -> 50
+                "1440P" -> 45
+                "1080P" -> 40
+                "720P" -> 30
+                "480P" -> 20
+                "360P" -> 10
+                else -> 15
+            }
+            val formatScore = when (format) {
+                StreamFormat.HLS -> 15
+                StreamFormat.DASH -> 14
+                StreamFormat.MP4 -> 12
+                StreamFormat.WEBM -> 10
+                StreamFormat.MKV -> 8
+                else -> 0
+            }
+            return qualityScore + formatScore
+        }
+    }
+}

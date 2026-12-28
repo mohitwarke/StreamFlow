@@ -1,13 +1,14 @@
 package com.streamflow.app.player
 
 import android.content.Context
-import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.streamflow.app.browser.DetectedMediaStream
@@ -19,6 +20,19 @@ import com.streamflow.app.data.model.BrowserPreferences
  */
 object Media3PlayerFactory {
 
+    /**
+     * Checks at runtime whether the Jellyfin Media3 FFmpeg audio extension class and its native
+     * library (`libffmpegJNI.so`) are actually loaded and available on this device.
+     */
+    val isFfmpegAudioAvailable: Boolean by lazy {
+        runCatching {
+            Class.forName("androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer")
+            val libraryClass = Class.forName("androidx.media3.decoder.ffmpeg.FfmpegLibrary")
+            val isAvailable = libraryClass.getMethod("isAvailable")
+            (isAvailable.invoke(null) as? Boolean) == true
+        }.getOrDefault(false)
+    }
+
     @OptIn(UnstableApi::class)
     fun create(
         context: Context,
@@ -27,6 +41,7 @@ object Media3PlayerFactory {
         initialPositionMs: Long = 0L,
     ): ExoPlayer {
         val headers = mutableMapOf<String, String>()
+        stream.extraHeaders.forEach { (key, value) -> if (key.isNotBlank() && value.isNotBlank()) headers[key] = value }
         if (!stream.refererUrl.isNullOrBlank()) headers["Referer"] = stream.refererUrl
         if (!stream.originUrl.isNullOrBlank()) headers["Origin"] = stream.originUrl
         if (!stream.cookieHeader.isNullOrBlank()) headers["Cookie"] = stream.cookieHeader
@@ -47,7 +62,12 @@ object Media3PlayerFactory {
             )
             .build()
 
-        return ExoPlayer.Builder(context)
+        // Prefer device hardware decoders; fall back to bundled FFmpeg audio extension
+        // for AC3/EAC3/DTS/TrueHD/FLAC/Opus/Vorbis/ALAC when hardware cannot decode them.
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+
+        return ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .setLoadControl(loadControl)
             .build()
@@ -70,16 +90,19 @@ object Media3PlayerFactory {
                 trackSelectionParameters = trackParamsBuilder.build()
 
                 val subtitleConfigs = stream.subtitleTracks.map { sub ->
-                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                    MediaItem.SubtitleConfiguration.Builder(sub.url.toUri())
                         .setMimeType(sub.mimeType)
                         .setLanguage(sub.language)
                         .setLabel(sub.label)
                         .build()
                 }
-                val mediaItem = MediaItem.Builder()
+                val mediaItemBuilder = MediaItem.Builder()
                     .setUri(stream.url)
                     .setSubtitleConfigurations(subtitleConfigs)
-                    .build()
+                stream.mimeType?.trim()?.takeIf { it.isNotEmpty() }?.let { mime ->
+                    mediaItemBuilder.setMimeType(mime)
+                }
+                val mediaItem = mediaItemBuilder.build()
 
                 setMediaItem(mediaItem)
                 if (initialPositionMs >= 10_000L) {

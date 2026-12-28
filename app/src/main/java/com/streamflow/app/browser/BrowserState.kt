@@ -40,7 +40,9 @@ data class DetectedMediaStream(
     val originUrl: String?,
     val cookieHeader: String?,
     val userAgent: String,
+    val extraHeaders: Map<String, String> = emptyMap(),
     val subtitleTracks: List<DetectedSubtitleTrack> = emptyList(),
+    val mimeType: String? = null,
 )
 
 data class BrowserState(

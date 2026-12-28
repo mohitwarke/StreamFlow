@@ -61,13 +61,12 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -82,8 +81,8 @@ import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.core.common.UrlValidator
 import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.player.NativeVideoPlayerScreen
+import com.streamflow.app.ui.components.ExternalPlayerPickerDialog
 import com.streamflow.app.ui.components.UniversalActionButton
-import com.streamflow.app.ui.components.UniversalDialogRow
 import com.streamflow.app.ui.theme.StreamFlowColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -121,18 +120,18 @@ fun BrowserScreen(
     var isPointerMode by remember(request.url) {
         mutableStateOf(formFactor == DeviceFormFactor.TV && request.isEmbedPlayer)
     }
-    var webViewSize by remember { mutableStateOf(IntSize.Zero) }
-    var pointerX by remember { mutableFloatStateOf(0f) }
-    var pointerY by remember { mutableFloatStateOf(0f) }
-    var activeNativeStream by remember { mutableStateOf<DetectedMediaStream?>(null) }
-    var isPreparingNativePlayer by remember { mutableStateOf(false) }
-    var nativeResumePositionMs by remember { mutableLongStateOf(request.resumePositionMs) }
+    var webViewSize by remember(request.url) { mutableStateOf(IntSize.Zero) }
+    var pointerX by remember(request.url) { mutableFloatStateOf(0f) }
+    var pointerY by remember(request.url) { mutableFloatStateOf(0f) }
+    var activeNativeStream by remember(request.url) { mutableStateOf<DetectedMediaStream?>(null) }
+    var isPreparingNativePlayer by remember(request.url) { mutableStateOf(false) }
+    var nativeResumePositionMs by remember(request.url) { mutableLongStateOf(request.resumePositionMs) }
     var dismissedAutoLaunchPageUrl by remember(request.url) { mutableStateOf<String?>(null) }
-    var externalPickerStream by remember { mutableStateOf<DetectedMediaStream?>(null) }
-    var browserNotice by remember { mutableStateOf<String?>(null) }
-    var lastBackAtRootMs by remember { mutableStateOf(0L) }
-    var lastBackPressMs by remember { mutableLongStateOf(0L) }
-    var rapidBackCount by remember { mutableIntStateOf(0) }
+    var externalPickerStream by remember(request.url) { mutableStateOf<DetectedMediaStream?>(null) }
+    var browserNotice by remember(request.url) { mutableStateOf<String?>(null) }
+    var lastBackAtRootMs by remember(request.url) { mutableLongStateOf(0L) }
+    var lastBackPressMs by remember(request.url) { mutableLongStateOf(0L) }
+    var rapidBackCount by remember(request.url) { mutableIntStateOf(0) }
 
     val toolbarFocusRequester = remember { FocusRequester() }
     val pageSurfaceFocusRequester = remember { FocusRequester() }
@@ -688,7 +687,6 @@ fun BrowserScreen(
                         durationMs,
                     )
                 },
-                onOpenExternalPicker = { externalPickerStream = stream },
                 onFallbackToWebPlayer = {
                     dismissedAutoLaunchPageUrl = currentPageUrl
                     activeNativeStream = null
@@ -961,63 +959,6 @@ private fun TvBrowserOverlayToolbar(
 }
 
 @Composable
-private fun ExternalPlayerPickerDialog(
-    players: List<InstalledVideoPlayer>,
-    onSelectPlayer: (InstalledVideoPlayer?) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        runCatching { firstFocus.requestFocus() }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(min = 320.dp, max = 460.dp)
-                .padding(horizontal = 16.dp)
-                .background(StreamFlowColors.Surface, RoundedCornerShape(16.dp))
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "Open Stream With",
-                color = StreamFlowColors.OnBackground,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = "Tip: Use StreamFlow's Native Player (▶) for sites that require browser cookies.",
-                color = StreamFlowColors.Muted,
-                fontSize = 12.sp,
-            )
-
-            players.forEachIndexed { index, player ->
-                UniversalDialogRow(
-                    title = player.label,
-                    subtitle = player.packageName,
-                    onClick = { onSelectPlayer(player) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier),
-                )
-            }
-
-            UniversalDialogRow(
-                title = "Other Video App (System Chooser)",
-                onClick = { onSelectPlayer(null) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (players.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier),
-            )
-        }
-    }
-}
-
-@Composable
 private fun TvToolbarIconButton(
     icon: ImageVector,
     contentDescription: String,
@@ -1081,6 +1022,8 @@ private fun BrowserRecoveryOverlay(
     ) {
         Column(
             modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 520.dp)
                 .background(StreamFlowColors.Surface, RoundedCornerShape(18.dp))
                 .padding(32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -1091,11 +1034,13 @@ private fun BrowserRecoveryOverlay(
                 color = StreamFlowColors.OnBackground,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
             )
             Text(
                 text = message,
                 color = StreamFlowColors.Muted,
                 fontSize = 15.sp,
+                textAlign = TextAlign.Center,
             )
             Row(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),

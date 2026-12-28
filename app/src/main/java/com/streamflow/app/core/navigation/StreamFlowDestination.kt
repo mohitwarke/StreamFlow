@@ -4,9 +4,9 @@ enum class StreamFlowDestination(
     val route: String,
     val label: String,
 ) {
-    HOME("home", "Home"),
     DISCOVER("discover", "Discover"),
     LIBRARY("library", "Websites"),
+    SOURCES("sources", "Sources"),
     FAVORITES("favorites", "Favorites"),
     HISTORY("history", "History"),
     SETTINGS("settings", "Settings"),

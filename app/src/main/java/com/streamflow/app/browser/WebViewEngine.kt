@@ -130,7 +130,7 @@ class WebViewEngine(
                 }
 
                 if (requestUrl != null) {
-                    val reqHeaders = request?.requestHeaders.orEmpty()
+                    val reqHeaders = request.requestHeaders.orEmpty()
                     _state.update { current ->
                         mediaObserver.processRequest(
                             currentState = current,
@@ -327,7 +327,7 @@ class WebViewEngine(
                 // Never spawn background tabs; reuse the single WebView if a link requests a new window.
                 val hitUrl = view?.hitTestResult?.extra
                 if (BrowserPolicy.isNavigationAllowed(hitUrl)) {
-                    loadUrl(hitUrl!!)
+                    hitUrl?.let { loadUrl(it) }
                 }
                 return false
             }
@@ -465,7 +465,7 @@ class WebViewEngine(
         val fallbackExit = {
             if (!handled) {
                 handled = true
-                onAtRoot()
+                if (!isDestroyed) onAtRoot()
             }
         }
         // Fail-open timeout so a hung/blocked page can never trap the user inside WebView.
@@ -556,8 +556,8 @@ class WebViewEngine(
                     webView.onPause()
                     webView.pauseTimers()
                     webView.visibility = View.GONE
+                    onSuspended()
                 }
-                onSuspended()
             }
         }
         webView.evaluateJavascript(teardownJs) { finishSuspend() }

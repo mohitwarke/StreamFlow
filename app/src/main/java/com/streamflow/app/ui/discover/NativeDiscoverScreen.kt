@@ -20,14 +20,14 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -42,30 +42,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
-import com.streamflow.app.core.common.UrlValidationResult
-import com.streamflow.app.core.common.UrlValidator
-import com.streamflow.app.data.repository.NativeSourceInfo
+import com.streamflow.app.data.model.PlaybackProgress
 import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.theme.StreamFlowColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 private enum class DiscoverFilter(val label: String) {
@@ -81,30 +78,27 @@ private enum class DiscoverFilter(val label: String) {
 fun NativeDiscoverScreen(
     catalog: List<StreamContent>,
     watchlist: List<StreamContent>,
-    nativeSources: List<NativeSourceInfo>,
-    tmdbApiKey: String,
+    continueWatching: List<PlaybackProgress>,
+    hasTmdbKey: Boolean,
     isLoading: Boolean,
     catalogError: String? = null,
     onSelectContent: (StreamContent) -> Unit,
+    onResumeContinueWatching: (PlaybackProgress) -> Unit,
+    onRemoveContinueWatching: (PlaybackProgress) -> Unit,
     onRefresh: () -> Unit,
-    onSaveTmdbApiKey: (String) -> Unit,
     onSearchTmdb: suspend (String) -> List<StreamContent>,
-    onAddM3uSource: (name: String, url: String) -> Unit,
-    onDeleteNativeSource: (NativeSourceInfo) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedFilterName by rememberSaveable { mutableStateOf(DiscoverFilter.ALL.name) }
-    var showAddM3uDialog by remember { mutableStateOf(false) }
-    var showTmdbKeyDialog by remember { mutableStateOf(false) }
     var tmdbSearchResults by remember { mutableStateOf<List<StreamContent>>(emptyList()) }
     var isSearchingTmdb by remember { mutableStateOf(false) }
 
     val selectedFilter = DiscoverFilter.entries.find { it.name == selectedFilterName } ?: DiscoverFilter.ALL
-    val hasTmdbKey = tmdbApiKey.isNotBlank()
     val formFactor = LocalDeviceFormFactor.current
+    val isTv = formFactor == DeviceFormFactor.TV
 
-    LaunchedEffect(searchQuery, tmdbApiKey) {
+    LaunchedEffect(searchQuery, hasTmdbKey) {
         val q = searchQuery.trim()
         val isImdbLookup = q.startsWith("tt", ignoreCase = true) && q.length >= 7
         if ((!hasTmdbKey && !isImdbLookup) || q.length < 2) {
@@ -113,22 +107,38 @@ fun NativeDiscoverScreen(
             return@LaunchedEffect
         }
         isSearchingTmdb = true
-        delay(450L)
-        tmdbSearchResults = onSearchTmdb(q)
-        isSearchingTmdb = false
+        try {
+            delay(450L)
+            tmdbSearchResults = onSearchTmdb(q)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            tmdbSearchResults = emptyList()
+        } finally {
+            isSearchingTmdb = false
+        }
     }
 
     val filteredItems = remember(catalog, watchlist, tmdbSearchResults, searchQuery, selectedFilter) {
+        val q = searchQuery.trim()
+        val showTestStreams = q.contains("test", ignoreCase = true) ||
+            q.contains("adaptive", ignoreCase = true) ||
+            q.contains("bipbop", ignoreCase = true)
+
         val base = when (selectedFilter) {
-            DiscoverFilter.ALL -> catalog
+            DiscoverFilter.ALL -> catalog.filter {
+                showTestStreams || !it.category.equals("Adaptive Test Streams", ignoreCase = true)
+            }
             DiscoverFilter.WATCHLIST -> watchlist
             DiscoverFilter.MOVIES -> catalog.filter { it.contentType == ContentType.MOVIE }
             DiscoverFilter.SERIES -> catalog.filter {
                 it.contentType == ContentType.SERIES || it.contentType == ContentType.EPISODE
             }
-            DiscoverFilter.LIVE -> catalog.filter { it.contentType == ContentType.LIVE_CHANNEL }
+            DiscoverFilter.LIVE -> catalog.filter {
+                it.contentType == ContentType.LIVE_CHANNEL &&
+                    (showTestStreams || !it.category.equals("Adaptive Test Streams", ignoreCase = true))
+            }
         }
-        val q = searchQuery.trim()
         val localMatches = if (q.isEmpty()) {
             base
         } else {
@@ -152,151 +162,111 @@ fun NativeDiscoverScreen(
         filteredItems.groupBy { it.category }.entries.toList()
     }
 
+    // Curated "Picked For You" suggestions from top-rated titles across loaded categories
+    val recommendedItems = remember(filteredItems, selectedFilter, searchQuery) {
+        if (selectedFilter != DiscoverFilter.ALL || searchQuery.isNotBlank()) {
+            emptyList()
+        } else {
+            val firstRowIds = groupedCategories.firstOrNull()?.value?.mapTo(mutableSetOf()) { it.id }.orEmpty()
+            filteredItems
+                .asSequence()
+                .filter { it.id !in firstRowIds && !it.posterUrl.isNullOrBlank() }
+                .sortedByDescending { it.rating ?: 0.0 }
+                .distinctBy { it.tmdbId ?: it.id.hashCode() }
+                .take(14)
+                .toList()
+        }
+    }
+
+    val featuredItem = remember(filteredItems, selectedFilter, searchQuery) {
+        if (selectedFilter != DiscoverFilter.ALL || searchQuery.isNotBlank()) {
+            null
+        } else {
+            filteredItems.firstOrNull { !it.backdropUrl.isNullOrBlank() }
+                ?: filteredItems.firstOrNull { !it.posterUrl.isNullOrBlank() }
+        }
+    }
+
+    val hasTmdbItems = remember(catalog) { catalog.any { it.sourceId == "tmdb" } }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
+        // Minimal top header — source/addon/M3U management lives strictly in Sources.
         item(key = "discover-header") {
-            if (formFactor == DeviceFormFactor.TV) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = "Discover",
-                            color = StreamFlowColors.OnBackground,
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = if (hasTmdbKey) {
-                                "100% Native 60 FPS Catalogue • TMDB Connected"
-                            } else {
-                                "100% Native UI • Connect your free TMDB key for full Movies & TV catalog"
-                            },
-                            color = StreamFlowColors.Muted,
-                            fontSize = 13.sp,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        UniversalIconButton(
-                            icon = Icons.Filled.Refresh,
-                            contentDescription = "Refresh catalog",
-                            onClick = onRefresh,
-                        )
-                        UniversalActionButton(
-                            label = if (hasTmdbKey) "TMDB ✓" else "TMDB Key",
-                            icon = Icons.Filled.Key,
-                            isPrimary = !hasTmdbKey,
-                            isHighlighted = hasTmdbKey,
-                            onClick = { showTmdbKeyDialog = true },
-                        )
-                        UniversalActionButton(
-                            label = "Add M3U",
-                            icon = Icons.Filled.Add,
-                            onClick = { showAddM3uDialog = true },
-                        )
-                    }
-                }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Discover",
-                            color = StreamFlowColors.OnBackground,
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = if (hasTmdbKey) {
-                                "Native Catalogue • TMDB Connected"
-                            } else {
-                                "Connect your TMDB key for Movies & TV catalog"
-                            },
-                            color = StreamFlowColors.Muted,
-                            fontSize = 13.sp,
-                        )
-                    }
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        item {
-                            UniversalIconButton(
-                                icon = Icons.Filled.Refresh,
-                                contentDescription = "Refresh catalog",
-                                onClick = onRefresh,
-                            )
-                        }
-                        item {
-                            UniversalActionButton(
-                                label = if (hasTmdbKey) "TMDB ✓" else "TMDB Key",
-                                icon = Icons.Filled.Key,
-                                isPrimary = !hasTmdbKey,
-                                isHighlighted = hasTmdbKey,
-                                onClick = { showTmdbKeyDialog = true },
-                            )
-                        }
-                        item {
-                            UniversalActionButton(
-                                label = "Add M3U",
-                                icon = Icons.Filled.Add,
-                                onClick = { showAddM3uDialog = true },
-                            )
-                        }
-                    }
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Discover",
+                    color = StreamFlowColors.OnBackground,
+                    fontSize = if (isTv) 30.sp else 24.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                UniversalIconButton(
+                    icon = Icons.Filled.Refresh,
+                    contentDescription = "Refresh catalog",
+                    onClick = onRefresh,
+                )
             }
         }
 
-        item(key = "discover-search") {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search movies, channels, or categories", color = StreamFlowColors.Muted) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = StreamFlowColors.Muted) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = StreamFlowColors.OnBackground,
-                    unfocusedTextColor = StreamFlowColors.OnSurface,
-                    focusedContainerColor = StreamFlowColors.Surface,
-                    unfocusedContainerColor = StreamFlowColors.Surface,
-                    focusedBorderColor = StreamFlowColors.FocusBorder,
-                    unfocusedBorderColor = StreamFlowColors.CardBorder,
-                    cursorColor = StreamFlowColors.Primary,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-
-        item(key = "discover-filters") {
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRestorer(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(DiscoverFilter.entries, key = { it.name }) { filter ->
-                    val label = if (filter == DiscoverFilter.WATCHLIST && watchlist.isNotEmpty()) {
-                        "${filter.label} (${watchlist.size})"
+        // Clean search bar + filter pills
+        item(key = "discover-search-and-filters") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search movies, shows, or IMDb ID", color = StreamFlowColors.Muted) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = StreamFlowColors.Muted) },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Clear search",
+                                tint = StreamFlowColors.Muted,
+                                modifier = Modifier.clickable { searchQuery = "" },
+                            )
+                        }
                     } else {
-                        filter.label
+                        null
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = StreamFlowColors.OnBackground,
+                        unfocusedTextColor = StreamFlowColors.OnSurface,
+                        focusedContainerColor = StreamFlowColors.Surface,
+                        unfocusedContainerColor = StreamFlowColors.Surface,
+                        focusedBorderColor = StreamFlowColors.FocusBorder,
+                        unfocusedBorderColor = StreamFlowColors.CardBorder,
+                        cursorColor = StreamFlowColors.Primary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRestorer(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(DiscoverFilter.entries, key = { it.name }) { filter ->
+                        val label = if (filter == DiscoverFilter.WATCHLIST && watchlist.isNotEmpty()) {
+                            "${filter.label} (${watchlist.size})"
+                        } else {
+                            filter.label
+                        }
+                        UniversalActionButton(
+                            label = label,
+                            isHighlighted = selectedFilter == filter,
+                            onClick = { selectedFilterName = filter.name },
+                        )
                     }
-                    UniversalActionButton(
-                        label = label,
-                        isHighlighted = selectedFilter == filter,
-                        onClick = { selectedFilterName = filter.name },
-                    )
                 }
             }
         }
@@ -321,43 +291,42 @@ fun NativeDiscoverScreen(
             }
         }
 
-        if (nativeSources.isNotEmpty()) {
-            item(key = "discover-m3u-sources") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Your M3U Sources (select to remove)",
-                        color = StreamFlowColors.Muted,
-                        fontSize = 12.sp,
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(nativeSources, key = { it.id }) { source ->
-                            UniversalActionButton(
-                                label = source.name,
-                                icon = Icons.Filled.Delete,
-                                onClick = { onDeleteNativeSource(source) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
         if ((isLoading && catalog.isEmpty()) || isSearchingTmdb) {
             item(key = "discover-loading") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 32.dp),
+                        .padding(vertical = 40.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator(color = StreamFlowColors.Primary)
                 }
             }
         } else {
+            if (featuredItem != null) {
+                item(key = "discover-hero") {
+                    FeaturedSpotlightCard(
+                        content = featuredItem,
+                        isTv = isTv,
+                        onClick = { onSelectContent(featuredItem) },
+                    )
+                }
+            }
+
+            if (selectedFilter == DiscoverFilter.ALL && searchQuery.isBlank() && continueWatching.isNotEmpty()) {
+                item(key = "discover-continue-watching") {
+                    ContinueWatchingRow(
+                        items = continueWatching,
+                        onResume = onResumeContinueWatching,
+                        onRemove = onRemoveContinueWatching,
+                    )
+                }
+            }
+
             if (selectedFilter == DiscoverFilter.ALL && searchQuery.isBlank() && watchlist.isNotEmpty()) {
                 item(key = "discover-watchlist-row") {
                     NativePosterCarousel(
-                        title = "My Watchlist",
+                        title = "Watchlist",
                         items = watchlist,
                         onSelectContent = onSelectContent,
                     )
@@ -368,16 +337,17 @@ fun NativeDiscoverScreen(
                 item(key = "discover-empty") {
                     Text(
                         text = if (selectedFilter == DiscoverFilter.WATCHLIST) {
-                            "Your Watchlist is empty. Open any title and select + Watchlist."
+                            "Your watchlist is empty. Open any title to save it here."
                         } else {
                             "No matching titles found."
                         },
                         color = StreamFlowColors.Muted,
                         fontSize = 15.sp,
+                        modifier = Modifier.padding(vertical = 16.dp),
                     )
                 }
             } else {
-                groupedCategories.forEach { (categoryTitle, itemsInGroup) ->
+                groupedCategories.forEachIndexed { idx, (categoryTitle, itemsInGroup) ->
                     item(key = "cat-$categoryTitle") {
                         NativePosterCarousel(
                             title = categoryTitle,
@@ -385,40 +355,241 @@ fun NativeDiscoverScreen(
                             onSelectContent = onSelectContent,
                         )
                     }
+                    // Place personalized suggestions right after the opening row like Netflix / Prime Video
+                    if (idx == 0 && recommendedItems.size >= 4) {
+                        item(key = "discover-recommended") {
+                            NativePosterCarousel(
+                                title = "Top Picks For You",
+                                items = recommendedItems,
+                                onSelectContent = onSelectContent,
+                            )
+                        }
+                    }
                 }
             }
 
-            if (hasTmdbKey) {
+            if (hasTmdbItems) {
                 item(key = "tmdb-attribution") {
                     Text(
-                        text = "Powered by TMDB • This product uses the TMDB API but is not endorsed or certified by TMDB.",
-                        color = StreamFlowColors.Muted,
+                        text = "Metadata by TMDB",
+                        color = StreamFlowColors.Muted.copy(alpha = 0.65f),
                         fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
             }
         }
     }
+}
 
-    if (showAddM3uDialog) {
-        AddM3uSourceDialog(
-            onDismiss = { showAddM3uDialog = false },
-            onSave = { name, url ->
-                onAddM3uSource(name, url)
-                showAddM3uDialog = false
-            },
+@Composable
+private fun FeaturedSpotlightCard(
+    content: StreamContent,
+    isTv: Boolean,
+    onClick: () -> Unit,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val imageUrl = content.backdropUrl ?: content.posterUrl
+    val borderColor = if (isFocused) StreamFlowColors.FocusBorder else StreamFlowColors.CardBorder
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(if (isTv) 250.dp else 210.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(StreamFlowColors.Surface)
+            .border(if (isFocused) 2.5.dp else 1.dp, borderColor, RoundedCornerShape(18.dp))
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onClick),
+    ) {
+        if (!imageUrl.isNullOrBlank()) {
+            SubcomposeAsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(imageUrl)
+                    .size(780, 440)
+                    .build(),
+                contentDescription = content.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color(0x80000000),
+                            Color(0xE6000000),
+                        ),
+                    ),
+                ),
         )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .widthIn(max = 620.dp)
+                .padding(if (isTv) 22.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(StreamFlowColors.Primary.copy(alpha = 0.25f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = "FEATURED",
+                    color = StreamFlowColors.Primary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp,
+                )
+            }
+            Text(
+                text = content.title,
+                color = Color.White,
+                fontSize = if (isTv) 26.sp else 20.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = listOfNotNull(
+                    content.rating?.let { "★ %.1f".format(it) },
+                    content.releaseYear?.toString(),
+                    content.contentType.label,
+                ).joinToString("  •  "),
+                color = StreamFlowColors.Primary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            if (!content.description.isNullOrBlank()) {
+                Text(
+                    text = content.description,
+                    color = Color.White.copy(alpha = 0.82f),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                modifier = Modifier.padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = StreamFlowColors.Primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Watch & Details",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
     }
+}
 
-    if (showTmdbKeyDialog) {
-        TmdbApiKeyDialog(
-            currentKey = tmdbApiKey,
-            onDismiss = { showTmdbKeyDialog = false },
-            onSave = { key ->
-                onSaveTmdbApiKey(key)
-                showTmdbKeyDialog = false
-            },
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun ContinueWatchingRow(
+    items: List<PlaybackProgress>,
+    onResume: (PlaybackProgress) -> Unit,
+    onRemove: (PlaybackProgress) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = "Continue Watching",
+            color = StreamFlowColors.OnBackground,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRestorer(),
+            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(items, key = { it.mediaKey }) { progress ->
+                ContinueWatchingCard(
+                    progress = progress,
+                    onResume = { onResume(progress) },
+                    onRemove = { onRemove(progress) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueWatchingCard(
+    progress: PlaybackProgress,
+    onResume: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val fraction = if (progress.durationMs > 0L) {
+        (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0.03f, 1f)
+    } else {
+        0.15f
+    }
+    val borderColor = if (isFocused) StreamFlowColors.FocusBorder else StreamFlowColors.CardBorder
+
+    Column(
+        modifier = Modifier
+            .width(230.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isFocused) StreamFlowColors.SurfaceVariant else StreamFlowColors.Surface)
+            .border(if (isFocused) 2.dp else 1.dp, borderColor, RoundedCornerShape(14.dp))
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onResume)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = progress.title,
+                color = StreamFlowColors.OnBackground,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "Remove from Continue Watching",
+                tint = StreamFlowColors.Muted,
+                modifier = Modifier
+                    .size(16.dp)
+                    .clickable(onClick = onRemove),
+            )
+        }
+        LinearProgressIndicator(
+            progress = { fraction },
+            color = StreamFlowColors.Primary,
+            trackColor = StreamFlowColors.CardBorder,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp)),
+        )
+        Text(
+            text = "${formatMinutesSeconds(progress.positionMs)} watched",
+            color = StreamFlowColors.Muted,
+            fontSize = 11.sp,
         )
     }
 }
@@ -441,7 +612,7 @@ private fun NativePosterCarousel(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRestorer(),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             items(items, key = { "$title-${it.id}" }) { content ->
@@ -460,27 +631,24 @@ private fun NativePosterCard(
     onClick: () -> Unit,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val isTmdbPoster = content.sourceId == "tmdb"
-    val cardWidth = if (isTmdbPoster) 152.dp else 184.dp
-    val imageHeight = if (isTmdbPoster) 204.dp else 106.dp
+    val borderColor = if (isFocused) StreamFlowColors.FocusBorder else StreamFlowColors.CardBorder
 
     Column(
         modifier = Modifier
-            .width(cardWidth)
-            .clip(RoundedCornerShape(12.dp))
+            .width(152.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(if (isFocused) StreamFlowColors.SurfaceVariant else StreamFlowColors.Surface)
-            .border(
-                width = if (isFocused) 2.5.dp else 1.dp,
-                color = if (isFocused) StreamFlowColors.FocusBorder else StreamFlowColors.CardBorder,
-                shape = RoundedCornerShape(12.dp),
-            )
+            .border(if (isFocused) 2.5.dp else 1.dp, borderColor, RoundedCornerShape(14.dp))
             .onFocusChanged { isFocused = it.isFocused }
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(imageHeight)
+                .height(206.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(StreamFlowColors.Background),
             contentAlignment = Alignment.Center,
         ) {
@@ -498,7 +666,7 @@ private fun NativePosterCard(
                             imageVector = Icons.Filled.Movie,
                             contentDescription = null,
                             tint = StreamFlowColors.Muted,
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(36.dp),
                         )
                     },
                 )
@@ -507,53 +675,32 @@ private fun NativePosterCard(
                     imageVector = Icons.Filled.Movie,
                     contentDescription = null,
                     tint = StreamFlowColors.Muted,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(36.dp),
                 )
             }
-
-            content.rating?.let { score ->
+            content.rating?.takeIf { it > 0.0 }?.let { rating ->
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
+                        .align(Alignment.TopEnd)
                         .padding(6.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(StreamFlowColors.Background.copy(alpha = 0.86f))
+                        .background(Color(0xCC000000))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text(
-                        text = "★ %.1f".format(score),
+                        text = "★ %.1f".format(rating),
                         color = StreamFlowColors.FavoriteGold,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                     )
                 }
             }
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(StreamFlowColors.Background.copy(alpha = 0.86f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = content.contentType.label,
-                    color = StreamFlowColors.Primary,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
         }
-
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = content.title,
                 color = StreamFlowColors.OnBackground,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -561,7 +708,7 @@ private fun NativePosterCard(
             Text(
                 text = listOfNotNull(
                     content.releaseYear?.toString(),
-                    content.sourceName,
+                    content.contentType.label,
                 ).joinToString(" • "),
                 color = StreamFlowColors.Muted,
                 fontSize = 11.sp,
@@ -572,147 +719,9 @@ private fun NativePosterCard(
     }
 }
 
-@Composable
-private fun AddM3uSourceDialog(
-    onDismiss: () -> Unit,
-    onSave: (name: String, url: String) -> Unit,
-) {
-    var name by remember { mutableStateOf("") }
-    var urlInput by remember { mutableStateOf("") }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        runCatching { firstFocus.requestFocus() }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(min = 320.dp, max = 520.dp)
-                .padding(horizontal = 16.dp)
-                .background(StreamFlowColors.Surface, RoundedCornerShape(16.dp))
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "Add M3U / IPTV Playlist",
-                color = StreamFlowColors.OnBackground,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = "Paste any public or personal .m3u / .m3u8 playlist URL to browse channels & movies natively.",
-                color = StreamFlowColors.Muted,
-                fontSize = 13.sp,
-            )
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("Playlist Name") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(firstFocus),
-            )
-            OutlinedTextField(
-                value = urlInput,
-                onValueChange = {
-                    urlInput = it
-                    errorMessage = null
-                },
-                label = { Text("Playlist URL (https://...)") },
-                singleLine = true,
-                isError = errorMessage != null,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            errorMessage?.let { msg ->
-                Text(text = msg, color = StreamFlowColors.Danger, fontSize = 12.sp)
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-            ) {
-                UniversalActionButton(label = "Cancel", onClick = onDismiss)
-                UniversalActionButton(
-                    label = "Add Source",
-                    isPrimary = true,
-                    onClick = {
-                        when (val result = UrlValidator.validateAndNormalize(urlInput)) {
-                            is UrlValidationResult.Valid -> onSave(name, result.normalizedUrl)
-                            is UrlValidationResult.Invalid -> errorMessage = result.reason
-                        }
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun TmdbApiKeyDialog(
-    currentKey: String,
-    onDismiss: () -> Unit,
-    onSave: (String) -> Unit,
-) {
-    var apiKey by remember(currentKey) { mutableStateOf(currentKey) }
-    val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        runCatching { firstFocus.requestFocus() }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(min = 320.dp, max = 520.dp)
-                .padding(horizontal = 16.dp)
-                .background(StreamFlowColors.Surface, RoundedCornerShape(16.dp))
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "TMDB API Key (v3)",
-                color = StreamFlowColors.OnBackground,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = "Stored strictly locally on this device to unlock 60 FPS native Trending, Movies, TV Shows, Search, and Trailers.",
-                color = StreamFlowColors.Muted,
-                fontSize = 13.sp,
-            )
-            OutlinedTextField(
-                value = apiKey,
-                onValueChange = { apiKey = it },
-                label = { Text("Paste TMDB API Key") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(firstFocus),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-            ) {
-                if (currentKey.isNotBlank()) {
-                    UniversalActionButton(
-                        label = "Clear",
-                        onClick = { onSave("") },
-                    )
-                }
-                UniversalActionButton(label = "Cancel", onClick = onDismiss)
-                UniversalActionButton(
-                    label = "Save Key",
-                    isPrimary = true,
-                    onClick = { onSave(apiKey.trim()) },
-                )
-            }
-        }
-    }
+private fun formatMinutesSeconds(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    return if (h > 0L) "${h}h ${m}m" else "${m}m"
 }

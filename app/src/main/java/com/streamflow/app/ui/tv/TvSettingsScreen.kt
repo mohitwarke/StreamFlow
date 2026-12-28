@@ -50,7 +50,6 @@ fun TvSettingsScreen(
     onCycleSubtitleScale: () -> Unit,
     onCycleSubtitleStyle: () -> Unit,
     onToggleAutoLaunchPlayer: () -> Unit,
-    onConfigureTmdbKey: () -> Unit,
     onRequestClearHistory: () -> Unit,
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
@@ -99,16 +98,6 @@ fun TvSettingsScreen(
                 onClick = onAddWebsite,
             )
         }
-        item(key = "setting-tmdb-key") {
-            TvSettingsRow(
-                title = "TMDB Discover API Key",
-                subtitle = "Stored locally only — powers 60 FPS native Trending, Movies, TV Shows & Search",
-                badgeText = if (preferences.hasTmdbApiKey) "Connected" else "Set Key",
-                isActiveBadge = preferences.hasTmdbApiKey,
-                onClick = onConfigureTmdbKey,
-            )
-        }
-
         item(key = "section-browser") {
             SettingsSectionHeader("Appearance & Browser Preferences")
         }

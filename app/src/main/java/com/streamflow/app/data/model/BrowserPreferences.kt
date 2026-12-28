@@ -68,7 +68,15 @@ data class BrowserPreferences(
     val subtitleStylePreset: SubtitleStylePreset = SubtitleStylePreset.WHITE_TRANSLUCENT,
     val autoLaunchNativePlayer: Boolean = true,
     val tmdbApiKey: String = "",
+    val disabledScraperIds: Set<String> = setOf(com.streamflow.app.integrations.scrapers.TORRENTIO_SCRAPER_ID),
+    val debridApiKeys: Map<String, String> = emptyMap(),
+    val preferredDebridProviderId: String = "",
+    val enabledPluginIds: Set<String> = emptySet(),
+    val pluginStateJson: String = "",
 ) {
     val hasTmdbApiKey: Boolean
         get() = tmdbApiKey.isNotBlank()
+
+    val hasDebridKey: Boolean
+        get() = debridApiKeys.values.any { it.isNotBlank() }
 }

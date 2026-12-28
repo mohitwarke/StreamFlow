@@ -25,7 +25,10 @@ interface PreferencesRepository {
     suspend fun setSubtitleStylePreset(preset: SubtitleStylePreset)
     suspend fun setAutoLaunchNativePlayer(enabled: Boolean)
     suspend fun setLowRenderMode(enabled: Boolean)
-    suspend fun setTmdbApiKey(apiKey: String)
+    suspend fun setScraperEnabled(scraperId: String, enabled: Boolean)
+    suspend fun setDebridApiKey(providerId: String, apiKey: String)
+    suspend fun setPreferredDebridProvider(providerId: String)
+    suspend fun setPluginEnabled(pluginId: String, enabled: Boolean)
 }
 
 class LocalPreferencesRepository(
@@ -82,7 +85,19 @@ class LocalPreferencesRepository(
         dataStore.setLowRenderMode(enabled)
     }
 
-    override suspend fun setTmdbApiKey(apiKey: String) {
-        dataStore.setTmdbApiKey(apiKey)
+    override suspend fun setScraperEnabled(scraperId: String, enabled: Boolean) {
+        dataStore.setScraperEnabled(scraperId, enabled)
+    }
+
+    override suspend fun setDebridApiKey(providerId: String, apiKey: String) {
+        dataStore.setDebridApiKey(providerId, apiKey)
+    }
+
+    override suspend fun setPreferredDebridProvider(providerId: String) {
+        dataStore.setPreferredDebridProvider(providerId)
+    }
+
+    override suspend fun setPluginEnabled(pluginId: String, enabled: Boolean) {
+        dataStore.setPluginEnabled(pluginId, enabled)
     }
 }

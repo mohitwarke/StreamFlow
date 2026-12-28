@@ -93,6 +93,13 @@ class StreamFlowViewModelTest {
         assertEquals(SubtitleTextScale.LARGE, prefs.subtitleTextScale)
         assertEquals(SubtitleStylePreset.YELLOW_BLACK, prefs.subtitleStylePreset)
 
+        viewModel.setScraperEnabled("streamflow-hdhub", false)
+        advanceUntilIdle()
+        assertTrue("streamflow-hdhub" in viewModel.uiState.value.preferences.disabledScraperIds)
+        viewModel.setScraperEnabled("streamflow-hdhub", true)
+        advanceUntilIdle()
+        assertFalse("streamflow-hdhub" in viewModel.uiState.value.preferences.disabledScraperIds)
+
         viewModel.savePlaybackProgress(site.id, "Movie A", "https://cinejoy.pk/a", null, 30_000L, 120_000L)
         advanceUntilIdle()
         assertEquals(1, viewModel.uiState.value.continueWatching.size)
@@ -263,7 +270,39 @@ private class FakePreferencesRepository : PreferencesRepository {
         prefs.value = prefs.value.copy(autoLaunchNativePlayer = enabled)
     }
 
-    override suspend fun setTmdbApiKey(apiKey: String) {
-        prefs.value = prefs.value.copy(tmdbApiKey = apiKey)
+    override suspend fun setScraperEnabled(scraperId: String, enabled: Boolean) {
+        val current = prefs.value.disabledScraperIds
+        val updated = if (enabled) current - scraperId else current + scraperId
+        prefs.value = prefs.value.copy(disabledScraperIds = updated)
+    }
+
+    override suspend fun setDebridApiKey(providerId: String, apiKey: String) {
+        val trimmed = apiKey.trim()
+        val updated = prefs.value.debridApiKeys.toMutableMap()
+        if (trimmed.isEmpty()) {
+            updated.remove(providerId)
+        } else {
+            updated[providerId] = trimmed
+        }
+        val preferred = prefs.value.preferredDebridProviderId.takeIf { id ->
+            id.isNotEmpty() && updated.containsKey(id)
+        } ?: updated.keys.firstOrNull().orEmpty()
+        prefs.value = prefs.value.copy(
+            debridApiKeys = updated,
+            preferredDebridProviderId = preferred,
+        )
+    }
+
+    override suspend fun setPreferredDebridProvider(providerId: String) {
+        if (prefs.value.debridApiKeys.containsKey(providerId)) {
+            prefs.value = prefs.value.copy(preferredDebridProviderId = providerId)
+        }
+    }
+
+    override suspend fun setPluginEnabled(pluginId: String, enabled: Boolean) {
+        val current = prefs.value.enabledPluginIds
+        prefs.value = prefs.value.copy(
+            enabledPluginIds = if (enabled) current + pluginId else current - pluginId,
+        )
     }
 }

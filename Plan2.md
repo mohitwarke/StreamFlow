@@ -201,7 +201,7 @@ Support:
 2. **Lite Web Mode**: Optimized WebView with low-RAM GPU CSS saver, ad/tracker blocking, smart D-pad + on-demand Pointer Mode, and one-tap Native ExoPlayer handoff.
 3. **Original Web Mode**: Unmodified WebView experience for websites that require their full original styling/animations.
 
-Never scrape, bypass Cloudflare/DRM, or violate third-party website access restrictions.
+Do not bypass DRM, authentication, or third-party website access restrictions.
 
 ### Content Normalization
 

@@ -1,5 +1,6 @@
 package com.streamflow.app.data.repository
 
+import com.streamflow.app.BuildConfig
 import com.streamflow.app.core.common.UrlValidationResult
 import com.streamflow.app.core.common.UrlValidator
 import com.streamflow.app.core.database.NativeSourceDao
@@ -7,6 +8,9 @@ import com.streamflow.app.core.database.NativeSourceEntity
 import com.streamflow.app.core.database.WatchlistDao
 import com.streamflow.app.core.database.toStreamContent
 import com.streamflow.app.core.database.toWatchlistEntity
+import com.streamflow.app.integrations.addons.AddonJsonParser
+import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
+import com.streamflow.app.integrations.addons.StremioAddonClient
 import com.streamflow.app.integrations.catalog.CatalogFeedType
 import com.streamflow.app.integrations.catalog.CatalogMerger
 import com.streamflow.app.integrations.catalog.CatalogProviderRegistry
@@ -14,20 +18,34 @@ import com.streamflow.app.integrations.catalog.VidSrcCatalogClient
 import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.ImdbIdParser
 import com.streamflow.app.integrations.core.StreamContent
+import com.streamflow.app.integrations.debrid.DebridConfig
 import com.streamflow.app.integrations.imdb.ImdbCatalogRepository
 import com.streamflow.app.integrations.imdb.ImdbCatalogSearchClient
+import com.streamflow.app.integrations.plugins.PluginManager
 import com.streamflow.app.integrations.providers.M3uPlaylistParser
 import com.streamflow.app.integrations.providers.OpenCatalogSourceAdapter
+import com.streamflow.app.integrations.scrapers.NativeScrapers
+import com.streamflow.app.integrations.scrapers.ScrapeRequest
+import com.streamflow.app.integrations.scrapers.ScraperProviderInfo
 import com.streamflow.app.integrations.providers.TmdbCatalogClient
 import com.streamflow.app.integrations.providers.TmdbContentDetails
 import com.streamflow.app.integrations.providers.TmdbEpisodeDetails
+import com.streamflow.app.playback.PlaybackCompatibilityChecker
+import com.streamflow.app.playback.SourceResolutionUpdate
+import com.streamflow.app.playback.SourceResolver
+import com.streamflow.app.playback.StreamCandidateProvider
+import com.streamflow.app.playback.StreamFormat
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -35,11 +53,25 @@ data class NativeSourceInfo(
     val id: String,
     val name: String,
     val playlistUrl: String,
-)
+) {
+    val isAddon: Boolean get() = id.startsWith(ADDON_ID_PREFIX)
+    val isM3u: Boolean get() = !isAddon
+
+    companion object {
+        const val ADDON_ID_PREFIX = "addon-"
+    }
+}
 
 data class NativeCatalogLoadResult(
     val items: List<StreamContent>,
     val errorMessage: String? = null,
+)
+
+data class AddonProbeResult(
+    val sourceId: String,
+    val isHealthy: Boolean,
+    val message: String,
+    val latencyMs: Long,
 )
 
 interface NativeCatalogRepository {
@@ -50,8 +82,27 @@ interface NativeCatalogRepository {
     suspend fun fetchTrailerUrl(tmdbApiKey: String, tmdbId: Int, contentType: ContentType): String?
     suspend fun fetchContentDetails(tmdbApiKey: String, content: StreamContent): TmdbContentDetails?
     suspend fun fetchSeasonEpisodes(tmdbApiKey: String, tmdbId: Int, seasonNumber: Int): List<TmdbEpisodeDetails>
+    fun scraperProviders(): List<ScraperProviderInfo> = emptyList()
+    suspend fun validateDebridKey(providerId: String, apiKey: String): Boolean = false
+    fun resolveStreams(
+        content: StreamContent,
+        sources: List<NativeSourceInfo>,
+        season: Int = 1,
+        episode: Int = 1,
+        disabledScraperIds: Set<String> = emptySet(),
+        debridConfig: DebridConfig = DebridConfig.NONE,
+        enabledPluginIds: Set<String> = emptySet(),
+    ): Flow<SourceResolutionUpdate> = flowOf(SourceResolutionUpdate())
+    suspend fun probeAddon(source: NativeSourceInfo): AddonProbeResult = AddonProbeResult(
+        sourceId = source.id,
+        isHealthy = false,
+        message = "Not supported",
+        latencyMs = 0L,
+    )
     suspend fun toggleWatchlist(item: StreamContent, currentlyInWatchlist: Boolean)
     suspend fun addM3uSource(name: String, rawUrl: String): Result<NativeSourceInfo>
+    suspend fun addAddonSource(name: String, rawManifestUrl: String): Result<NativeSourceInfo> =
+        Result.failure(UnsupportedOperationException("Addons not supported"))
     suspend fun deleteNativeSource(id: String)
 }
 
@@ -59,11 +110,21 @@ class LocalNativeCatalogRepository(
     private val watchlistDao: WatchlistDao,
     private val nativeSourceDao: NativeSourceDao,
     private val openAdapter: OpenCatalogSourceAdapter = OpenCatalogSourceAdapter(),
+    private val addonClient: StremioAddonClient = StremioAddonClient(),
+    private val nativeScrapers: NativeScrapers = NativeScrapers(),
+    private val pluginManager: PluginManager? = null,
+    private val sourceResolver: SourceResolver = SourceResolver(
+        maxConcurrency = LocalNativeCatalogRepository.SCRAPER_CONCURRENCY,
+    ),
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) : NativeCatalogRepository {
 
     @Volatile
-    private var latestTmdbApiKey: String = ""
+    private var latestTmdbApiKey: String = BuildConfig.TMDB_API_KEY
+
+    init {
+        com.streamflow.app.integrations.scrapers.ScraperHttp.tmdbApiKeyProvider = { latestTmdbApiKey }
+    }
 
     private val vidSrcClient = VidSrcCatalogClient(
         tmdbApiKeyProvider = { latestTmdbApiKey },
@@ -88,51 +149,199 @@ class LocalNativeCatalogRepository(
     override suspend fun loadCatalog(
         sources: List<NativeSourceInfo>,
         tmdbApiKey: String,
-    ): NativeCatalogLoadResult {
+    ): NativeCatalogLoadResult = coroutineScope {
         latestTmdbApiKey = tmdbApiKey.trim()
-        val tmdbItems = mutableListOf<StreamContent>()
-        var tmdbError: String? = null
-        if (latestTmdbApiKey.isNotEmpty()) {
-            val tmdbResult = TmdbCatalogClient.fetchDiscoverRows(latestTmdbApiKey)
-            tmdbItems.addAll(tmdbResult.items)
-            tmdbError = tmdbResult.errorMessage
+
+        val tmdbDeferred = async {
+            if (latestTmdbApiKey.isNotEmpty()) {
+                try {
+                    TmdbCatalogClient.fetchDiscoverRows(latestTmdbApiKey)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
+        }
+        val vidSrcDeferred = async {
+            runCatching {
+                catalogRegistry.fetchAllFeeds(
+                    feeds = listOf(
+                        CatalogFeedType.LATEST_MOVIES,
+                        CatalogFeedType.RECENTLY_ADDED_MOVIES,
+                        CatalogFeedType.LATEST_TV,
+                        CatalogFeedType.LATEST_EPISODES,
+                    ),
+                    page = 1,
+                )
+            }.getOrDefault(emptyList())
+        }
+        val imdbDeferred = async {
+            runCatching { imdbRepository.getTopRated(page = 1).items }.getOrDefault(emptyList())
+        }
+        val openDeferred = async {
+            openAdapter.getMovies().getOrDefault(emptyList())
+        }
+        val m3uDeferred = async {
+            val m3uItems = mutableListOf<StreamContent>()
+            for (source in sources.filter { it.isM3u }) {
+                try {
+                    val playlistText = fetchM3uTextBounded(source.playlistUrl) ?: continue
+                    m3uItems.addAll(
+                        M3uPlaylistParser.parse(
+                            rawContent = playlistText,
+                            sourceId = source.id,
+                            sourceName = source.name,
+                        ),
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
+                }
+            }
+            m3uItems
+        }
+        val addonDeferred = async {
+            val addonItems = mutableListOf<StreamContent>()
+            for (source in sources.filter { it.isAddon }) {
+                try {
+                    val manifest = addonClient.fetchManifest(source.playlistUrl).getOrNull() ?: continue
+                    for (catalog in manifest.catalogs.take(MAX_CATALOGS_PER_ADDON)) {
+                        addonItems.addAll(addonClient.fetchCatalog(manifest, catalog))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
+                }
+            }
+            addonItems
         }
 
-        // VidSrc feeds are fetched independently; failure does not block TMDB or Open Cinema.
-        val vidSrcItems = runCatching {
-            catalogRegistry.fetchAllFeeds(
-                feeds = listOf(
-                    CatalogFeedType.LATEST_MOVIES,
-                    CatalogFeedType.RECENTLY_ADDED_MOVIES,
-                    CatalogFeedType.LATEST_TV,
-                    CatalogFeedType.LATEST_EPISODES,
-                ),
-                page = 1,
-            )
-        }.getOrDefault(emptyList())
-
-        val imdbTop = runCatching { imdbRepository.getTopRated(page = 1).items }.getOrDefault(emptyList())
-        val openItems = openAdapter.getMovies().getOrDefault(emptyList())
-        val m3uItems = mutableListOf<StreamContent>()
-        for (source in sources) {
-            val playlistText = fetchM3uTextBounded(source.playlistUrl) ?: continue
-            m3uItems.addAll(
-                M3uPlaylistParser.parse(
-                    rawContent = playlistText,
-                    sourceId = source.id,
-                    sourceName = source.name,
-                ),
-            )
-        }
-
+        val tmdbResult = tmdbDeferred.await()
         val merged = CatalogMerger.mergeByCategory(
-            tmdbItems,
-            vidSrcItems,
-            imdbTop,
-            openItems,
-            m3uItems,
+            tmdbResult?.items.orEmpty(),
+            addonDeferred.await(),
+            vidSrcDeferred.await(),
+            imdbDeferred.await(),
+            openDeferred.await(),
+            m3uDeferred.await(),
         )
-        return NativeCatalogLoadResult(items = merged, errorMessage = tmdbError)
+        NativeCatalogLoadResult(items = merged, errorMessage = tmdbResult?.errorMessage)
+    }
+
+    override fun scraperProviders(): List<ScraperProviderInfo> = nativeScrapers.providerInfos()
+
+    override suspend fun validateDebridKey(providerId: String, apiKey: String): Boolean =
+        nativeScrapers.validateDebridKey(providerId, apiKey)
+
+    override fun resolveStreams(
+        content: StreamContent,
+        sources: List<NativeSourceInfo>,
+        season: Int,
+        episode: Int,
+        disabledScraperIds: Set<String>,
+        debridConfig: DebridConfig,
+        enabledPluginIds: Set<String>,
+    ): Flow<SourceResolutionUpdate> {
+        val providers = mutableListOf<StreamCandidateProvider>()
+
+        val directUrl = content.streamUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (directUrl != null && PlaybackCompatibilityChecker.isNativePlaybackCompatible(directUrl)) {
+            val format = PlaybackCompatibilityChecker.classifyFormat(directUrl)
+            providers.add(
+                object : StreamCandidateProvider {
+                    override val providerId: String = content.sourceId
+                    override val displayName: String = content.sourceName
+                    override val budgetMs: Long = 1_500L
+                    override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> = listOf(
+                        ResolvedStreamCandidate(
+                            id = "direct-${content.id}",
+                            sourceId = content.sourceId,
+                            sourceName = content.sourceName,
+                            title = "${content.sourceName} Direct",
+                            subtitle = content.category,
+                            url = directUrl,
+                            formatLabel = when (format) {
+                                StreamFormat.HLS -> "HLS"
+                                StreamFormat.DASH -> "DASH"
+                                StreamFormat.MP4 -> "MP4"
+                                StreamFormat.WEBM -> "WebM"
+                                StreamFormat.MKV -> "MKV"
+                                else -> "Direct"
+                            },
+                            priorityScore = 60,
+                        ),
+                    )
+                },
+            )
+        }
+
+        for (source in sources.filter { it.isAddon }) {
+            providers.add(
+                object : StreamCandidateProvider {
+                    override val providerId: String = source.id
+                    override val displayName: String = source.name
+                    override val budgetMs: Long = 8_000L
+                    override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> {
+                        val manifest = addonClient.fetchManifest(source.playlistUrl).getOrNull()
+                            ?: return emptyList()
+                        return addonClient.fetchStreams(manifest, content, season, episode)
+                    }
+                },
+            )
+        }
+
+        if (content.contentType != ContentType.LIVE_CHANNEL) {
+            val enabledScraperIds = nativeScrapers.providers
+                .map { it.id }
+                .filterNot { it in disabledScraperIds }
+                .toSet()
+            val requestProvider: suspend () -> ScrapeRequest? = { resolveScrapeRequest(content, season, episode) }
+            providers.addAll(
+                nativeScrapers.candidateProviders(
+                    enabledIds = enabledScraperIds,
+                    debridConfig = debridConfig,
+                    requestProvider = requestProvider,
+                ),
+            )
+            providers.addAll(
+                pluginManager?.candidateProviders(
+                    enabledPluginIds = enabledPluginIds,
+                    requestProvider = requestProvider,
+                ).orEmpty(),
+            )
+        }
+
+        return sourceResolver.resolve(providers)
+    }
+
+    private suspend fun resolveScrapeRequest(
+        content: StreamContent,
+        season: Int,
+        episode: Int,
+    ): ScrapeRequest? {
+        val isMovie = content.contentType == ContentType.MOVIE
+        val isSeries = content.contentType == ContentType.SERIES || content.contentType == ContentType.EPISODE
+        if (!isMovie && !isSeries) return null
+        val tmdbId = content.tmdbId?.takeIf { it > 0 }?.toString()
+            ?: content.imdbId?.let { imdb ->
+                val key = latestTmdbApiKey
+                if (key.isBlank()) null else TmdbCatalogClient.findByImdbId(key, imdb)?.tmdbId?.takeIf { it > 0 }
+            }?.toString()
+            ?: return null
+        return ScrapeRequest(
+            tmdbId = tmdbId,
+            mediaType = if (isMovie) "movie" else "tv",
+            season = season.coerceAtLeast(1),
+            episode = episode.coerceAtLeast(1),
+            title = content.title.trim(),
+            year = content.releaseYear?.takeIf { it > 0 },
+            imdbId = content.imdbId?.trim().orEmpty(),
+        )
     }
 
     override suspend fun searchTmdb(query: String, tmdbApiKey: String): List<StreamContent> {
@@ -243,6 +452,53 @@ class LocalNativeCatalogRepository(
         return Result.success(info)
     }
 
+    override suspend fun addAddonSource(name: String, rawManifestUrl: String): Result<NativeSourceInfo> {
+        val normalized = AddonJsonParser.normalizeManifestUrl(rawManifestUrl)
+            ?: return Result.failure(IllegalArgumentException("Enter a valid http:// or https:// addon manifest URL."))
+        val manifestResult = addonClient.fetchManifest(normalized, forceRefresh = true)
+        val manifest = manifestResult.getOrElse { return Result.failure(it) }
+        val resolvedName = name.trim().ifEmpty { manifest.name }
+        val info = NativeSourceInfo(
+            id = "${NativeSourceInfo.ADDON_ID_PREFIX}${UUID.randomUUID()}",
+            name = resolvedName,
+            playlistUrl = manifest.manifestUrl,
+        )
+        nativeSourceDao.upsert(
+            NativeSourceEntity(
+                id = info.id,
+                name = info.name,
+                playlistUrl = info.playlistUrl,
+                addedAt = clock(),
+            ),
+        )
+        return Result.success(info)
+    }
+
+    override suspend fun probeAddon(source: NativeSourceInfo): AddonProbeResult {
+        val startMs = clock()
+        val result = addonClient.fetchManifest(source.playlistUrl, forceRefresh = true)
+        val elapsed = (clock() - startMs).coerceAtLeast(0L)
+        return result.fold(
+            onSuccess = { manifest ->
+                val caps = manifest.resources.ifEmpty { setOf("unknown") }.joinToString(" · ")
+                AddonProbeResult(
+                    sourceId = source.id,
+                    isHealthy = true,
+                    message = "v${manifest.version.ifBlank { "1" }} • $caps (${elapsed}ms)",
+                    latencyMs = elapsed,
+                )
+            },
+            onFailure = { err ->
+                AddonProbeResult(
+                    sourceId = source.id,
+                    isHealthy = false,
+                    message = err.message ?: "Unreachable",
+                    latencyMs = elapsed,
+                )
+            },
+        )
+    }
+
     override suspend fun deleteNativeSource(id: String) {
         nativeSourceDao.deleteById(id)
     }
@@ -271,6 +527,8 @@ class LocalNativeCatalogRepository(
                 }
             }
             sb.toString()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         } finally {
@@ -280,5 +538,7 @@ class LocalNativeCatalogRepository(
 
     companion object {
         private const val MAX_PLAYLIST_CHARS = 750_000
+        private const val MAX_CATALOGS_PER_ADDON = 2
+        const val SCRAPER_CONCURRENCY = 16
     }
 }

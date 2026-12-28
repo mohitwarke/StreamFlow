@@ -8,6 +8,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -149,6 +150,8 @@ class VidSrcCatalogClient(
             }
             val body = BufferedReader(InputStreamReader(connection.inputStream)).use { it.readText() }
             body to null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             null to "VidSrc feed unavailable (${e.javaClass.simpleName})"
         } finally {
