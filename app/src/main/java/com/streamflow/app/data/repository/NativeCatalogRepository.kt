@@ -79,6 +79,7 @@ interface NativeCatalogRepository {
     fun observeNativeSources(): Flow<List<NativeSourceInfo>>
     suspend fun loadCatalog(sources: List<NativeSourceInfo>, tmdbApiKey: String = ""): NativeCatalogLoadResult
     suspend fun searchTmdb(query: String, tmdbApiKey: String): List<StreamContent>
+    suspend fun fetchCategoryCatalog(tmdbApiKey: String, categoryName: String): List<StreamContent> = emptyList()
     suspend fun fetchTrailerUrl(tmdbApiKey: String, tmdbId: Int, contentType: ContentType): String?
     suspend fun fetchContentDetails(tmdbApiKey: String, content: StreamContent): TmdbContentDetails?
     suspend fun fetchSeasonEpisodes(tmdbApiKey: String, tmdbId: Int, seasonNumber: Int): List<TmdbEpisodeDetails>
@@ -223,14 +224,21 @@ class LocalNativeCatalogRepository(
         }
 
         val tmdbResult = tmdbDeferred.await()
-        val merged = CatalogMerger.mergeByCategory(
-            tmdbResult?.items.orEmpty(),
-            addonDeferred.await(),
-            vidSrcDeferred.await(),
-            imdbDeferred.await(),
-            openDeferred.await(),
-            m3uDeferred.await(),
-        )
+        val addonItems = addonDeferred.await()
+        val vidSrcItems = vidSrcDeferred.await()
+        val imdbItems = imdbDeferred.await()
+        val openItems = openDeferred.await()
+        val m3uItems = m3uDeferred.await()
+        val merged = withContext(Dispatchers.Default) {
+            CatalogMerger.mergeByCategory(
+                tmdbResult?.items.orEmpty(),
+                addonItems,
+                vidSrcItems,
+                imdbItems,
+                openItems,
+                m3uItems,
+            )
+        }
         NativeCatalogLoadResult(items = merged, errorMessage = tmdbResult?.errorMessage)
     }
 
@@ -433,6 +441,14 @@ class LocalNativeCatalogRepository(
             ?: return emptyList()
         return TmdbCatalogClient.fetchRelated(cleanKey, tmdbId, content.contentType)
             .filter { it.id != content.id && it.tmdbId != content.tmdbId }
+    }
+
+    override suspend fun fetchCategoryCatalog(tmdbApiKey: String, categoryName: String): List<StreamContent> {
+        val cleanKey = tmdbApiKey.trim().ifEmpty { BuildConfig.TMDB_API_KEY }
+        if (cleanKey.isEmpty()) return emptyList()
+        return runCatching {
+            TmdbCatalogClient.fetchCategoryCatalog(cleanKey, categoryName, pagesPerType = 2)
+        }.getOrDefault(emptyList())
     }
 
     override suspend fun toggleWatchlist(item: StreamContent, currentlyInWatchlist: Boolean) {

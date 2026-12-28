@@ -86,7 +86,43 @@ object TmdbCatalogClient {
     private const val API_BASE = "https://api.themoviedb.org/3"
     private const val POSTER_BASE = "https://image.tmdb.org/t/p/w342"
     private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w780"
-    private const val MAX_ITEMS_PER_ROW = 16
+    private const val MAX_ITEMS_PER_ROW = 20
+
+    private val movieGenreIdByCanonicalName: Map<String, Int> = mapOf(
+        "Action" to 28,
+        "Adventure" to 12,
+        "Animation" to 16,
+        "Comedy" to 35,
+        "Crime" to 80,
+        "Documentary" to 99,
+        "Drama" to 18,
+        "Family" to 10751,
+        "Fantasy" to 14,
+        "Horror" to 27,
+        "Mystery" to 9648,
+        "Romance" to 10749,
+        "Sci-Fi" to 878,
+        "Thriller" to 53,
+        "War" to 10752,
+        "Western" to 37,
+    )
+
+    private val tvGenreIdByCanonicalName: Map<String, Int> = mapOf(
+        "Action" to 10759,
+        "Adventure" to 10759,
+        "Animation" to 16,
+        "Anime" to 16,
+        "Comedy" to 35,
+        "Crime" to 80,
+        "Documentary" to 99,
+        "Drama" to 18,
+        "Family" to 10751,
+        "Fantasy" to 10765,
+        "Mystery" to 9648,
+        "Sci-Fi" to 10765,
+        "War" to 10768,
+        "Western" to 37,
+    )
 
     private val genreNamesById: Map<Int, String> = mapOf(
         28 to "Action",
@@ -123,29 +159,48 @@ object TmdbCatalogClient {
         if (cleanKey.isEmpty()) return@coroutineScope TmdbFetchResult(emptyList())
 
         val endpoints = listOf(
-            Triple("$API_BASE/trending/all/day?language=en-US", "Trending Today", null),
+            // Core trending & multi-page Movies
+            Triple("$API_BASE/trending/all/day?language=en-US&page=1", "Trending Today", null),
+            Triple("$API_BASE/trending/tv/day?language=en-US&page=1", "Trending TV Shows", ContentType.SERIES),
             Triple("$API_BASE/movie/now_playing?language=en-US&page=1", "Now Playing", ContentType.MOVIE),
             Triple("$API_BASE/movie/popular?language=en-US&page=1", "Popular Movies", ContentType.MOVIE),
+            Triple("$API_BASE/movie/popular?language=en-US&page=2", "Popular Movies", ContentType.MOVIE),
             Triple("$API_BASE/movie/top_rated?language=en-US&page=1", "Top Rated Movies", ContentType.MOVIE),
+            Triple("$API_BASE/movie/top_rated?language=en-US&page=2", "Top Rated Movies", ContentType.MOVIE),
+            // Core multi-page TV Series
             Triple("$API_BASE/tv/popular?language=en-US&page=1", "Popular TV Shows", ContentType.SERIES),
+            Triple("$API_BASE/tv/popular?language=en-US&page=2", "Popular TV Shows", ContentType.SERIES),
             Triple("$API_BASE/tv/top_rated?language=en-US&page=1", "Top Rated TV Shows", ContentType.SERIES),
+            Triple("$API_BASE/tv/top_rated?language=en-US&page=2", "Top Rated TV Shows", ContentType.SERIES),
+            // Movie genres
             Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=28&page=1", "Action & Adventure", ContentType.MOVIE),
             Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=878&page=1", "Sci-Fi & Fantasy", ContentType.MOVIE),
             Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=53&page=1", "Thriller & Mystery", ContentType.MOVIE),
+            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=80&page=1", "Crime Movies", ContentType.MOVIE),
+            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=18&page=1", "Drama Movies", ContentType.MOVIE),
             Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=35&page=1", "Comedy", ContentType.MOVIE),
-            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=16&page=1", "Anime & Animation", ContentType.SERIES),
+            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=27&page=1", "Horror Movies", ContentType.MOVIE),
+            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=10749&page=1", "Romance", ContentType.MOVIE),
+            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=10751&page=1", "Family Movies", ContentType.MOVIE),
             Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=99&page=1", "Documentaries", ContentType.MOVIE),
+            // TV Series genres
+            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=10759&page=1", "Action & Adventure TV", ContentType.SERIES),
+            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=10765&page=1", "Sci-Fi & Fantasy TV", ContentType.SERIES),
+            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=18&page=1", "Drama Series", ContentType.SERIES),
+            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=80&page=1", "Crime & Mystery TV", ContentType.SERIES),
+            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=35&page=1", "Comedy Series", ContentType.SERIES),
+            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=16&page=1", "Anime & Animation", ContentType.SERIES),
         )
 
-        // Probe the first row first so a 401/DNS failure returns fast without stalling on 11 timeouts.
+        // Probe the first row first so a 401/DNS failure returns fast without stalling on many timeouts.
         val (firstUrl, firstCat, firstType) = endpoints.first()
         val firstResp = fetchEndpoint(firstUrl, cleanKey, firstCat, firstType)
         if (firstResp.items.isEmpty() && firstResp.errorMessage != null) {
             return@coroutineScope TmdbFetchResult(emptyList(), firstResp.errorMessage)
         }
 
-        // Bounded concurrency (max 4 in flight) keeps 2 GB RAM Android TVs smooth and fast.
-        val semaphore = Semaphore(4)
+        // Bounded concurrency keeps 2 GB RAM Android TVs smooth while filling every category.
+        val semaphore = Semaphore(6)
         val rest = endpoints.drop(1).map { (endpoint, category, forcedType) ->
             async {
                 semaphore.withPermit {
@@ -163,6 +218,45 @@ object TmdbCatalogClient {
             items = allItems,
             errorMessage = if (allItems.isEmpty()) firstError else null,
         )
+    }
+
+    /**
+     * Fetches multiple pages of BOTH movies and TV series for a canonical Discover category
+     * so clicking any genre tile populates a rich, deep catalog instead of only the home subset.
+     */
+    suspend fun fetchCategoryCatalog(
+        apiKey: String,
+        categoryName: String,
+        pagesPerType: Int = 2,
+    ): List<StreamContent> = coroutineScope {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return@coroutineScope emptyList()
+        val movieGenre = movieGenreIdByCanonicalName[categoryName]
+        val tvGenre = tvGenreIdByCanonicalName[categoryName]
+        if (movieGenre == null && tvGenre == null) return@coroutineScope emptyList()
+
+        val requests = buildList {
+            val safePages = pagesPerType.coerceIn(1, 3)
+            if (movieGenre != null) {
+                for (page in 1..safePages) {
+                    add(Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=$movieGenre&page=$page", categoryName, ContentType.MOVIE))
+                }
+            }
+            if (tvGenre != null) {
+                for (page in 1..safePages) {
+                    add(Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=$tvGenre&page=$page", categoryName, ContentType.SERIES))
+                }
+            }
+        }
+
+        val semaphore = Semaphore(4)
+        requests.map { (url, cat, type) ->
+            async {
+                semaphore.withPermit {
+                    fetchEndpoint(url, cleanKey, cat, type).items
+                }
+            }
+        }.awaitAll().flatten().distinctBy { it.id }
     }
 
     suspend fun searchMulti(apiKey: String, query: String): List<StreamContent> {

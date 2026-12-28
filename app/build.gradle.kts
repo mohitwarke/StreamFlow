@@ -35,8 +35,8 @@ android {
         applicationId = "com.streamflow.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 36
-        versionName = "0.16.0"
+        versionCode = 39
+        versionName = "0.16.3"
 
         buildConfigField("String", "TMDB_API_KEY", "\"$tmdbApiKey\"")
 
@@ -83,6 +83,8 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/DEPENDENCIES"
+            excludes += "DebugProbesKt.bin"
         }
     }
 }

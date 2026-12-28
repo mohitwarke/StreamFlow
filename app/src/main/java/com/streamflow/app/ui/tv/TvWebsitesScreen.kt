@@ -11,14 +11,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,8 +43,25 @@ fun TvWebsitesScreen(
     onShowWebsiteOptions: (WebsiteItem) -> Unit,
     onAddWebsiteClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isOverlayCovered: Boolean = false,
 ) {
     var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastOpenedWebsiteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val cardFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    var wasOverlayCovered by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isOverlayCovered) {
+        if (isOverlayCovered) {
+            wasOverlayCovered = true
+        } else if (wasOverlayCovered) {
+            wasOverlayCovered = false
+            val target = lastOpenedWebsiteId?.let { cardFocusRequesters[it] } ?: return@LaunchedEffect
+            repeat(5) {
+                if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
+                delay(40L)
+            }
+        }
+    }
     val selectedCategory = selectedCategoryName?.let { name ->
         WebsiteCategory.entries.find { it.name == name }
     }
@@ -137,8 +159,17 @@ fun TvWebsitesScreen(
                         rowItems.forEach { website ->
                             TvWebsiteCard(
                                 website = website,
-                                onClick = { onOpenWebsite(website) },
-                                onLongClick = { onShowWebsiteOptions(website) },
+                                modifier = Modifier.focusRequester(
+                                    cardFocusRequesters.getOrPut(website.id) { FocusRequester() },
+                                ),
+                                onClick = {
+                                    lastOpenedWebsiteId = website.id
+                                    onOpenWebsite(website)
+                                },
+                                onLongClick = {
+                                    lastOpenedWebsiteId = website.id
+                                    onShowWebsiteOptions(website)
+                                },
                             )
                         }
                         if (rowIndex == streamingRows.lastIndex && rowItems.size < 3) {
@@ -171,8 +202,17 @@ fun TvWebsitesScreen(
                         rowItems.forEach { website ->
                             TvWebsiteCard(
                                 website = website,
-                                onClick = { onOpenWebsite(website) },
-                                onLongClick = { onShowWebsiteOptions(website) },
+                                modifier = Modifier.focusRequester(
+                                    cardFocusRequesters.getOrPut(website.id) { FocusRequester() },
+                                ),
+                                onClick = {
+                                    lastOpenedWebsiteId = website.id
+                                    onOpenWebsite(website)
+                                },
+                                onLongClick = {
+                                    lastOpenedWebsiteId = website.id
+                                    onShowWebsiteOptions(website)
+                                },
                             )
                         }
                     }
@@ -206,8 +246,17 @@ fun TvWebsitesScreen(
                     rowItems.forEach { website ->
                         TvWebsiteCard(
                             website = website,
-                            onClick = { onOpenWebsite(website) },
-                            onLongClick = { onShowWebsiteOptions(website) },
+                            modifier = Modifier.focusRequester(
+                                cardFocusRequesters.getOrPut(website.id) { FocusRequester() },
+                            ),
+                            onClick = {
+                                lastOpenedWebsiteId = website.id
+                                onOpenWebsite(website)
+                            },
+                            onLongClick = {
+                                lastOpenedWebsiteId = website.id
+                                onShowWebsiteOptions(website)
+                            },
                         )
                     }
                     if (rowIndex == rows.lastIndex && rowItems.size < 3) {

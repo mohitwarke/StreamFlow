@@ -20,16 +20,30 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LocalMovies
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SentimentVerySatisfied
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TheaterComedy
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -59,6 +73,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -76,6 +91,7 @@ import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.data.model.PlaybackProgress
 import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
+import com.streamflow.app.ui.components.OfflineStatusBanner
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.components.tvFocusEffect
@@ -109,6 +125,13 @@ fun NativeDiscoverScreen(
     onRefresh: () -> Unit,
     onSearchTmdb: suspend (String) -> List<StreamContent>,
     modifier: Modifier = Modifier,
+    isOnline: Boolean = true,
+    isOverlayCovered: Boolean = false,
+    searchHistory: List<String> = emptyList(),
+    onSaveSearchQuery: (String) -> Unit = {},
+    onRemoveSearchQuery: (String) -> Unit = {},
+    onClearSearchHistory: () -> Unit = {},
+    onLoadCategory: suspend (String) -> List<StreamContent> = { emptyList() },
     onAutoRefresh: () -> Unit = onRefresh,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -117,15 +140,22 @@ fun NativeDiscoverScreen(
     var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
     var tmdbSearchResults by remember { mutableStateOf<List<StreamContent>>(emptyList()) }
     var isSearchingTmdb by remember { mutableStateOf(false) }
+    var remoteCategoryItems by remember { mutableStateOf<List<StreamContent>>(emptyList()) }
+    var isLoadingCategory by remember { mutableStateOf(false) }
+    val categoryCache = remember { mutableMapOf<String, List<StreamContent>>() }
 
     val selectedFilter = DiscoverFilter.entries.find { it.name == selectedFilterName } ?: DiscoverFilter.ALL
     val formFactor = LocalDeviceFormFactor.current
     val isTv = formFactor == DeviceFormFactor.TV
 
+    val outerListState = rememberLazyListState()
     val initialFocusRequester = remember { FocusRequester() }
     val filterFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
-    var hasRequestedInitialFocus by remember { mutableStateOf(false) }
+    var hasRequestedInitialFocus by rememberSaveable { mutableStateOf(false) }
+    var lastFocusedItemKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val cardFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    var wasOverlayCovered by remember { mutableStateOf(false) }
 
     // Thumbnail sizes stay unchanged (142dp TV / 118dp mobile).
     val posterWidth: Dp = if (isTv) 142.dp else 118.dp
@@ -134,10 +164,28 @@ fun NativeDiscoverScreen(
     val posterWidthPx = with(density) { posterWidth.roundToPx() }
     val posterHeightPx = with(density) { posterHeight.roundToPx() }
 
-    // Keep TV focus on the Discover content from the very first frame (never on the sidebar rail).
+    // Keep TV focus on Discover on very first frame only (not when returning from Details/Player).
     LaunchedEffect(isTv) {
-        if (isTv) {
+        if (isTv && !hasRequestedInitialFocus && !isOverlayCovered) {
             runCatching { filterFocusRequester.requestFocus() }
+        }
+    }
+
+    // Restore focus directly to the exact movie/series/card the user opened when returning from Details/Player.
+    LaunchedEffect(isTv, isOverlayCovered) {
+        if (isOverlayCovered) {
+            wasOverlayCovered = true
+        } else if (wasOverlayCovered) {
+            wasOverlayCovered = false
+            if (isTv) {
+                val targetRequester = lastFocusedItemKey?.let { cardFocusRequesters[it] }
+                if (targetRequester != null) {
+                    repeat(5) {
+                        if (runCatching { targetRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+                        delay(40L)
+                    }
+                }
+            }
         }
     }
 
@@ -190,7 +238,7 @@ fun NativeDiscoverScreen(
         }
         isSearchingTmdb = true
         try {
-            delay(450L)
+            delay(350L)
             tmdbSearchResults = onSearchTmdb(q)
         } catch (e: CancellationException) {
             throw e
@@ -198,6 +246,41 @@ fun NativeDiscoverScreen(
             tmdbSearchResults = emptyList()
         } finally {
             isSearchingTmdb = false
+        }
+    }
+
+    // Fetch deep multi-page TMDB Movie + TV results whenever a user selects a Category tile.
+    LaunchedEffect(selectedCategoryName, hasTmdbKey, isOnline) {
+        val cat = selectedCategoryName
+        if (cat == null) {
+            remoteCategoryItems = emptyList()
+            isLoadingCategory = false
+            return@LaunchedEffect
+        }
+        val cached = categoryCache[cat]
+        if (cached != null && cached.isNotEmpty()) {
+            remoteCategoryItems = cached
+            isLoadingCategory = false
+            return@LaunchedEffect
+        }
+        if (!hasTmdbKey || !isOnline) {
+            remoteCategoryItems = emptyList()
+            isLoadingCategory = false
+            return@LaunchedEffect
+        }
+        isLoadingCategory = true
+        try {
+            val loaded = onLoadCategory(cat)
+            if (loaded.isNotEmpty()) {
+                categoryCache[cat] = loaded
+            }
+            remoteCategoryItems = loaded
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            remoteCategoryItems = emptyList()
+        } finally {
+            isLoadingCategory = false
         }
     }
 
@@ -212,14 +295,23 @@ fun NativeDiscoverScreen(
         val counts = mutableMapOf<String, Int>()
         catalog.forEach { item ->
             if (item.category in hidden) return@forEach
-            homeGenreTags(item).forEach { tag ->
+            (genreTagsById[item.id] ?: emptySet()).forEach { tag ->
                 counts[tag] = (counts[tag] ?: 0) + 1
             }
         }
-        CanonicalHomeGenres.filter { (counts[it] ?: 0) > 0 }
+        CanonicalHomeGenres.filter { (counts[it] ?: 0) > 0 || hasTmdbKey }
     }
 
-    val filteredItems = remember(catalog, watchlist, tmdbSearchResults, searchQuery, selectedFilter, selectedCategoryName, genreTagsById) {
+    val filteredItems = remember(
+        catalog,
+        watchlist,
+        tmdbSearchResults,
+        remoteCategoryItems,
+        searchQuery,
+        selectedFilter,
+        selectedCategoryName,
+        genreTagsById,
+    ) {
         val q = searchQuery.trim()
         val showAdaptiveTestStreams = q.contains("test", ignoreCase = true) ||
             q.contains("adaptive", ignoreCase = true) ||
@@ -266,12 +358,40 @@ fun NativeDiscoverScreen(
             localMatches
         }
         if (selectedCategoryName != null && q.isEmpty()) {
-            combined.filter { item ->
+            val remoteFiltered = when (selectedFilter) {
+                DiscoverFilter.MOVIES -> remoteCategoryItems.filter { it.contentType == ContentType.MOVIE }
+                DiscoverFilter.SERIES -> remoteCategoryItems.filter {
+                    it.contentType == ContentType.SERIES || it.contentType == ContentType.EPISODE
+                }
+                DiscoverFilter.WATCHLIST -> emptyList()
+                DiscoverFilter.LIVE -> emptyList()
+                DiscoverFilter.ALL -> remoteCategoryItems
+            }
+            val localInCategory = combined.filter { item ->
                 val tags = genreTagsById[item.id] ?: homeGenreTags(item)
                 selectedCategoryName in tags
             }
+            (remoteFiltered + localInCategory).distinctBy { item ->
+                item.tmdbId?.takeIf { it > 0 }?.let { "${item.contentType.name}-$it" } ?: item.id
+            }
+        } else if (q.isNotEmpty()) {
+            combined.distinctBy { item ->
+                item.tmdbId?.takeIf { it > 0 }?.let { "${item.contentType.name}-$it" } ?: item.id
+            }
         } else {
+            // Keep full multi-row Movies & TV Shows shelves rich; NativePosterCarousel deduplicates per shelf.
             combined
+        }
+    }
+
+    val searchSuggestions = remember(searchQuery, filteredItems, tmdbSearchResults) {
+        val q = searchQuery.trim()
+        if (q.length < 2) {
+            emptyList()
+        } else {
+            (tmdbSearchResults + filteredItems)
+                .distinctBy { it.tmdbId?.takeIf { id -> id > 0 }?.let { id -> "${it.contentType.name}-$id" } ?: it.id }
+                .take(6)
         }
     }
 
@@ -280,7 +400,9 @@ fun NativeDiscoverScreen(
         if (selectedCategory != null && searchQuery.isBlank()) {
             if (filteredItems.isEmpty()) emptyList() else listOf(selectedCategory to filteredItems)
         } else {
-            filteredItems.groupBy { it.category }.map { it.key to it.value }
+            filteredItems
+                .groupBy { it.category.ifBlank { "Featured" } }
+                .map { it.key to it.value }
         }
     }
 
@@ -309,15 +431,16 @@ fun NativeDiscoverScreen(
     val hasTmdbItems = remember(catalog) { catalog.any { it.sourceId == "tmdb" } }
     val showSkeleton = (isLoading && catalog.isEmpty()) || isSearchingTmdb
 
-    // Once catalog rows render, hand TV focus to the first poster card.
-    LaunchedEffect(isTv, showSkeleton, groupedCategories.isNotEmpty()) {
-        if (isTv && !hasRequestedInitialFocus && !showSkeleton && groupedCategories.isNotEmpty()) {
+    // Once catalog rows render on first launch, hand TV focus to the first poster card.
+    LaunchedEffect(isTv, showSkeleton, groupedCategories.isNotEmpty(), isOverlayCovered) {
+        if (isTv && !isOverlayCovered && !hasRequestedInitialFocus && !showSkeleton && groupedCategories.isNotEmpty()) {
             hasRequestedInitialFocus = true
             runCatching { initialFocusRequester.requestFocus() }
         }
     }
 
     LazyColumn(
+        state = outerListState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = if (isTv) 40.dp else 28.dp),
         verticalArrangement = Arrangement.spacedBy(if (isTv) 22.dp else 18.dp),
@@ -361,16 +484,39 @@ fun NativeDiscoverScreen(
         }
 
         if (showSearch) {
-            item(key = "discover-search-field") {
-                SearchField(
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    focusRequester = searchFocusRequester,
-                )
+            item(key = "discover-search-field", contentType = "search") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SearchField(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        onSubmit = { onSaveSearchQuery(searchQuery) },
+                        focusRequester = searchFocusRequester,
+                    )
+
+                    if (searchQuery.isBlank() && searchHistory.isNotEmpty()) {
+                        SearchHistoryStrip(
+                            history = searchHistory,
+                            onSelectQuery = { past ->
+                                searchQuery = past
+                                onSaveSearchQuery(past)
+                            },
+                            onRemoveQuery = onRemoveSearchQuery,
+                            onClearAll = onClearSearchHistory,
+                        )
+                    } else if (searchSuggestions.isNotEmpty()) {
+                        SearchSuggestionsPanel(
+                            suggestions = searchSuggestions,
+                            onSelectSuggestion = { item ->
+                                onSaveSearchQuery(searchQuery.ifBlank { item.title })
+                                onSelectContent(item)
+                            },
+                        )
+                    }
+                }
             }
         }
 
-        item(key = "discover-filters") {
+        item(key = "discover-filters", contentType = "filters") {
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -378,7 +524,11 @@ fun NativeDiscoverScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(horizontal = if (isTv) 2.dp else 0.dp, vertical = 2.dp),
             ) {
-                items(DiscoverFilter.entries, key = { it.name }) { filter ->
+                items(
+                    items = DiscoverFilter.entries,
+                    key = { it.name },
+                    contentType = { "filter-pill" },
+                ) { filter ->
                     val label = if (filter == DiscoverFilter.WATCHLIST && watchlist.isNotEmpty()) {
                         "${filter.label} (${watchlist.size})"
                     } else {
@@ -398,43 +548,14 @@ fun NativeDiscoverScreen(
             }
         }
 
-        if (searchQuery.isBlank() && availableGenres.isNotEmpty()) {
-            item(key = "discover-categories") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Categories",
-                        style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
-                    )
-                    LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRestorer(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = if (isTv) 2.dp else 0.dp, vertical = 2.dp),
-                    ) {
-                        item(key = "category-chip-all") {
-                            DiscoverFilterPill(
-                                label = "All",
-                                selected = selectedCategoryName == null,
-                                onClick = { selectedCategoryName = null },
-                            )
-                        }
-                        items(availableGenres, key = { "category-chip-$it" }) { category ->
-                            DiscoverFilterPill(
-                                label = category,
-                                selected = selectedCategoryName == category,
-                                onClick = {
-                                    selectedCategoryName = if (selectedCategoryName == category) null else category
-                                },
-                            )
-                        }
-                    }
-                }
+        if (!isOnline) {
+            item(key = "discover-offline-banner", contentType = "banner") {
+                OfflineStatusBanner()
             }
         }
 
-        if (!catalogError.isNullOrBlank()) {
-            item(key = "discover-error-banner") {
+        if (!catalogError.isNullOrBlank() && isOnline) {
+            item(key = "discover-error-banner", contentType = "banner") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -461,24 +582,36 @@ fun NativeDiscoverScreen(
             }
         }
 
-        if (showSkeleton) {
-            item(key = "discover-skeleton") {
+        if (showSkeleton || (isLoadingCategory && filteredItems.isEmpty())) {
+            item(key = "discover-skeleton", contentType = "skeleton") {
                 DiscoverSkeleton(isTv = isTv, posterWidth = posterWidth)
             }
         } else {
+            val showCategoriesShelf = searchQuery.isBlank() && availableGenres.isNotEmpty()
+            var sectionsRendered = 0
+            var categoriesInserted = false
+
             if (selectedFilter == DiscoverFilter.ALL && searchQuery.isBlank() && selectedCategoryName == null && continueWatching.isNotEmpty()) {
-                item(key = "discover-continue-watching") {
+                sectionsRendered++
+                item(key = "discover-continue-watching", contentType = "cw-row") {
                     ContinueWatchingRow(
                         items = continueWatching,
                         isTv = isTv,
-                        onResume = onResumeContinueWatching,
+                        focusRequesterForKey = { key ->
+                            cardFocusRequesters.getOrPut(key) { FocusRequester() }
+                        },
+                        onResume = { progress ->
+                            lastFocusedItemKey = "cw-${progress.mediaKey}"
+                            onResumeContinueWatching(progress)
+                        },
                         onRemove = onRemoveContinueWatching,
                     )
                 }
             }
 
             if (selectedFilter == DiscoverFilter.ALL && searchQuery.isBlank() && selectedCategoryName == null && watchlist.isNotEmpty()) {
-                item(key = "discover-watchlist-row") {
+                sectionsRendered++
+                item(key = "discover-watchlist-row", contentType = "carousel") {
                     NativePosterCarousel(
                         title = "Watchlist",
                         items = watchlist,
@@ -488,16 +621,56 @@ fun NativeDiscoverScreen(
                         posterHeightPx = posterHeightPx,
                         ranked = false,
                         firstItemFocusRequester = null,
-                        onSelectContent = onSelectContent,
+                        focusRequesterForKey = { key ->
+                            cardFocusRequesters.getOrPut(key) { FocusRequester() }
+                        },
+                        onSelectContent = { item ->
+                            lastFocusedItemKey = "Watchlist-${item.id}"
+                            onSelectContent(item)
+                        },
+                    )
+                }
+                if (showCategoriesShelf && sectionsRendered >= 2 && !categoriesInserted && selectedCategoryName == null) {
+                    categoriesInserted = true
+                    item(key = "discover-categories", contentType = "categories") {
+                        CategoriesShelf(
+                            genres = availableGenres,
+                            selectedCategory = selectedCategoryName,
+                            isLoading = isLoadingCategory,
+                            isTv = isTv,
+                            onSelectCategory = { category ->
+                                selectedCategoryName = if (selectedCategoryName == category) null else category
+                            },
+                            onClear = { selectedCategoryName = null },
+                        )
+                    }
+                }
+            }
+
+            // When filtering by a single category, show Categories cleanly at the top so switching genres is effortless.
+            if (showCategoriesShelf && selectedCategoryName != null && !categoriesInserted) {
+                categoriesInserted = true
+                item(key = "discover-categories", contentType = "categories") {
+                    CategoriesShelf(
+                        genres = availableGenres,
+                        selectedCategory = selectedCategoryName,
+                        isLoading = isLoadingCategory,
+                        isTv = isTv,
+                        onSelectCategory = { category ->
+                            selectedCategoryName = if (selectedCategoryName == category) null else category
+                        },
+                        onClear = { selectedCategoryName = null },
                     )
                 }
             }
 
             if (groupedCategories.isEmpty()) {
-                item(key = "discover-empty") {
+                item(key = "discover-empty", contentType = "empty") {
                     Text(
                         text = if (selectedFilter == DiscoverFilter.WATCHLIST) {
                             "Your watchlist is empty. Open any title to save it here."
+                        } else if (!isOnline) {
+                            "Catalog is offline right now — cached items will appear once reconnected."
                         } else {
                             "No matching titles found."
                         },
@@ -508,9 +681,14 @@ fun NativeDiscoverScreen(
                 }
             } else {
                 groupedCategories.forEachIndexed { idx, (categoryTitle, itemsInGroup) ->
-                    item(key = "cat-$categoryTitle") {
+                    sectionsRendered++
+                    item(key = "cat-$categoryTitle", contentType = "carousel") {
                         NativePosterCarousel(
-                            title = categoryTitle,
+                            title = if (selectedCategoryName == categoryTitle && itemsInGroup.isNotEmpty()) {
+                                "$categoryTitle  •  ${itemsInGroup.size}"
+                            } else {
+                                categoryTitle
+                            },
                             items = itemsInGroup,
                             isTv = isTv,
                             posterWidth = posterWidth,
@@ -522,11 +700,34 @@ fun NativeDiscoverScreen(
                             } else {
                                 null
                             },
-                            onSelectContent = onSelectContent,
+                            focusRequesterForKey = { key ->
+                                cardFocusRequesters.getOrPut(key) { FocusRequester() }
+                            },
+                            onSelectContent = { item ->
+                                if (searchQuery.isNotBlank()) onSaveSearchQuery(searchQuery)
+                                lastFocusedItemKey = "$categoryTitle-${item.id}"
+                                onSelectContent(item)
+                            },
                         )
                     }
+                    if (showCategoriesShelf && sectionsRendered == 2 && !categoriesInserted) {
+                        categoriesInserted = true
+                        item(key = "discover-categories", contentType = "categories") {
+                            CategoriesShelf(
+                                genres = availableGenres,
+                                selectedCategory = selectedCategoryName,
+                                isLoading = isLoadingCategory,
+                                isTv = isTv,
+                                onSelectCategory = { category ->
+                                    selectedCategoryName = if (selectedCategoryName == category) null else category
+                                },
+                                onClear = { selectedCategoryName = null },
+                            )
+                        }
+                    }
                     if (idx == 0 && recommendedItems.size >= 4) {
-                        item(key = "discover-recommended") {
+                        sectionsRendered++
+                        item(key = "discover-recommended", contentType = "carousel") {
                             NativePosterCarousel(
                                 title = "Top Picks For You",
                                 items = recommendedItems,
@@ -536,10 +737,46 @@ fun NativeDiscoverScreen(
                                 posterHeightPx = posterHeightPx,
                                 ranked = true,
                                 firstItemFocusRequester = null,
-                                onSelectContent = onSelectContent,
+                                focusRequesterForKey = { key ->
+                                    cardFocusRequesters.getOrPut(key) { FocusRequester() }
+                                },
+                                onSelectContent = { item ->
+                                    lastFocusedItemKey = "Top Picks For You-${item.id}"
+                                    onSelectContent(item)
+                                },
                             )
                         }
+                        if (showCategoriesShelf && sectionsRendered == 2 && !categoriesInserted) {
+                            categoriesInserted = true
+                            item(key = "discover-categories", contentType = "categories") {
+                                CategoriesShelf(
+                                    genres = availableGenres,
+                                    selectedCategory = selectedCategoryName,
+                                    isLoading = isLoadingCategory,
+                                    isTv = isTv,
+                                    onSelectCategory = { category ->
+                                        selectedCategoryName = if (selectedCategoryName == category) null else category
+                                    },
+                                    onClear = { selectedCategoryName = null },
+                                )
+                            }
+                        }
                     }
+                }
+            }
+
+            if (showCategoriesShelf && !categoriesInserted) {
+                item(key = "discover-categories", contentType = "categories") {
+                    CategoriesShelf(
+                        genres = availableGenres,
+                        selectedCategory = selectedCategoryName,
+                        isLoading = isLoadingCategory,
+                        isTv = isTv,
+                        onSelectCategory = { category ->
+                            selectedCategoryName = if (selectedCategoryName == category) null else category
+                        },
+                        onClear = { selectedCategoryName = null },
+                    )
                 }
             }
 
@@ -561,6 +798,7 @@ fun NativeDiscoverScreen(
 private fun SearchField(
     query: String,
     onQueryChange: (String) -> Unit,
+    onSubmit: () -> Unit,
     focusRequester: FocusRequester,
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -600,6 +838,8 @@ private fun SearchField(
                 value = query,
                 onValueChange = onQueryChange,
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
                 textStyle = TextStyle(
                     color = Color.White,
                     fontSize = 15.sp,
@@ -623,6 +863,353 @@ private fun SearchField(
             )
         }
     }
+}
+
+@Composable
+private fun SearchHistoryStrip(
+    history: List<String>,
+    onSelectQuery: (String) -> Unit,
+    onRemoveQuery: (String) -> Unit,
+    onClearAll: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Recent Searches",
+                color = StreamFlowColors.Muted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Clear",
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.tvClickable(onClick = onClearAll),
+            )
+        }
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 2.dp),
+        ) {
+            items(history, key = { "hist-$it" }, contentType = { "search-hist" }) { past ->
+                var focused by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .onFocusChanged { focused = it.isFocused }
+                        .tvFocusEffect(focused = focused, cornerRadius = 16.dp, focusedScale = 1.04f, ringWidth = 0.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (focused) Color.White else Color.White.copy(alpha = 0.08f))
+                        .tvClickable { onSelectQuery(past) }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.History,
+                        contentDescription = null,
+                        tint = if (focused) Color.Black else StreamFlowColors.Muted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = past,
+                        color = if (focused) Color.Black else Color.White.copy(alpha = 0.90f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Remove $past",
+                        tint = if (focused) Color.Black.copy(alpha = 0.6f) else StreamFlowColors.Muted,
+                        modifier = Modifier
+                            .size(13.dp)
+                            .tvClickable { onRemoveQuery(past) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSuggestionsPanel(
+    suggestions: List<StreamContent>,
+    onSelectSuggestion: (StreamContent) -> Unit,
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF1A1A20).copy(alpha = 0.94f))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+            .padding(vertical = 4.dp),
+    ) {
+        suggestions.forEach { item ->
+            var focused by remember { mutableStateOf(false) }
+            val meta = remember(item.releaseYear, item.contentType) {
+                listOfNotNull(item.releaseYear?.toString(), item.contentType.label).joinToString(" • ")
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused }
+                    .background(if (focused) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                    .tvClickable { onSelectSuggestion(item) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val thumbUrl = item.posterUrl?.takeIf { it.isNotBlank() }
+                Box(
+                    modifier = Modifier
+                        .size(width = 30.dp, height = 44.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(StreamFlowColors.SurfaceVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (thumbUrl != null) {
+                        AsyncImage(
+                            model = remember(thumbUrl) {
+                                ImageRequest.Builder(context)
+                                    .data(thumbUrl)
+                                    .size(90, 132)
+                                    .crossfade(false)
+                                    .build()
+                            },
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Movie,
+                            contentDescription = null,
+                            tint = StreamFlowColors.Muted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (meta.isNotEmpty()) {
+                        Text(
+                            text = meta,
+                            color = StreamFlowColors.Muted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = null,
+                    tint = StreamFlowColors.Muted.copy(alpha = 0.6f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun CategoriesShelf(
+    genres: List<String>,
+    selectedCategory: String?,
+    isLoading: Boolean,
+    isTv: Boolean,
+    onSelectCategory: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Categories",
+                    style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
+                )
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            if (selectedCategory != null) {
+                DiscoverFilterPill(
+                    label = "Clear: $selectedCategory  ✕",
+                    selected = true,
+                    onClick = onClear,
+                )
+            }
+        }
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRestorer(),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 12.dp else 10.dp),
+            contentPadding = PaddingValues(horizontal = if (isTv) 8.dp else 2.dp, vertical = 6.dp),
+        ) {
+            items(
+                items = genres,
+                key = { "category-chip-$it" },
+                contentType = { "genre-card" },
+            ) { category ->
+                AppleTvGenreCard(
+                    genre = category,
+                    selected = selectedCategory == category,
+                    isTv = isTv,
+                    onClick = { onSelectCategory(category) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppleTvGenreCard(
+    genre: String,
+    selected: Boolean,
+    isTv: Boolean,
+    onClick: () -> Unit,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(16.dp)
+    val style = remember(genre) { genreVisualStyle(genre) }
+    val restBrush = remember(style.accent, selected) {
+        Brush.linearGradient(
+            listOf(
+                Color(0xFF23232B),
+                Color(0xFF15151B),
+            ),
+        )
+    }
+    val activeBrush = remember {
+        Brush.linearGradient(listOf(Color(0xFFF5F5F7), Color(0xFFE8E8ED)))
+    }
+
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.White
+            selected -> style.accent.copy(alpha = 0.90f)
+            else -> Color.White.copy(alpha = 0.10f)
+        },
+        animationSpec = tween(150),
+        label = "genreBorder",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (isFocused) Color.Black else Color.White,
+        animationSpec = tween(150),
+        label = "genreText",
+    )
+
+    Box(
+        modifier = Modifier
+            .width(if (isTv) 156.dp else 132.dp)
+            .height(if (isTv) 66.dp else 56.dp)
+            .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusEffect(
+                focused = isFocused,
+                cornerRadius = 16.dp,
+                focusedScale = 1.055f,
+                ringWidth = 0.dp,
+            )
+            .clip(shape)
+            .background(if (isFocused) activeBrush else restBrush)
+            .border(
+                width = if (isFocused || selected) 1.5.dp else 1.dp,
+                color = borderColor,
+                shape = shape,
+            )
+            .tvClickable(onClick = onClick),
+    ) {
+        // Subtle editorial bottom glow bar (Apple TV style minimal genre accent)
+        if (!isFocused) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(if (selected) 3.5.dp else 2.5.dp)
+                    .background(style.accent.copy(alpha = if (selected) 1f else 0.72f)),
+            )
+        }
+        Icon(
+            imageVector = style.icon,
+            contentDescription = null,
+            tint = if (isFocused) Color.Black.copy(alpha = 0.14f) else style.accent.copy(alpha = 0.42f),
+            modifier = Modifier
+                .padding(end = 12.dp, bottom = 10.dp)
+                .size(if (isTv) 28.dp else 24.dp)
+                .align(Alignment.BottomEnd),
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = genre,
+                color = textColor,
+                fontSize = if (isTv) 14.sp else 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (selected && !isFocused) {
+                Text(
+                    text = "Showing",
+                    color = style.accent.copy(alpha = 0.92f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+private data class GenreVisualStyle(
+    val accent: Color,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+)
+
+private fun genreVisualStyle(genre: String): GenreVisualStyle = when (genre.lowercase()) {
+    "action" -> GenreVisualStyle(Color(0xFFFF453A), Icons.Filled.Bolt)
+    "adventure" -> GenreVisualStyle(Color(0xFFFF9F0A), Icons.Filled.Public)
+    "sci-fi" -> GenreVisualStyle(Color(0xFF0A84FF), Icons.Filled.RocketLaunch)
+    "fantasy" -> GenreVisualStyle(Color(0xFF5E5CE6), Icons.Filled.AutoAwesome)
+    "thriller" -> GenreVisualStyle(Color(0xFF30B0C7), Icons.Filled.Visibility)
+    "mystery" -> GenreVisualStyle(Color(0xFF64D2FF), Icons.Filled.Search)
+    "comedy" -> GenreVisualStyle(Color(0xFFFFD60A), Icons.Filled.SentimentVerySatisfied)
+    "drama" -> GenreVisualStyle(Color(0xFFBF5AF2), Icons.Filled.TheaterComedy)
+    "crime" -> GenreVisualStyle(Color(0xFFAC8E68), Icons.Filled.LocalMovies)
+    "horror" -> GenreVisualStyle(Color(0xFFD70015), Icons.Filled.Visibility)
+    "romance" -> GenreVisualStyle(Color(0xFFFF375F), Icons.Filled.Favorite)
+    "anime", "animation" -> GenreVisualStyle(Color(0xFF32ADE6), Icons.Filled.AutoAwesome)
+    "documentary" -> GenreVisualStyle(Color(0xFF30D158), Icons.Filled.Public)
+    else -> GenreVisualStyle(Color(0xFF8E8E93), Icons.Filled.Movie)
 }
 
 @Composable
@@ -723,6 +1310,7 @@ private fun DiscoverSkeleton(isTv: Boolean, posterWidth: Dp) {
 private fun ContinueWatchingRow(
     items: List<PlaybackProgress>,
     isTv: Boolean,
+    focusRequesterForKey: (String) -> FocusRequester,
     onResume: (PlaybackProgress) -> Unit,
     onRemove: (PlaybackProgress) -> Unit,
 ) {
@@ -740,6 +1328,7 @@ private fun ContinueWatchingRow(
                 ContinueWatchingCard(
                     progress = progress,
                     isTv = isTv,
+                    modifier = Modifier.focusRequester(focusRequesterForKey("cw-${progress.mediaKey}")),
                     onResume = { onResume(progress) },
                     onRemove = { onRemove(progress) },
                 )
@@ -754,6 +1343,7 @@ private fun ContinueWatchingCard(
     isTv: Boolean,
     onResume: () -> Unit,
     onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val fraction = if (progress.durationMs > 0L) {
@@ -763,7 +1353,7 @@ private fun ContinueWatchingCard(
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(if (isTv) 250.dp else 210.dp)
             .onFocusChanged { isFocused = it.isFocused }
             .tvFocusEffect(
@@ -879,17 +1469,24 @@ private fun NativePosterCarousel(
     posterHeightPx: Int,
     ranked: Boolean,
     firstItemFocusRequester: FocusRequester?,
+    focusRequesterForKey: (String) -> FocusRequester,
     onSelectContent: (StreamContent) -> Unit,
 ) {
-    // Warm Coil for the next posters in the shelf at the exact display size.
+    val uniqueItems = remember(items) { items.distinctBy { it.id } }
+
+    // Light Coil preload on TV only so touch mobile/emulator flings never compete with visible posters.
     val context = LocalContext.current
-    val preloadUrls = remember(items) {
-        items.asSequence()
-            .mapNotNull { it.posterUrl?.takeIf(String::isNotBlank) }
-            .distinct()
-            .drop(2)
-            .take(8)
-            .toList()
+    val preloadUrls = remember(uniqueItems, isTv) {
+        if (!isTv) {
+            emptyList()
+        } else {
+            uniqueItems.asSequence()
+                .mapNotNull { it.posterUrl?.takeIf(String::isNotBlank) }
+                .distinct()
+                .drop(3)
+                .take(4)
+                .toList()
+        }
     }
     LaunchedEffect(preloadUrls) {
         if (preloadUrls.isEmpty()) return@LaunchedEffect
@@ -898,6 +1495,7 @@ private fun NativePosterCarousel(
             loader.enqueue(
                 ImageRequest.Builder(context)
                     .data(url)
+                    .memoryCacheKey(url)
                     .size(posterWidthPx, posterHeightPx)
                     .crossfade(false)
                     .build(),
@@ -915,15 +1513,18 @@ private fun NativePosterCarousel(
             contentPadding = PaddingValues(horizontal = if (isTv) 10.dp else 2.dp, vertical = if (isTv) 12.dp else 4.dp),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 12.dp),
         ) {
-            items(
-                count = items.size,
-                key = { idx -> "$title-${items[idx].id}" },
-            ) { idx ->
-                val content = items[idx]
-                val itemModifier = if (idx == 0 && firstItemFocusRequester != null) {
-                    Modifier.focusRequester(firstItemFocusRequester)
-                } else {
-                    Modifier
+            itemsIndexed(
+                items = uniqueItems,
+                key = { _, item -> "$title-${item.id}" },
+                contentType = { _, _ -> "poster" },
+            ) { idx, content ->
+                val cardKey = "$title-${content.id}"
+                val cardRequester = remember(cardKey, idx, firstItemFocusRequester) {
+                    if (idx == 0 && firstItemFocusRequester != null) {
+                        firstItemFocusRequester
+                    } else {
+                        focusRequesterForKey(cardKey)
+                    }
                 }
                 NativePosterCard(
                     content = content,
@@ -931,7 +1532,7 @@ private fun NativePosterCarousel(
                     posterWidthPx = posterWidthPx,
                     posterHeightPx = posterHeightPx,
                     rankNumber = if (ranked) idx + 1 else null,
-                    modifier = itemModifier,
+                    modifier = Modifier.focusRequester(cardRequester),
                     onClick = { onSelectContent(content) },
                 )
             }
@@ -956,15 +1557,22 @@ private fun NativePosterCard(
         posterUrl?.let { url ->
             ImageRequest.Builder(context)
                 .data(url)
+                .memoryCacheKey(url)
                 .size(posterWidthPx, posterHeightPx)
+                .allowHardware(true)
                 .crossfade(false)
                 .build()
         }
     }
-    val meta = listOfNotNull(
-        content.releaseYear?.toString(),
-        content.contentType.label,
-    ).joinToString("  \u2022  ")
+    val meta = remember(content.releaseYear, content.contentType) {
+        listOfNotNull(
+            content.releaseYear?.toString(),
+            content.contentType.label,
+        ).joinToString("  \u2022  ")
+    }
+    val ratingText = remember(content.rating) {
+        content.rating?.takeIf { it > 0.0 }?.let { "%.1f".format(it) }
+    }
 
     Column(
         modifier = modifier
@@ -1002,7 +1610,7 @@ private fun NativePosterCard(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            content.rating?.takeIf { it > 0.0 }?.let { rating ->
+            ratingText?.let { formatted ->
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -1020,7 +1628,7 @@ private fun NativePosterCard(
                         modifier = Modifier.size(10.dp),
                     )
                     Text(
-                        text = "%.1f".format(rating),
+                        text = formatted,
                         color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,

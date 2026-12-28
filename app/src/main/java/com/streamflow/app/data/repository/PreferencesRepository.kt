@@ -29,6 +29,9 @@ interface PreferencesRepository {
     suspend fun setDebridApiKey(providerId: String, apiKey: String)
     suspend fun setPreferredDebridProvider(providerId: String)
     suspend fun setPluginEnabled(pluginId: String, enabled: Boolean)
+    suspend fun addSearchQuery(query: String) {}
+    suspend fun removeSearchQuery(query: String) {}
+    suspend fun clearSearchHistory() {}
 }
 
 class LocalPreferencesRepository(
@@ -99,5 +102,17 @@ class LocalPreferencesRepository(
 
     override suspend fun setPluginEnabled(pluginId: String, enabled: Boolean) {
         dataStore.setPluginEnabled(pluginId, enabled)
+    }
+
+    override suspend fun addSearchQuery(query: String) {
+        dataStore.addSearchQuery(query)
+    }
+
+    override suspend fun removeSearchQuery(query: String) {
+        dataStore.removeSearchQuery(query)
+    }
+
+    override suspend fun clearSearchHistory() {
+        dataStore.clearSearchHistory()
     }
 }

@@ -57,6 +57,7 @@ interface NativePlaybackController {
     fun selectSubtitleTrack(trackId: String)
     fun retry()
     fun currentPositionMs(): Long
+    fun bufferedPositionMs(): Long
     fun durationMs(): Long
     fun release()
 }

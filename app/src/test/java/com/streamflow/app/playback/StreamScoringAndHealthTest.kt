@@ -1,5 +1,6 @@
 package com.streamflow.app.playback
 
+import com.streamflow.app.browser.DetectedSubtitleTrack
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
@@ -72,5 +73,42 @@ class StreamScoringAndHealthTest {
         } finally {
             SourceHealthProbe.markHealthy(deadUrl)
         }
+    }
+
+    @Test
+    fun extractsCapabilityTagsForVideoAudioAndSubtitles() {
+        val candidate = ResolvedStreamCandidate(
+            id = "cap-1",
+            sourceId = "cnc",
+            sourceName = "Cloud Server",
+            title = "Movie.2025.2160p.DV.HEVC.DDP5.1.Multi-Audio",
+            subtitle = "HDR • Hindi + English",
+            url = "https://cdn.example.com/stream.m3u8",
+            qualityLabel = "4K",
+            formatLabel = "HLS",
+            hasMultiAudio = true,
+            subtitleTracks = listOf(
+                DetectedSubtitleTrack(
+                    url = "https://cdn.example.com/en.vtt",
+                    label = "English",
+                    language = "en",
+                    mimeType = "text/vtt",
+                ),
+                DetectedSubtitleTrack(
+                    url = "https://cdn.example.com/hi.vtt",
+                    label = "Hindi",
+                    language = "hi",
+                    mimeType = "text/vtt",
+                ),
+            ),
+        )
+        val tags = StreamScoring.capabilityTags(candidate)
+        assertTrue("Multi-Audio" in tags)
+        assertTrue("4K" in tags)
+        assertTrue("Dolby Vision" in tags)
+        assertTrue("HEVC" in tags)
+        assertTrue("5.1" in tags)
+        assertTrue("CC (2)" in tags)
+        assertTrue("HLS" in tags)
     }
 }

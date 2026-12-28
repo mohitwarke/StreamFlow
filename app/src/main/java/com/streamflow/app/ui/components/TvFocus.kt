@@ -21,12 +21,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.streamflow.app.core.common.DeviceFormFactor
+import com.streamflow.app.core.common.LocalDeviceFormFactor
 
 /**
  * Apple TV style focus treatment:
  * - spring-based GPU-only scale (no layout work, slight overshoot like tvOS)
  * - cheap draw-phase ambient shadow + soft edge highlight instead of heavy borders
- * Everything is drawn on the GPU layer, so focus changes never remeasure or relayout.
+ * - skips animation/layer overhead completely on touch mobile screens while scrolling
  */
 @Composable
 fun Modifier.tvFocusEffect(
@@ -36,19 +38,24 @@ fun Modifier.tvFocusEffect(
     ringWidth: Dp = 2.5.dp,
     ringColor: Color = Color.White,
 ): Modifier {
+    val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
+    // On touch mobile devices cards are rarely focused; skipping GPU shadow/scale layers keeps scrolling 60 FPS.
+    if (!isTv && !focused) return this
+
     val scale by animateFloatAsState(
         targetValue = if (focused) focusedScale else 1f,
         animationSpec = spring(
-            dampingRatio = 0.76f,
-            stiffness = Spring.StiffnessMediumLow,
+            dampingRatio = 0.78f,
+            stiffness = Spring.StiffnessMedium,
         ),
         label = "tvFocusScale",
     )
     val lift by animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
-        animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "tvFocusLift",
     )
+    if (lift <= 0.01f && !focused) return this
     return this
         .graphicsLayer {
             scaleX = scale
@@ -56,20 +63,13 @@ fun Modifier.tvFocusEffect(
         }
         .drawBehind {
             if (lift > 0.01f) {
-                // Layered ambient shadow (cheap on low-end Mali GPUs; no blur required).
                 val spread = 4.dp.toPx() * lift
                 val radius = cornerRadius.toPx() + spread
                 drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.22f * lift),
-                    topLeft = Offset(-spread, spread * 0.9f),
+                    color = Color.Black.copy(alpha = 0.24f * lift),
+                    topLeft = Offset(-spread, spread * 0.85f),
                     size = Size(size.width + spread * 2f, size.height + spread * 2f),
                     cornerRadius = CornerRadius(radius, radius),
-                )
-                drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.30f * lift),
-                    topLeft = Offset(-spread / 2f, spread * 0.45f),
-                    size = Size(size.width + spread, size.height + spread),
-                    cornerRadius = CornerRadius(cornerRadius.toPx() + spread / 2f, cornerRadius.toPx() + spread / 2f),
                 )
             }
         }

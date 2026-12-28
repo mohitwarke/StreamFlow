@@ -90,7 +90,17 @@ class LocalWebsiteRepository(
 
     override fun observeContinueWatching(limit: Int): Flow<List<PlaybackProgress>> {
         return playbackProgressDao.observeRecent(limit).map { entities ->
-            entities.map { it.toModel() }.filter { it.isInProgress }
+            val models = entities.map { it.toModel() }.filter { it.isInProgress }
+            // Collapse any legacy multi-proxy native rows that share the same title into one entry.
+            val seenNativeTitles = HashSet<String>()
+            models.filter { progress ->
+                if (progress.websiteId != null) {
+                    true
+                } else {
+                    val norm = progress.title.trim().lowercase()
+                    norm.isEmpty() || seenNativeTitles.add(norm)
+                }
+            }
         }
     }
 
@@ -234,11 +244,12 @@ class LocalWebsiteRepository(
         }
         if (positionMs < PlaybackProgress.MIN_RESUME_POSITION_MS) return
 
+        val cleanTitle = title.trim().ifEmpty { UrlValidator.extractDisplayHost(pageUrl) }
         playbackProgressDao.upsert(
             PlaybackProgressEntity(
                 mediaKey = key,
                 websiteId = websiteId,
-                title = title.trim().ifEmpty { UrlValidator.extractDisplayHost(pageUrl) },
+                title = cleanTitle,
                 pageUrl = pageUrl,
                 streamUrl = streamUrl,
                 positionMs = positionMs,
@@ -246,6 +257,12 @@ class LocalWebsiteRepository(
                 updatedAt = clock(),
             ),
         )
+        if (websiteId == null && cleanTitle.isNotBlank()) {
+            playbackProgressDao.deleteDuplicateNativeEntries(
+                keepMediaKey = key,
+                title = cleanTitle,
+            )
+        }
         playbackProgressDao.pruneOld(keepCount = MAX_CONTINUE_WATCHING)
     }
 

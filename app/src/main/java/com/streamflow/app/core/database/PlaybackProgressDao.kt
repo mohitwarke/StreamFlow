@@ -21,6 +21,16 @@ interface PlaybackProgressDao {
     @Query("DELETE FROM playback_progress WHERE mediaKey = :mediaKey")
     suspend fun deleteByMediaKey(mediaKey: String)
 
+    @Query(
+        """
+        DELETE FROM playback_progress
+        WHERE websiteId IS NULL
+          AND mediaKey != :keepMediaKey
+          AND LOWER(TRIM(title)) = LOWER(TRIM(:title))
+        """,
+    )
+    suspend fun deleteDuplicateNativeEntries(keepMediaKey: String, title: String)
+
     @Query("DELETE FROM playback_progress")
     suspend fun clearAll()
 

@@ -54,6 +54,34 @@ object StreamScoring {
         }
         return multiAudioBonus + qualityScore + formatScore
     }
+
+    /** Extracts scannable capability tags (video HDR/codec, audio, subtitles) for source pickers. */
+    fun capabilityTags(candidate: ResolvedStreamCandidate): List<String> {
+        val blob = listOfNotNull(candidate.title, candidate.subtitle, candidate.language, candidate.url)
+            .joinToString(" ")
+        val tags = mutableListOf<String>()
+        if (candidate.hasMultiAudio) tags.add("Multi-Audio")
+        candidate.qualityLabel?.takeIf { it.isNotBlank() }?.let(tags::add)
+        when {
+            Regex("""\b(dolby[\s._-]?vision|dovi|\bdv\b)\b""", RegexOption.IGNORE_CASE).containsMatchIn(blob) -> tags.add("Dolby Vision")
+            Regex("""\bhdr10\+?\b|\bhdr\b""", RegexOption.IGNORE_CASE).containsMatchIn(blob) -> tags.add("HDR")
+        }
+        when {
+            Regex("""\b(hevc|x265|h\.?265)\b""", RegexOption.IGNORE_CASE).containsMatchIn(blob) -> tags.add("HEVC")
+            Regex("""\b(x264|h\.?264|avc)\b""", RegexOption.IGNORE_CASE).containsMatchIn(blob) -> tags.add("H.264")
+            Regex("""\bav1\b""", RegexOption.IGNORE_CASE).containsMatchIn(blob) -> tags.add("AV1")
+        }
+        when {
+            Regex("""\b(atmos|truehd)\b""", RegexOption.IGNORE_CASE).containsMatchIn(blob) -> tags.add("Atmos")
+            Regex("""\b(5\.1|ddp?5\.1|eac3|ac3)\b""", RegexOption.IGNORE_CASE).containsMatchIn(blob) -> tags.add("5.1")
+        }
+        when {
+            candidate.subtitleTracks.isNotEmpty() -> tags.add("CC (${candidate.subtitleTracks.size})")
+            Regex("""\b(esub|esubs|subtitles?|softsub)\b""", RegexOption.IGNORE_CASE).containsMatchIn(blob) -> tags.add("Subtitles")
+        }
+        candidate.formatLabel?.takeIf { it.isNotBlank() }?.let(tags::add)
+        return tags.distinct()
+    }
 }
 
 /**
@@ -65,13 +93,25 @@ object SourceHealthProbe {
     private const val FAILED_COOLDOWN_MS = 5 * 60_000L
 
     private val failedUrls = ConcurrentHashMap<String, Long>()
+    private val healthyUrls = ConcurrentHashMap<String, Long>()
 
     fun markFailed(url: String) {
+        healthyUrls.remove(url)
         failedUrls[url] = System.currentTimeMillis()
     }
 
     fun markHealthy(url: String) {
         failedUrls.remove(url)
+        healthyUrls[url] = System.currentTimeMillis()
+    }
+
+    fun isKnownHealthy(url: String): Boolean {
+        val ts = healthyUrls[url] ?: return false
+        if (System.currentTimeMillis() - ts > FAILED_COOLDOWN_MS) {
+            healthyUrls.remove(url)
+            return false
+        }
+        return true
     }
 
     fun isRecentlyFailed(url: String): Boolean {

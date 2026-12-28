@@ -450,6 +450,11 @@ class Media3PlaybackController(
         return exoPlayer.currentPosition.coerceAtLeast(0L)
     }
 
+    override fun bufferedPositionMs(): Long {
+        if (released) return 0L
+        return exoPlayer.bufferedPosition.coerceAtLeast(0L)
+    }
+
     override fun durationMs(): Long {
         if (released) return 0L
         return exoPlayer.duration.coerceAtLeast(0L)

@@ -70,4 +70,8 @@ class AppContainer(context: Context) {
     val playbackManager: PlaybackManager by lazy {
         PlaybackManager()
     }
+
+    val networkConnectivityObserver: NetworkConnectivityObserver by lazy {
+        NetworkConnectivityObserver(appContext)
+    }
 }

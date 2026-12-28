@@ -15,14 +15,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,7 +46,24 @@ fun TvHistoryScreen(
     onSelectHistoryEntry: (HistoryEntry) -> Unit,
     onRequestClearHistory: () -> Unit,
     modifier: Modifier = Modifier,
+    isOverlayCovered: Boolean = false,
 ) {
+    var lastOpenedEntryId by rememberSaveable { mutableStateOf<String?>(null) }
+    val rowFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    var wasOverlayCovered by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isOverlayCovered) {
+        if (isOverlayCovered) {
+            wasOverlayCovered = true
+        } else if (wasOverlayCovered) {
+            wasOverlayCovered = false
+            val target = lastOpenedEntryId?.let { rowFocusRequesters[it] } ?: return@LaunchedEffect
+            repeat(5) {
+                if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
+                delay(40L)
+            }
+        }
+    }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 40.dp),
@@ -89,7 +111,13 @@ fun TvHistoryScreen(
             items(history, key = { it.id }) { entry ->
                 TvHistoryRow(
                     entry = entry,
-                    onClick = { onSelectHistoryEntry(entry) },
+                    modifier = Modifier.focusRequester(
+                        rowFocusRequesters.getOrPut(entry.id) { FocusRequester() },
+                    ),
+                    onClick = {
+                        lastOpenedEntryId = entry.id
+                        onSelectHistoryEntry(entry)
+                    },
                 )
             }
         }
@@ -100,6 +128,7 @@ fun TvHistoryScreen(
 private fun TvHistoryRow(
     entry: HistoryEntry,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(16.dp)
@@ -119,7 +148,7 @@ private fun TvHistoryRow(
         label = "historyRowSecondary",
     )
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .onFocusChanged { isFocused = it.isFocused }
             .tvFocusEffect(

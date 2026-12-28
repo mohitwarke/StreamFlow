@@ -73,6 +73,7 @@ data class BrowserPreferences(
     val preferredDebridProviderId: String = "",
     val enabledPluginIds: Set<String> = emptySet(),
     val pluginStateJson: String = "",
+    val searchHistory: List<String> = emptyList(),
 ) {
     val hasTmdbApiKey: Boolean
         get() = tmdbApiKey.isNotBlank()

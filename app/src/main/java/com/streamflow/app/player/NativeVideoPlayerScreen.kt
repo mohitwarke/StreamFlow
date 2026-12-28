@@ -4,23 +4,36 @@ import android.app.Activity
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
@@ -36,12 +49,14 @@ import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Replay30
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -61,10 +76,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -93,19 +113,21 @@ import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
 import com.streamflow.app.playback.PlaybackDecisionState
 import com.streamflow.app.playback.SourceHealthProbe
+import com.streamflow.app.playback.StreamScoring
 import com.streamflow.app.ui.components.ExternalPlayerPickerDialog
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalDialogRow
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.components.UniversalRepeatableIconButton
+import com.streamflow.app.ui.components.tvClickable
+import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.theme.StreamFlowColors
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 private enum class TrackDialogType {
-    QUALITY,
+    QUALITY_AND_SOURCES,
     AUDIO,
-    SOURCES,
     SUBTITLES,
     SPEED,
 }
@@ -177,7 +199,9 @@ fun NativeVideoPlayerScreen(
 
     var controller by remember(activeStream.url) { mutableStateOf<NativePlaybackController?>(null) }
     var currentPosMs by remember(activeStream.url) { mutableLongStateOf(resumePositionOverrideMs.coerceAtLeast(0L)) }
+    var bufferedPosMs by remember(activeStream.url) { mutableLongStateOf(0L) }
     var durationMs by remember(activeStream.url) { mutableLongStateOf(0L) }
+    var controlsLocked by remember { mutableStateOf(false) }
     var showExternalPicker by remember(activeStream.url) { mutableStateOf(false) }
     var externalLaunchError by remember(activeStream.url) { mutableStateOf<String?>(null) }
 
@@ -308,6 +332,7 @@ fun NativeVideoPlayerScreen(
         while (true) {
             val active = controller ?: return@LaunchedEffect
             currentPosMs = active.currentPositionMs()
+            bufferedPosMs = active.bufferedPositionMs()
             val dur = active.durationMs()
             if (dur > 0) durationMs = dur
             delay(500L)
@@ -366,9 +391,28 @@ fun NativeVideoPlayerScreen(
     BackHandler {
         when {
             activeTrackDialog != null -> activeTrackDialog = null
+            controlsLocked -> controlsLocked = false
             controlsVisible && errorMessage == null -> controlsVisible = false
             else -> onClose()
         }
+    }
+
+    fun switchToCandidate(nextIdx: Int) {
+        if (nextIdx !in candidates.indices || nextIdx == activeCandidateIndex) return
+        resumePositionOverrideMs = currentPosMs.coerceAtLeast(0L)
+        failedCandidateUrls.remove(candidates[nextIdx].url)
+        seekHudText = "Switching to ${candidates[nextIdx].sourceName}…"
+        activeCandidateIndex = nextIdx
+        interactionNonce++
+    }
+
+    fun switchToNextAvailableCandidate() {
+        if (candidates.size <= 1) return
+        val nextIdx = (1 until candidates.size)
+            .map { (activeCandidateIndex + it) % candidates.size }
+            .firstOrNull { candidates[it].url !in failedCandidateUrls }
+            ?: ((activeCandidateIndex + 1) % candidates.size)
+        switchToCandidate(nextIdx)
     }
 
     Box(
@@ -377,13 +421,17 @@ fun NativeVideoPlayerScreen(
             .background(Color.Black)
             .focusRequester(surfaceFocusRequester)
             .focusable()
-            .pointerInput(Unit) {
+            .pointerInput(controlsLocked) {
                 detectTapGestures(
                     onTap = {
                         controlsVisible = !controlsVisible
                         interactionNonce++
                     },
                     onDoubleTap = { offset ->
+                        if (controlsLocked) {
+                            controlsVisible = true
+                            return@detectTapGestures
+                        }
                         val width = size.width.toFloat().coerceAtLeast(1f)
                         when {
                             offset.x < width * 0.4f -> seekBy(-10_000L)
@@ -475,230 +523,341 @@ fun NativeVideoPlayerScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .background(Color.Black.copy(alpha = 0.84f), RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF16161B).copy(alpha = 0.90f))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
                     .padding(horizontal = 22.dp, vertical = 12.dp),
             ) {
                 Text(
                     text = hud,
-                    color = StreamFlowColors.OnBackground,
-                    fontSize = 18.sp,
+                    color = Color.White,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
         }
 
-        if (controlsVisible && errorMessage == null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .safeDrawingPadding(),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                // Top title bar
-                Row(
+        AnimatedVisibility(
+            visible = controlsVisible && errorMessage == null,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            if (controlsLocked && formFactor != DeviceFormFactor.TV) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.72f))
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .padding(16.dp),
                 ) {
-                    UniversalIconButton(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Return to website",
-                        onClick = onClose,
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            color = StreamFlowColors.OnBackground,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val serverPart = activeCandidate?.let { "${it.sourceName} • " }.orEmpty()
-                        val audioCountSuffix = if (playbackState.audioTracks.size > 1) {
-                            " (${playbackState.audioTracks.size})"
-                        } else {
-                            ""
-                        }
-                        Text(
-                            text = "${serverPart}Quality: $selectedQualityLabel • Audio: $selectedAudioLabel$audioCountSuffix • CC: $selectedSubtitleLabel • ${formatSpeed(playbackSpeed)}",
-                            color = StreamFlowColors.Muted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                // Bottom scrubber + transport + scrollable settings chips (never overflows on phone or TV)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.84f))
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val displayedMs = if (isScrubbing && durationMs > 0L) {
-                        (scrubFraction * durationMs).toLong()
-                    } else {
-                        currentPosMs
-                    }
-                    val sliderFraction = if (isScrubbing) {
-                        scrubFraction
-                    } else if (durationMs > 0L) {
-                        (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(text = formatMs(displayedMs), color = StreamFlowColors.OnBackground, fontSize = 12.sp)
-                        Text(
-                            text = if (durationMs > 0L) formatMs(durationMs) else "LIVE",
-                            color = StreamFlowColors.Muted,
-                            fontSize = 12.sp,
-                        )
-                    }
-
-                    Slider(
-                        value = sliderFraction,
-                        onValueChange = { fraction ->
-                            if (durationMs > 0L) {
-                                isScrubbing = true
-                                scrubFraction = fraction
-                                interactionNonce++
-                            }
-                        },
-                        onValueChangeFinished = {
-                            if (durationMs > 0L) {
-                                val target = (scrubFraction * durationMs).toLong()
-                                controller?.seekTo(target)
-                                currentPosMs = target
-                            }
-                            isScrubbing = false
+                    UniversalActionButton(
+                        label = "Unlock Controls",
+                        icon = Icons.Filled.LockOpen,
+                        isPrimary = true,
+                        onClick = {
+                            controlsLocked = false
                             interactionNonce++
                         },
-                        enabled = durationMs > 0L,
-                        colors = SliderDefaults.colors(
-                            thumbColor = StreamFlowColors.Primary,
-                            activeTrackColor = StreamFlowColors.Primary,
-                            inactiveTrackColor = StreamFlowColors.SurfaceVariant,
-                        ),
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize(),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    // Top cinema gradient bar
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .focusProperties { canFocus = formFactor != DeviceFormFactor.TV },
-                    )
-
-                    // Row 1: Primary transport controls (hold -30s / -10s / +10s / +30s to seek continuously)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Black.copy(alpha = 0.86f),
+                                        Color.Black.copy(alpha = 0.45f),
+                                        Color.Transparent,
+                                    ),
+                                ),
+                            )
+                            .windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                            )
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        UniversalRepeatableIconButton(
-                            icon = Icons.Filled.Replay30,
-                            contentDescription = "Rewind 30s (hold to seek)",
-                            onStep = { seekBy(-30_000L) },
-                        )
-                        UniversalRepeatableIconButton(
-                            icon = Icons.Filled.Replay10,
-                            contentDescription = "Rewind 10s (hold to seek)",
-                            onStep = { seekBy(-10_000L) },
-                        )
                         UniversalIconButton(
-                            icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            isPrimary = true,
-                            onClick = { togglePlayPause() },
-                            modifier = Modifier.focusRequester(playPauseFocusRequester),
+                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            onClick = onClose,
                         )
-                        UniversalRepeatableIconButton(
-                            icon = Icons.Filled.Forward10,
-                            contentDescription = "Forward 10s (hold to seek)",
-                            onStep = { seekBy(10_000L) },
-                        )
-                        UniversalRepeatableIconButton(
-                            icon = Icons.Filled.Forward30,
-                            contentDescription = "Forward 30s (hold to seek)",
-                            onStep = { seekBy(30_000L) },
-                        )
-                    }
-
-                    // Row 2: Scrollable player option pills (Quality, Audio, Sources, CC, Speed, Aspect, External)
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        item(key = "opt-quality") {
-                            UniversalActionButton(
-                                label = "Quality: $selectedQualityLabel",
-                                icon = Icons.Filled.HighQuality,
-                                onClick = { activeTrackDialog = TrackDialogType.QUALITY },
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = title,
+                                color = Color.White,
+                                fontSize = if (formFactor == DeviceFormFactor.TV) 20.sp else 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                        }
-                        item(key = "opt-audio") {
-                            val multiTag = if (playbackState.audioTracks.size > 1) {
-                                " (${playbackState.audioTracks.size})"
-                            } else {
-                                ""
-                            }
-                            UniversalActionButton(
-                                label = "Audio: $selectedAudioLabel$multiTag",
-                                icon = Icons.Filled.Audiotrack,
-                                onClick = { activeTrackDialog = TrackDialogType.AUDIO },
-                            )
-                        }
-                        if (candidates.isNotEmpty()) {
-                            item(key = "opt-sources") {
-                                UniversalActionButton(
-                                    label = activeCandidate?.let {
-                                        "Source: ${it.sourceName} (${candidates.size})"
-                                    } ?: "Sources (${candidates.size})",
-                                    icon = Icons.Filled.Tune,
-                                    onClick = { activeTrackDialog = TrackDialogType.SOURCES },
-                                )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                activeCandidate?.let {
+                                    PlayerHudBadge(text = it.sourceName, accent = true)
+                                }
+                                PlayerHudBadge(text = selectedQualityLabel)
+                                if (playbackState.audioTracks.size > 1) {
+                                    PlayerHudBadge(
+                                        text = "$selectedAudioLabel (${playbackState.audioTracks.size} Audio)",
+                                        accent = true,
+                                    )
+                                } else {
+                                    PlayerHudBadge(text = selectedAudioLabel)
+                                }
+                                if (selectedSubtitleLabel != "Off") {
+                                    PlayerHudBadge(text = "CC: $selectedSubtitleLabel")
+                                }
+                                if (playbackSpeed != 1.0f) {
+                                    PlayerHudBadge(text = formatSpeed(playbackSpeed))
+                                }
                             }
                         }
-                        item(key = "opt-cc") {
-                            UniversalActionButton(
-                                label = "CC: $selectedSubtitleLabel",
-                                icon = Icons.Filled.ClosedCaption,
-                                onClick = { activeTrackDialog = TrackDialogType.SUBTITLES },
-                            )
-                        }
-                        item(key = "opt-speed") {
-                            UniversalActionButton(
-                                label = formatSpeed(playbackSpeed),
-                                icon = Icons.Filled.Speed,
-                                onClick = { activeTrackDialog = TrackDialogType.SPEED },
-                            )
-                        }
-                        item(key = "opt-aspect") {
-                            UniversalActionButton(
-                                label = activeAspect.label,
-                                icon = Icons.Filled.AspectRatio,
+                        if (formFactor != DeviceFormFactor.TV) {
+                            UniversalIconButton(
+                                icon = Icons.Filled.Lock,
+                                contentDescription = "Lock controls",
                                 onClick = {
-                                    aspectIndex = (aspectIndex + 1) % NativeAspectMode.entries.size
-                                    val mode = NativeAspectMode.entries[aspectIndex]
-                                    controller?.setAspectMode(mode)
-                                    seekHudText = "Screen: ${mode.label}"
+                                    controlsLocked = true
                                     interactionNonce++
                                 },
                             )
                         }
-                        item(key = "opt-external") {
-                            UniversalActionButton(
-                                label = "External",
-                                icon = Icons.AutoMirrored.Filled.OpenInNew,
-                                onClick = { openExternalPicker() },
+                    }
+
+                    // Bottom cinema scrubber + glass transport controls
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.56f),
+                                        Color.Black.copy(alpha = 0.90f),
+                                    ),
+                                ),
                             )
+                            .windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+                            )
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val displayedMs = if (isScrubbing && durationMs > 0L) {
+                            (scrubFraction * durationMs).toLong()
+                        } else {
+                            currentPosMs
+                        }
+                        val sliderFraction = if (isScrubbing) {
+                            scrubFraction
+                        } else if (durationMs > 0L) {
+                            (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val bufferedFraction = if (durationMs > 0L) {
+                            (bufferedPosMs.toFloat() / durationMs.toFloat()).coerceIn(sliderFraction, 1f)
+                        } else {
+                            0f
+                        }
+                        val remainingMs = (durationMs - displayedMs).coerceAtLeast(0L)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = formatMs(displayedMs),
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (durationMs > 0L) {
+                                    "-${formatMs(remainingMs)}  •  ${formatMs(durationMs)}"
+                                } else {
+                                    "LIVE"
+                                },
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+
+                        // Buffered track layer + Apple TV white scrubber
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color.White.copy(alpha = 0.16f)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(bufferedFraction)
+                                        .fillMaxHeight()
+                                        .background(Color.White.copy(alpha = 0.34f)),
+                                )
+                            }
+                            Slider(
+                                value = sliderFraction,
+                                onValueChange = { fraction ->
+                                    if (durationMs > 0L) {
+                                        isScrubbing = true
+                                        scrubFraction = fraction
+                                        interactionNonce++
+                                    }
+                                },
+                                onValueChangeFinished = {
+                                    if (durationMs > 0L) {
+                                        val target = (scrubFraction * durationMs).toLong()
+                                        controller?.seekTo(target)
+                                        currentPosMs = target
+                                    }
+                                    isScrubbing = false
+                                    interactionNonce++
+                                },
+                                enabled = durationMs > 0L,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = Color.White,
+                                    inactiveTrackColor = Color.Transparent,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusProperties { canFocus = formFactor != DeviceFormFactor.TV },
+                            )
+                        }
+
+                        // Row 1: Primary transport controls
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            UniversalRepeatableIconButton(
+                                icon = Icons.Filled.Replay30,
+                                contentDescription = "Rewind 30s (hold to seek)",
+                                onStep = { seekBy(-30_000L) },
+                            )
+                            UniversalRepeatableIconButton(
+                                icon = Icons.Filled.Replay10,
+                                contentDescription = "Rewind 10s (hold to seek)",
+                                onStep = { seekBy(-10_000L) },
+                            )
+                            UniversalIconButton(
+                                icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                isPrimary = true,
+                                onClick = { togglePlayPause() },
+                                modifier = Modifier.focusRequester(playPauseFocusRequester),
+                            )
+                            UniversalRepeatableIconButton(
+                                icon = Icons.Filled.Forward10,
+                                contentDescription = "Forward 10s (hold to seek)",
+                                onStep = { seekBy(10_000L) },
+                            )
+                            UniversalRepeatableIconButton(
+                                icon = Icons.Filled.Forward30,
+                                contentDescription = "Forward 30s (hold to seek)",
+                                onStep = { seekBy(30_000L) },
+                            )
+                        }
+
+                        // Row 2: Player option pills (Quality & Sources combined, Audio, CC, Speed, Aspect, Next Server, External)
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            item(key = "opt-quality-sources") {
+                                val sourcesCountTag = if (candidates.isNotEmpty()) {
+                                    " • ${activeCandidate?.sourceName ?: "${candidates.size} Sources"}"
+                                } else {
+                                    ""
+                                }
+                                UniversalActionButton(
+                                    label = "Quality: $selectedQualityLabel$sourcesCountTag",
+                                    icon = Icons.Filled.HighQuality,
+                                    onClick = { activeTrackDialog = TrackDialogType.QUALITY_AND_SOURCES },
+                                )
+                            }
+                            item(key = "opt-audio") {
+                                val multiTag = if (playbackState.audioTracks.size > 1) {
+                                    " (${playbackState.audioTracks.size})"
+                                } else {
+                                    ""
+                                }
+                                UniversalActionButton(
+                                    label = "Audio: $selectedAudioLabel$multiTag",
+                                    icon = Icons.Filled.Audiotrack,
+                                    onClick = { activeTrackDialog = TrackDialogType.AUDIO },
+                                )
+                            }
+                            item(key = "opt-cc") {
+                                UniversalActionButton(
+                                    label = "CC: $selectedSubtitleLabel",
+                                    icon = Icons.Filled.ClosedCaption,
+                                    onClick = { activeTrackDialog = TrackDialogType.SUBTITLES },
+                                )
+                            }
+                            item(key = "opt-speed") {
+                                UniversalActionButton(
+                                    label = formatSpeed(playbackSpeed),
+                                    icon = Icons.Filled.Speed,
+                                    onClick = { activeTrackDialog = TrackDialogType.SPEED },
+                                )
+                            }
+                            item(key = "opt-aspect") {
+                                UniversalActionButton(
+                                    label = activeAspect.label,
+                                    icon = Icons.Filled.AspectRatio,
+                                    onClick = {
+                                        aspectIndex = (aspectIndex + 1) % NativeAspectMode.entries.size
+                                        val mode = NativeAspectMode.entries[aspectIndex]
+                                        controller?.setAspectMode(mode)
+                                        seekHudText = "Screen: ${mode.label}"
+                                        interactionNonce++
+                                    },
+                                )
+                            }
+                            if (candidates.size > 1) {
+                                item(key = "opt-next-source") {
+                                    UniversalActionButton(
+                                        label = "Next Server",
+                                        icon = Icons.Filled.SkipNext,
+                                        onClick = { switchToNextAvailableCandidate() },
+                                    )
+                                }
+                            }
+                            item(key = "opt-external") {
+                                UniversalActionButton(
+                                    label = "External",
+                                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                    onClick = { openExternalPicker() },
+                                )
+                            }
                         }
                     }
                 }
@@ -832,7 +991,7 @@ fun NativeVideoPlayerScreen(
                             item {
                                 UniversalActionButton(
                                     label = "Switch Source (${candidates.size})",
-                                    onClick = { activeTrackDialog = TrackDialogType.SOURCES },
+                                    onClick = { activeTrackDialog = TrackDialogType.QUALITY_AND_SOURCES },
                                 )
                             }
                         }
@@ -880,8 +1039,8 @@ fun NativeVideoPlayerScreen(
     }
 
     when (activeTrackDialog) {
-        TrackDialogType.QUALITY -> {
-            val baseOptions = playbackState.videoTracks.ifEmpty {
+        TrackDialogType.QUALITY_AND_SOURCES -> {
+            val qualityOptions = playbackState.videoTracks.ifEmpty {
                 listOf(
                     PlayerTrackItem(
                         id = VIDEO_AUTO_TRACK_ID,
@@ -892,28 +1051,19 @@ fun NativeVideoPlayerScreen(
                     ),
                 )
             }
-            val options = if (baseOptions.size <= 1 && candidates.size > 1) {
-                baseOptions + PlayerTrackItem(
-                    id = SWITCH_SOURCE_TRACK_ID,
-                    label = "Switch Server for Other Qualities",
-                    detail = "Browse ${candidates.size} resolved servers (4K / 1080p / 720p)",
-                    selected = false,
-                    type = PlayerTrackType.VIDEO,
-                )
-            } else {
-                baseOptions
-            }
-            TrackPickerDialog(
-                title = "Select Video Quality",
-                items = options,
-                onSelect = { chosen ->
-                    if (chosen.id == SWITCH_SOURCE_TRACK_ID) {
-                        activeTrackDialog = TrackDialogType.SOURCES
-                    } else {
-                        controller?.selectVideoTrack(chosen.id)
-                        activeTrackDialog = null
-                        interactionNonce++
-                    }
+            QualityAndSourcesSplitDialog(
+                qualityItems = qualityOptions,
+                candidates = candidates,
+                activeCandidateIndex = activeCandidateIndex,
+                failedUrls = failedCandidateUrls.toSet(),
+                onSelectQuality = { chosen ->
+                    controller?.selectVideoTrack(chosen.id)
+                    activeTrackDialog = null
+                    interactionNonce++
+                },
+                onSelectCandidate = { nextIdx ->
+                    switchToCandidate(nextIdx)
+                    activeTrackDialog = null
                 },
                 onDismiss = { activeTrackDialog = null },
             )
@@ -934,7 +1084,7 @@ fun NativeVideoPlayerScreen(
                 baseOptions + PlayerTrackItem(
                     id = SWITCH_SOURCE_TRACK_ID,
                     label = "Switch Server for Multi-Audio",
-                    detail = "Check other servers (${candidates.count { it.hasMultiAudio }} marked Multi-Audio)",
+                    detail = "Browse servers inside Quality (${candidates.count { it.hasMultiAudio }} Multi-Audio)",
                     selected = false,
                     type = PlayerTrackType.AUDIO,
                 )
@@ -950,50 +1100,12 @@ fun NativeVideoPlayerScreen(
                 items = options,
                 onSelect = { chosen ->
                     if (chosen.id == SWITCH_SOURCE_TRACK_ID) {
-                        activeTrackDialog = TrackDialogType.SOURCES
+                        activeTrackDialog = TrackDialogType.QUALITY_AND_SOURCES
                     } else {
                         if (chosen.id.isNotEmpty()) controller?.selectAudioTrack(chosen.id)
                         activeTrackDialog = null
                         interactionNonce++
                     }
-                },
-                onDismiss = { activeTrackDialog = null },
-            )
-        }
-        TrackDialogType.SOURCES -> {
-            val options = candidates.mapIndexed { idx, candidate ->
-                val isFailed = candidate.url in failedCandidateUrls
-                val tags = buildList {
-                    if (candidate.hasMultiAudio) add("Multi-Audio")
-                    candidate.qualityLabel?.takeIf { it.isNotBlank() }?.let(::add)
-                    candidate.formatLabel?.takeIf { it.isNotBlank() }?.let(::add)
-                }.joinToString(" • ")
-                val detail = listOfNotNull(
-                    candidate.language,
-                    candidate.size,
-                    if (isFailed) "Failed earlier" else null,
-                ).joinToString(" • ").ifBlank { candidate.subtitle }
-                PlayerTrackItem(
-                    id = idx.toString(),
-                    label = if (tags.isNotEmpty()) "${candidate.sourceName} — $tags" else candidate.sourceName,
-                    detail = detail,
-                    selected = idx == activeCandidateIndex,
-                    type = PlayerTrackType.VIDEO,
-                )
-            }
-            TrackPickerDialog(
-                title = "Switch Stream Source (${candidates.size})",
-                items = options,
-                onSelect = { chosen ->
-                    val nextIdx = chosen.id.toIntOrNull()
-                    if (nextIdx != null && nextIdx in candidates.indices && nextIdx != activeCandidateIndex) {
-                        resumePositionOverrideMs = currentPosMs.coerceAtLeast(0L)
-                        failedCandidateUrls.remove(candidates[nextIdx].url)
-                        seekHudText = "Switching to ${candidates[nextIdx].sourceName}…"
-                        activeCandidateIndex = nextIdx
-                    }
-                    activeTrackDialog = null
-                    interactionNonce++
                 },
                 onDismiss = { activeTrackDialog = null },
             )
@@ -1042,6 +1154,262 @@ fun NativeVideoPlayerScreen(
             )
         }
         null -> Unit
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun QualityAndSourcesSplitDialog(
+    qualityItems: List<PlayerTrackItem>,
+    candidates: List<ResolvedStreamCandidate>,
+    activeCandidateIndex: Int,
+    failedUrls: Set<String>,
+    onSelectQuality: (PlayerTrackItem) -> Unit,
+    onSelectCandidate: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { firstFocus.requestFocus() }
+    }
+    val hasSources = candidates.isNotEmpty()
+    val panelShape = RoundedCornerShape(22.dp)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = if (hasSources) 540.dp else 300.dp, max = if (hasSources) 880.dp else 440.dp)
+                .heightIn(max = 560.dp)
+                .padding(horizontal = 16.dp)
+                .clip(panelShape)
+                .background(Color(0xFF18181E).copy(alpha = 0.97f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), panelShape)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = if (hasSources) "Quality & Sources" else "Select Video Quality",
+                color = Color.White,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                // Left column: Video Quality tracks
+                Column(
+                    modifier = Modifier
+                        .weight(if (hasSources) 0.44f else 1f)
+                        .verticalScroll(rememberScrollState())
+                        .focusRestorer(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "VIDEO QUALITY",
+                        color = StreamFlowColors.Muted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp,
+                    )
+                    qualityItems.forEachIndexed { index, item ->
+                        UniversalDialogRow(
+                            title = item.label,
+                            subtitle = item.detail,
+                            isSelected = item.selected,
+                            onClick = { onSelectQuality(item) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier),
+                        )
+                    }
+                }
+
+                if (hasSources) {
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(Color.White.copy(alpha = 0.10f)),
+                    )
+
+                    // Right column: Resolved Stream Sources with full capabilities
+                    Column(
+                        modifier = Modifier
+                            .weight(0.56f)
+                            .verticalScroll(rememberScrollState())
+                            .focusRestorer(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "SOURCES (${candidates.size})",
+                            color = StreamFlowColors.Muted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp,
+                        )
+                        candidates.forEachIndexed { idx, candidate ->
+                            PlayerSourceOptionRow(
+                                candidate = candidate,
+                                isSelected = idx == activeCandidateIndex,
+                                isFailed = candidate.url in failedUrls,
+                                onClick = { onSelectCandidate(idx) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlayerSourceOptionRow(
+    candidate: ResolvedStreamCandidate,
+    isSelected: Boolean,
+    isFailed: Boolean,
+    onClick: () -> Unit,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color(0xFFF2F2F7)
+            isSelected -> Color.White.copy(alpha = 0.16f)
+            else -> Color.White.copy(alpha = 0.06f)
+        },
+        animationSpec = tween(150),
+        label = "playerSourceBg",
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (isFocused) Color.Black else Color.White,
+        animationSpec = tween(150),
+        label = "playerSourceTitle",
+    )
+    val subColor by animateColorAsState(
+        targetValue = if (isFocused) Color.Black.copy(alpha = 0.65f) else StreamFlowColors.Muted,
+        animationSpec = tween(150),
+        label = "playerSourceSub",
+    )
+
+    val tags = remember(candidate) { StreamScoring.capabilityTags(candidate) }
+    val isVerified = SourceHealthProbe.isKnownHealthy(candidate.url)
+    val detailParts = listOfNotNull(
+        candidate.language,
+        candidate.size,
+        when {
+            isSelected -> "Playing"
+            isFailed -> "Failed earlier"
+            isVerified -> "Verified"
+            else -> null
+        },
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusEffect(
+                focused = isFocused,
+                cornerRadius = 14.dp,
+                focusedScale = 1.02f,
+                ringWidth = 0.dp,
+            )
+            .clip(shape)
+            .background(bgColor)
+            .border(
+                width = 1.dp,
+                color = if (isSelected && !isFocused) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.08f),
+                shape = shape,
+            )
+            .tvClickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = candidate.sourceName,
+                color = titleColor,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (isSelected) {
+                Text(
+                    text = "ACTIVE",
+                    color = if (isFocused) Color.Black else Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        if (detailParts.isNotEmpty()) {
+            Text(
+                text = detailParts.joinToString(" • "),
+                color = subColor,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (tags.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                tags.take(6).forEach { tag ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (isFocused) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.12f),
+                            )
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = tag,
+                            color = if (isFocused) Color.Black else Color.White.copy(alpha = 0.88f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerHudBadge(
+    text: String,
+    accent: Boolean = false,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (accent) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.10f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = text,
+            color = if (accent) Color.White else Color.White.copy(alpha = 0.82f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
     }
 }
 

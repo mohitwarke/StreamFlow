@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -64,6 +66,7 @@ import com.streamflow.app.integrations.embeds.EmbedRequest
 import com.streamflow.app.integrations.embeds.EmbedUrlResolver
 import com.streamflow.app.playback.DirectPlaybackLaunch
 import com.streamflow.app.playback.PlaybackResult
+import com.streamflow.app.playback.canonicalProgressKey
 import com.streamflow.app.player.NativeVideoPlayerScreen
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
@@ -99,7 +102,8 @@ fun MobileAppRoot() {
     val scope = rememberCoroutineScope()
 
     var activeBrowserRequest by remember { mutableStateOf<BrowserLaunchRequest?>(null) }
-    var selectedNativeContent by remember { mutableStateOf<StreamContent?>(null) }
+    val nativeContentStack = remember { mutableStateListOf<StreamContent>() }
+    val selectedNativeContent = nativeContentStack.lastOrNull()
     var activeDirectPlayback by remember { mutableStateOf<DirectPlaybackLaunch?>(null) }
     var showAddEditDialog by remember { mutableStateOf(false) }
     var editingWebsite by remember { mutableStateOf<WebsiteItem?>(null) }
@@ -109,216 +113,6 @@ fun MobileAppRoot() {
         if (uiState.statusMessage == null) return@LaunchedEffect
         delay(2_800L)
         viewModel.clearStatusMessage()
-    }
-
-    activeDirectPlayback?.let { launch ->
-        NativeVideoPlayerScreen(
-            title = launch.content.title,
-            stream = launch.stream,
-            preferences = uiState.preferences,
-            initialPositionMs = launch.resumePositionMs,
-            candidates = launch.candidates,
-            initialCandidateIndex = launch.initialCandidateIndex,
-            onProgressSaved = { posMs, durMs ->
-                viewModel.savePlaybackProgress(
-                    websiteId = null,
-                    title = launch.content.title,
-                    pageUrl = launch.stream.url,
-                    streamUrl = launch.stream.url,
-                    positionMs = posMs,
-                    durationMs = durMs,
-                )
-            },
-            onClose = { activeDirectPlayback = null },
-        )
-        return
-    }
-
-    // BrowserScreen must render ABOVE NativeContentDetailsScreen so launching an embed
-    // player opens immediately and pressing Back returns cleanly to the movie details screen.
-    val currentBrowser = activeBrowserRequest
-    if (currentBrowser != null) {
-        val linkedWebsite = currentBrowser.websiteId?.let { id ->
-            uiState.websites.find { it.id == id }
-        }
-        BrowserScreen(
-            request = currentBrowser,
-            preferences = uiState.preferences,
-            isFavorite = linkedWebsite?.isFavorite == true,
-            canToggleFavorite = linkedWebsite != null,
-            onToggleFavorite = {
-                linkedWebsite?.let { viewModel.toggleFavorite(it) }
-            },
-            onPageVisited = { title, url ->
-                viewModel.recordPageVisit(
-                    websiteId = currentBrowser.websiteId,
-                    title = title,
-                    url = url,
-                )
-            },
-            onLookupResumePosition = { pageUrl ->
-                viewModel.getSavedResumePositionMs(pageUrl)
-            },
-            onSavePlaybackProgress = { title, pageUrl, streamUrl, positionMs, durationMs ->
-                viewModel.savePlaybackProgress(
-                    websiteId = currentBrowser.websiteId,
-                    title = title,
-                    pageUrl = pageUrl,
-                    streamUrl = streamUrl,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                )
-            },
-            onExitBrowser = {
-                activeBrowserRequest = null
-            },
-        )
-        return
-    }
-
-    selectedNativeContent?.let { content ->
-        val isSaved = uiState.watchlist.any { it.id == content.id }
-        NativeContentDetailsScreen(
-            content = content,
-            isInWatchlist = isSaved,
-            savedWebsites = uiState.websites,
-            onPlay = {
-                scope.launch {
-                    try {
-                        when (val res = viewModel.resolveDirectPlayback(content)) {
-                            is PlaybackResult.NativeStream -> {
-                                activeDirectPlayback = DirectPlaybackLaunch(
-                                    content = content,
-                                    stream = res.stream,
-                                    resumePositionMs = res.resumePositionMs,
-                                )
-                            }
-                            is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
-                            is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        viewModel.postStatusMessage("Unable to start playback for ${content.title}")
-                    }
-                }
-            },
-            onPlayCandidate = { candidate ->
-                scope.launch {
-                    try {
-                        when (val res = viewModel.resolveCandidatePlayback(content, candidate)) {
-                            is PlaybackResult.NativeStream -> {
-                                activeDirectPlayback = DirectPlaybackLaunch(
-                                    content = content,
-                                    stream = res.stream,
-                                    candidates = listOf(candidate),
-                                    resumePositionMs = res.resumePositionMs,
-                                )
-                            }
-                            is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
-                            is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        viewModel.postStatusMessage("Unable to play the selected source")
-                    }
-                }
-            },
-            onPlayQueue = { rawCandidates, preferred ->
-                try {
-                    val (res, orderedQueue) = viewModel.resolveQueuePlayback(content, rawCandidates, preferred)
-                    when (res) {
-                        is PlaybackResult.NativeStream -> {
-                            activeDirectPlayback = DirectPlaybackLaunch(
-                                content = content,
-                                stream = res.stream,
-                                candidates = orderedQueue,
-                                initialCandidateIndex = 0,
-                                resumePositionMs = res.resumePositionMs,
-                            )
-                        }
-                        is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
-                        is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    viewModel.postStatusMessage("Unable to start playback for ${content.title}")
-                }
-            },
-            onResolveStreams = { item, season, episode ->
-                viewModel.resolveStreamsForContent(item, season, episode)
-            },
-            onWatchTrailer = {
-                scope.launch {
-                    try {
-                        val trailerUrl = viewModel.fetchTrailerUrl(content)
-                        if (trailerUrl != null) {
-                            selectedNativeContent = null
-                            activeBrowserRequest = BrowserLaunchRequest(
-                                websiteId = null,
-                                title = "${content.title} — Trailer",
-                                url = trailerUrl,
-                            )
-                        } else {
-                            viewModel.postStatusMessage("No official trailer found for ${content.title}")
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        viewModel.postStatusMessage("Unable to load trailer for ${content.title}")
-                    }
-                }
-            },
-            onLaunchEmbed = { provider, season, episode ->
-                scope.launch {
-                    try {
-                        when (val res = viewModel.resolveEmbedPlayback(content, provider, season, episode)) {
-                            is PlaybackResult.NativeStream -> {
-                                activeDirectPlayback = DirectPlaybackLaunch(
-                                    content = content,
-                                    stream = res.stream,
-                                    resumePositionMs = res.resumePositionMs,
-                                )
-                            }
-                            is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
-                            is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        viewModel.postStatusMessage("Unable to open ${provider.name}")
-                    }
-                }
-            },
-            onLoadDetails = { item -> viewModel.fetchContentDetails(item) },
-            onLoadSeasonEpisodes = { tmdbId, seasonNum -> viewModel.fetchSeasonEpisodes(tmdbId, seasonNum) },
-            onOpenSources = {
-                selectedNativeContent = null
-                navController.navigate(StreamFlowDestination.SOURCES.route) {
-                    popUpTo(StreamFlowDestination.DISCOVER.route) { saveState = true }
-                    launchSingleTop = true
-                    restoreState = true
-                }
-            },
-            onOpenWebsite = { site ->
-                selectedNativeContent = null
-                viewModel.recordVisit(site)
-                activeBrowserRequest = BrowserLaunchRequest(
-                    websiteId = site.id,
-                    title = site.name,
-                    url = site.url,
-                    preferredUserAgent = site.preferredUserAgent,
-                    renderMode = site.renderMode,
-                )
-            },
-            onToggleWatchlist = { viewModel.toggleWatchlist(content) },
-            onLoadRelated = { relatedSeed -> viewModel.fetchRelatedContent(relatedSeed) },
-            onSelectRelated = { related -> selectedNativeContent = related },
-            onBack = { selectedNativeContent = null },
-        )
-        return
     }
 
     val openWebsite: (WebsiteItem) -> Unit = { website ->
@@ -339,6 +133,10 @@ fun MobileAppRoot() {
             restoreState = true
         }
     }
+
+    val currentBrowser = activeBrowserRequest
+    val hasAnyOverlay = selectedNativeContent != null || currentBrowser != null || activeDirectPlayback != null
+    val isDetailsCovered = currentBrowser != null || activeDirectPlayback != null
 
     Box(
         modifier = Modifier
@@ -361,7 +159,9 @@ fun MobileAppRoot() {
                     hasTmdbKey = uiState.preferences.hasTmdbApiKey,
                     isLoading = uiState.isLoadingCatalog,
                     catalogError = uiState.catalogError,
-                    onSelectContent = { selectedNativeContent = it },
+                    isOnline = uiState.isOnline,
+                    isOverlayCovered = hasAnyOverlay,
+                    onSelectContent = { nativeContentStack.add(it) },
                     onResumeContinueWatching = { item ->
                         if (item.websiteId == null && !item.streamUrl.isNullOrBlank()) {
                             val pseudo = StreamContent(
@@ -381,6 +181,8 @@ fun MobileAppRoot() {
                                     userAgent = BrowserPolicy.userAgentFor(uiState.preferences.userAgentMode),
                                 ),
                                 resumePositionMs = item.positionMs,
+                                mediaKey = item.mediaKey,
+                                displayTitle = item.title,
                             )
                         } else {
                             val linkedSite = item.websiteId?.let { id -> uiState.websites.find { it.id == id } }
@@ -397,6 +199,11 @@ fun MobileAppRoot() {
                     onRemoveContinueWatching = { viewModel.removeContinueWatching(it) },
                     onRefresh = { viewModel.refreshNativeCatalog() },
                     onSearchTmdb = { query -> viewModel.searchTmdbOnline(query) },
+                    searchHistory = uiState.preferences.searchHistory,
+                    onSaveSearchQuery = { query -> viewModel.recordSearchQuery(query) },
+                    onRemoveSearchQuery = { query -> viewModel.removeSearchQuery(query) },
+                    onClearSearchHistory = { viewModel.clearSearchHistory() },
+                    onLoadCategory = { category -> viewModel.fetchCategoryCatalog(category) },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                 )
             }
@@ -520,6 +327,234 @@ fun MobileAppRoot() {
                 .navigationBarsPadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
         )
+
+        selectedNativeContent?.let { content ->
+            val isSaved = uiState.watchlist.any { it.id == content.id }
+            Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
+                NativeContentDetailsScreen(
+                    content = content,
+                    isInWatchlist = isSaved,
+                    savedWebsites = uiState.websites,
+                    isOnline = uiState.isOnline,
+                    isOverlayCovered = isDetailsCovered,
+                    onPlay = {
+                        scope.launch {
+                            try {
+                                when (val res = viewModel.resolveDirectPlayback(content)) {
+                                    is PlaybackResult.NativeStream -> {
+                                        activeDirectPlayback = DirectPlaybackLaunch(
+                                            content = content,
+                                            stream = res.stream,
+                                            resumePositionMs = res.resumePositionMs,
+                                        )
+                                    }
+                                    is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
+                                    is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                viewModel.postStatusMessage("Unable to start playback for ${content.title}")
+                            }
+                        }
+                    },
+                    onPlayCandidate = { candidate ->
+                        scope.launch {
+                            try {
+                                when (val res = viewModel.resolveCandidatePlayback(content, candidate)) {
+                                    is PlaybackResult.NativeStream -> {
+                                        activeDirectPlayback = DirectPlaybackLaunch(
+                                            content = content,
+                                            stream = res.stream,
+                                            candidates = listOf(candidate),
+                                            resumePositionMs = res.resumePositionMs,
+                                        )
+                                    }
+                                    is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
+                                    is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                viewModel.postStatusMessage("Unable to play the selected source")
+                            }
+                        }
+                    },
+                    onPlayQueue = { rawCandidates, preferred, seasonNum, episodeNum ->
+                        try {
+                            val (res, orderedQueue) = viewModel.resolveQueuePlayback(
+                                content = content,
+                                rawCandidates = rawCandidates,
+                                preferred = preferred,
+                                season = seasonNum,
+                                episode = episodeNum,
+                            )
+                            val key = content.canonicalProgressKey(seasonNum, episodeNum)
+                            val titleLabel = if (seasonNum != null && episodeNum != null) {
+                                "${content.title} • S${seasonNum}E${episodeNum}"
+                            } else {
+                                content.title
+                            }
+                            when (res) {
+                                is PlaybackResult.NativeStream -> {
+                                    activeDirectPlayback = DirectPlaybackLaunch(
+                                        content = content,
+                                        stream = res.stream,
+                                        candidates = orderedQueue,
+                                        initialCandidateIndex = 0,
+                                        resumePositionMs = res.resumePositionMs,
+                                        mediaKey = key,
+                                        displayTitle = titleLabel,
+                                    )
+                                }
+                                is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
+                                is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            viewModel.postStatusMessage("Unable to start playback for ${content.title}")
+                        }
+                    },
+                    onResolveStreams = { item, season, episode ->
+                        viewModel.resolveStreamsForContent(item, season, episode)
+                    },
+                    onWatchTrailer = {
+                        scope.launch {
+                            try {
+                                val trailerUrl = viewModel.fetchTrailerUrl(content)
+                                if (trailerUrl != null) {
+                                    activeBrowserRequest = BrowserLaunchRequest(
+                                        websiteId = null,
+                                        title = "${content.title} — Trailer",
+                                        url = trailerUrl,
+                                    )
+                                } else {
+                                    viewModel.postStatusMessage("No official trailer found for ${content.title}")
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                viewModel.postStatusMessage("Unable to load trailer for ${content.title}")
+                            }
+                        }
+                    },
+                    onLaunchEmbed = { provider, season, episode ->
+                        scope.launch {
+                            try {
+                                when (val res = viewModel.resolveEmbedPlayback(content, provider, season, episode)) {
+                                    is PlaybackResult.NativeStream -> {
+                                        activeDirectPlayback = DirectPlaybackLaunch(
+                                            content = content,
+                                            stream = res.stream,
+                                            resumePositionMs = res.resumePositionMs,
+                                        )
+                                    }
+                                    is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
+                                    is PlaybackResult.Unavailable -> viewModel.postStatusMessage(res.reason)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                viewModel.postStatusMessage("Unable to open ${provider.name}")
+                            }
+                        }
+                    },
+                    onLoadDetails = { item -> viewModel.fetchContentDetails(item) },
+                    onLoadSeasonEpisodes = { tmdbId, seasonNum -> viewModel.fetchSeasonEpisodes(tmdbId, seasonNum) },
+                    onOpenSources = {
+                        nativeContentStack.clear()
+                        navController.navigate(StreamFlowDestination.SOURCES.route) {
+                            popUpTo(StreamFlowDestination.DISCOVER.route) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
+                    onOpenWebsite = { site ->
+                        viewModel.recordVisit(site)
+                        activeBrowserRequest = BrowserLaunchRequest(
+                            websiteId = site.id,
+                            title = site.name,
+                            url = site.url,
+                            preferredUserAgent = site.preferredUserAgent,
+                            renderMode = site.renderMode,
+                        )
+                    },
+                    onToggleWatchlist = { viewModel.toggleWatchlist(content) },
+                    onLoadRelated = { relatedSeed -> viewModel.fetchRelatedContent(relatedSeed) },
+                    onSelectRelated = { related -> nativeContentStack.add(related) },
+                    onBack = {
+                        if (nativeContentStack.isNotEmpty()) {
+                            nativeContentStack.removeAt(nativeContentStack.lastIndex)
+                        }
+                    },
+                )
+            }
+        }
+
+        if (currentBrowser != null) {
+            val linkedWebsite = currentBrowser.websiteId?.let { id ->
+                uiState.websites.find { it.id == id }
+            }
+            Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
+                BrowserScreen(
+                    request = currentBrowser,
+                    preferences = uiState.preferences,
+                    isFavorite = linkedWebsite?.isFavorite == true,
+                    canToggleFavorite = linkedWebsite != null,
+                    onToggleFavorite = {
+                        linkedWebsite?.let { viewModel.toggleFavorite(it) }
+                    },
+                    onPageVisited = { title, url ->
+                        viewModel.recordPageVisit(
+                            websiteId = currentBrowser.websiteId,
+                            title = title,
+                            url = url,
+                        )
+                    },
+                    onLookupResumePosition = { pageUrl ->
+                        viewModel.getSavedResumePositionMs(pageUrl)
+                    },
+                    onSavePlaybackProgress = { title, pageUrl, streamUrl, positionMs, durationMs ->
+                        viewModel.savePlaybackProgress(
+                            websiteId = currentBrowser.websiteId,
+                            title = title,
+                            pageUrl = pageUrl,
+                            streamUrl = streamUrl,
+                            positionMs = positionMs,
+                            durationMs = durationMs,
+                        )
+                    },
+                    onExitBrowser = {
+                        activeBrowserRequest = null
+                    },
+                )
+            }
+        }
+
+        activeDirectPlayback?.let { launch ->
+            Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
+                NativeVideoPlayerScreen(
+                    title = launch.displayTitle,
+                    stream = launch.stream,
+                    preferences = uiState.preferences,
+                    initialPositionMs = launch.resumePositionMs,
+                    candidates = launch.candidates,
+                    initialCandidateIndex = launch.initialCandidateIndex,
+                    onProgressSaved = { posMs, durMs ->
+                        viewModel.savePlaybackProgress(
+                            websiteId = null,
+                            title = launch.displayTitle,
+                            pageUrl = launch.mediaKey,
+                            streamUrl = launch.stream.url,
+                            positionMs = posMs,
+                            durationMs = durMs,
+                        )
+                    },
+                    onClose = { activeDirectPlayback = null },
+                )
+            }
+        }
 
         uiState.statusMessage?.let { message ->
             val toastShape = RoundedCornerShape(50)

@@ -189,6 +189,41 @@ class LocalWebsiteRepositoryTest {
         )
         assertEquals(WebsiteRenderMode.LITE_WEB, repository.observeWebsites().first().single().renderMode)
     }
+
+    @Test
+    fun deduplicatesNativeContinueWatchingAcrossMultipleSourceProxies() = runTest {
+        var tick = 1_000L
+        val repository = LocalWebsiteRepository(
+            websiteDao = FakeWebsiteDao(),
+            historyDao = FakeHistoryDao(),
+            playbackProgressDao = FakePlaybackProgressDao(),
+            seedStateStore = FakeSeedStateStore(),
+            clock = { ++tick },
+        )
+
+        repository.savePlaybackProgress(
+            websiteId = null,
+            title = "Inception",
+            pageUrl = "https://proxy-a.example.com/stream.m3u8",
+            streamUrl = "https://proxy-a.example.com/stream.m3u8",
+            positionMs = 120_000L,
+            durationMs = 7_200_000L,
+        )
+        repository.savePlaybackProgress(
+            websiteId = null,
+            title = "Inception",
+            pageUrl = "streamflow://native/movie-27205",
+            streamUrl = "https://proxy-b.example.com/stream.m3u8",
+            positionMs = 360_000L,
+            durationMs = 7_200_000L,
+        )
+
+        val entries = repository.observeContinueWatching().first()
+        assertEquals(1, entries.size)
+        assertEquals("Inception", entries.single().title)
+        assertEquals(360_000L, entries.single().positionMs)
+        assertEquals("https://proxy-b.example.com/stream.m3u8", entries.single().streamUrl)
+    }
 }
 
 private class FakeSeedStateStore : SeedStateStore {
@@ -300,6 +335,13 @@ private class FakePlaybackProgressDao : PlaybackProgressDao {
 
     override suspend fun deleteByMediaKey(mediaKey: String) {
         items.value = items.value.filterNot { it.mediaKey == mediaKey }
+    }
+
+    override suspend fun deleteDuplicateNativeEntries(keepMediaKey: String, title: String) {
+        val norm = title.trim().lowercase()
+        items.value = items.value.filterNot {
+            it.websiteId == null && it.mediaKey != keepMediaKey && it.title.trim().lowercase() == norm
+        }
     }
 
     override suspend fun clearAll() {

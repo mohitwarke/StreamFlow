@@ -90,6 +90,11 @@ class PreferencesDataStore(
                 preferredDebridProviderId = DebridProviders.byId(prefs[KEY_PREFERRED_DEBRID_PROVIDER])?.id.orEmpty(),
                 enabledPluginIds = prefs[KEY_ENABLED_PLUGIN_IDS].orEmpty(),
                 pluginStateJson = prefs[KEY_PLUGIN_STATE_JSON].orEmpty(),
+                searchHistory = prefs[KEY_SEARCH_HISTORY]
+                    ?.split('\n')
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    .orEmpty(),
             )
         }
 
@@ -255,6 +260,39 @@ class PreferencesDataStore(
         else -> null
     }
 
+    suspend fun addSearchQuery(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        context.streamFlowDataStore.edit { prefs ->
+            val current = prefs[KEY_SEARCH_HISTORY]
+                ?.split('\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+            val updated = (listOf(clean) + current.filterNot { it.equals(clean, ignoreCase = true) })
+                .take(MAX_SEARCH_HISTORY)
+            prefs[KEY_SEARCH_HISTORY] = updated.joinToString("\n")
+        }
+    }
+
+    suspend fun removeSearchQuery(query: String) {
+        val clean = query.trim()
+        context.streamFlowDataStore.edit { prefs ->
+            val current = prefs[KEY_SEARCH_HISTORY]
+                ?.split('\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() && !it.equals(clean, ignoreCase = true) }
+                .orEmpty()
+            prefs[KEY_SEARCH_HISTORY] = current.joinToString("\n")
+        }
+    }
+
+    suspend fun clearSearchHistory() {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs.remove(KEY_SEARCH_HISTORY)
+        }
+    }
+
     override suspend fun getPreloadedSeedVersion(): Int {
         return context.streamFlowDataStore.data
             .catch { emit(emptyPreferences()) }
@@ -294,5 +332,7 @@ class PreferencesDataStore(
         private val KEY_PREFERRED_DEBRID_PROVIDER = stringPreferencesKey("preferred_debrid_provider_id")
         private val KEY_ENABLED_PLUGIN_IDS = stringSetPreferencesKey("enabled_plugin_ids")
         private val KEY_PLUGIN_STATE_JSON = stringPreferencesKey("plugin_state_json")
+        private val KEY_SEARCH_HISTORY = stringPreferencesKey("search_history")
+        private const val MAX_SEARCH_HISTORY = 12
     }
 }

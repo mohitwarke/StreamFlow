@@ -40,6 +40,7 @@ import com.streamflow.app.playback.PlaybackRequest
 import com.streamflow.app.playback.PlaybackResult
 import com.streamflow.app.playback.SourceHealthProbe
 import com.streamflow.app.playback.SourceResolutionUpdate
+import com.streamflow.app.playback.canonicalProgressKey
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,6 +65,7 @@ data class StreamFlowUiState(
     val catalogError: String? = null,
     val preferences: BrowserPreferences = BrowserPreferences(),
     val statusMessage: String? = null,
+    val isOnline: Boolean = true,
 ) {
     val recentlyVisited: List<WebsiteItem>
         get() = websites
@@ -99,6 +101,7 @@ class StreamFlowViewModel(
     private val nativeCatalogRepository: NativeCatalogRepository? = null,
     private val playbackManager: PlaybackManager = PlaybackManager(),
     private val pluginManager: PluginManager? = null,
+    private val isOnlineFlow: StateFlow<Boolean> = MutableStateFlow(true),
 ) : ViewModel() {
 
     private val scraperProviders: List<ScraperProviderInfo> =
@@ -161,10 +164,12 @@ class StreamFlowViewModel(
         state.copy(pluginState = plugins)
     }.combine(statusMessage) { state, message ->
         state.copy(statusMessage = message)
+    }.combine(isOnlineFlow) { state, online ->
+        state.copy(isOnline = online)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = StreamFlowUiState(),
+        initialValue = StreamFlowUiState(isOnline = isOnlineFlow.value),
     )
 
     init {
@@ -173,6 +178,18 @@ class StreamFlowViewModel(
         }
         viewModelScope.launch {
             pluginManager?.initialize()
+        }
+        viewModelScope.launch {
+            var wasOffline = !isOnlineFlow.value
+            isOnlineFlow.collect { online ->
+                if (!online) {
+                    wasOffline = true
+                } else if (wasOffline) {
+                    wasOffline = false
+                    statusMessage.value = "Back online! Refreshing catalog…"
+                    refreshNativeCatalog()
+                }
+            }
         }
         refreshNativeCatalog()
     }
@@ -190,13 +207,21 @@ class StreamFlowViewModel(
                 val result = repo.loadCatalog(sources, tmdbKey)
                 if (token == catalogRefreshToken) {
                     nativeCatalogItems.value = result.items
-                    catalogError.value = result.errorMessage
+                    catalogError.value = if (!isOnlineFlow.value && result.items.isEmpty()) {
+                        null
+                    } else {
+                        result.errorMessage
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (token == catalogRefreshToken) {
-                    catalogError.value = e.message ?: "Unable to load catalog"
+                    catalogError.value = if (!isOnlineFlow.value) {
+                        null
+                    } else {
+                        e.message ?: "Unable to load catalog"
+                    }
                 }
             } finally {
                 if (token == catalogRefreshToken) {
@@ -213,6 +238,31 @@ class StreamFlowViewModel(
     suspend fun searchTmdbOnline(query: String): List<StreamContent> {
         val repo = nativeCatalogRepository ?: return emptyList()
         return repo.searchTmdb(query, currentTmdbApiKey())
+    }
+
+    suspend fun fetchCategoryCatalog(categoryName: String): List<StreamContent> {
+        val repo = nativeCatalogRepository ?: return emptyList()
+        return repo.fetchCategoryCatalog(currentTmdbApiKey(), categoryName)
+    }
+
+    fun recordSearchQuery(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        viewModelScope.launch {
+            preferencesRepository.addSearchQuery(clean)
+        }
+    }
+
+    fun removeSearchQuery(query: String) {
+        viewModelScope.launch {
+            preferencesRepository.removeSearchQuery(query)
+        }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch {
+            preferencesRepository.clearSearchHistory()
+        }
     }
 
     suspend fun fetchTrailerUrl(content: StreamContent): String? {
@@ -438,24 +488,30 @@ class StreamFlowViewModel(
         content: StreamContent,
         rawCandidates: List<ResolvedStreamCandidate>,
         preferred: ResolvedStreamCandidate? = null,
+        season: Int? = content.seasonNumber,
+        episode: Int? = content.episodeNumber,
     ): Pair<PlaybackResult, List<ResolvedStreamCandidate>> {
         val ordered = preparePlaybackQueue(rawCandidates, preferred)
         for (candidate in ordered) {
-            val result = resolveCandidatePlayback(content, candidate)
+            val result = resolveCandidatePlayback(content, candidate, season, episode)
             if (result !is PlaybackResult.Unavailable) {
                 val reordered = listOf(candidate) + ordered.filterNot { it.url == candidate.url }
                 return result to reordered
             }
         }
-        val fallback = resolveDirectPlayback(content)
+        val fallback = resolveDirectPlayback(content, season, episode)
         return fallback to ordered
     }
 
     suspend fun resolveCandidatePlayback(
         content: StreamContent,
         candidate: ResolvedStreamCandidate,
+        season: Int? = content.seasonNumber,
+        episode: Int? = content.episodeNumber,
     ): PlaybackResult {
-        val resumeMs = getSavedResumePositionMs(candidate.url)
+        val mediaKey = content.canonicalProgressKey(season, episode)
+        val resumeMs = getSavedResumePositionMs(mediaKey).takeIf { it > 0L }
+            ?: getSavedResumePositionMs(candidate.url)
         return playbackManager.resolve(
             PlaybackRequest(
                 title = content.title,
@@ -742,9 +798,15 @@ class StreamFlowViewModel(
         }
     }
 
-    suspend fun resolveDirectPlayback(content: StreamContent): PlaybackResult {
+    suspend fun resolveDirectPlayback(
+        content: StreamContent,
+        season: Int? = content.seasonNumber,
+        episode: Int? = content.episodeNumber,
+    ): PlaybackResult {
         val url = content.streamUrl
-        val resumeMs = if (!url.isNullOrBlank()) getSavedResumePositionMs(url) else 0L
+        val mediaKey = content.canonicalProgressKey(season, episode)
+        val resumeMs = getSavedResumePositionMs(mediaKey).takeIf { it > 0L }
+            ?: if (!url.isNullOrBlank()) getSavedResumePositionMs(url) else 0L
         return playbackManager.resolve(
             PlaybackRequest(
                 title = content.title,
@@ -794,6 +856,7 @@ class StreamFlowViewModel(
                 nativeCatalogRepository = appContainer.nativeCatalogRepository,
                 playbackManager = appContainer.playbackManager,
                 pluginManager = appContainer.pluginManager,
+                isOnlineFlow = appContainer.networkConnectivityObserver.isOnline,
             ) as T
         }
     }

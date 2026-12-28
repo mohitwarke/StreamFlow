@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -89,7 +90,10 @@ import com.streamflow.app.integrations.embeds.EmbedProvider
 import com.streamflow.app.integrations.embeds.EmbedProviderRegistry
 import com.streamflow.app.integrations.providers.TmdbContentDetails
 import com.streamflow.app.integrations.providers.TmdbEpisodeDetails
+import com.streamflow.app.playback.SourceHealthProbe
 import com.streamflow.app.playback.SourceResolutionUpdate
+import com.streamflow.app.playback.StreamScoring
+import com.streamflow.app.ui.components.OfflineStatusBanner
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.components.tvClickable
@@ -116,7 +120,7 @@ fun NativeContentDetailsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onPlayCandidate: (ResolvedStreamCandidate) -> Unit = { onPlay() },
-    onPlayQueue: (suspend (candidates: List<ResolvedStreamCandidate>, preferred: ResolvedStreamCandidate?) -> Unit)? = null,
+    onPlayQueue: (suspend (candidates: List<ResolvedStreamCandidate>, preferred: ResolvedStreamCandidate?, season: Int?, episode: Int?) -> Unit)? = null,
     onResolveStreams: (content: StreamContent, season: Int, episode: Int) -> Flow<SourceResolutionUpdate> =
         { _, _, _ -> flowOf(SourceResolutionUpdate()) },
     onLaunchEmbed: (provider: EmbedProvider, season: Int, episode: Int) -> Unit = { _, _, _ -> },
@@ -125,6 +129,8 @@ fun NativeContentDetailsScreen(
     onLoadRelated: suspend (StreamContent) -> List<StreamContent> = { emptyList() },
     onSelectRelated: (StreamContent) -> Unit = {},
     onOpenSources: (() -> Unit)? = null,
+    isOnline: Boolean = true,
+    isOverlayCovered: Boolean = false,
 ) {
     val primaryFocusRequester = remember { FocusRequester() }
     val sourcesButtonFocusRequester = remember { FocusRequester() }
@@ -133,17 +139,43 @@ fun NativeContentDetailsScreen(
 
     var isSourcesDrawerOpen by remember(content.id) { mutableStateOf(false) }
     var hasOpenedSourcesDrawer by remember(content.id) { mutableStateOf(false) }
+    var lastFocusedActionKey by remember(content.id) { mutableStateOf<String?>(null) }
+    val episodeFocusRequesters = remember(content.id) { mutableMapOf<Int, FocusRequester>() }
+    var wasOverlayCovered by remember(content.id) { mutableStateOf(false) }
+    var wasOffline by remember(content.id) { mutableStateOf(!isOnline) }
 
     LaunchedEffect(content.id) {
         scrollState.scrollTo(0)
-        runCatching { primaryFocusRequester.requestFocus() }
+        if (!isOverlayCovered) {
+            runCatching { primaryFocusRequester.requestFocus() }
+        }
     }
-    BackHandler(enabled = !isSourcesDrawerOpen, onBack = onBack)
+    BackHandler(enabled = !isSourcesDrawerOpen && !isOverlayCovered, onBack = onBack)
 
     LaunchedEffect(isSourcesDrawerOpen) {
         if (!isSourcesDrawerOpen && hasOpenedSourcesDrawer) {
             delay(60L)
             runCatching { sourcesButtonFocusRequester.requestFocus() }
+        }
+    }
+
+    // Restore focus directly back to the exact episode card or Play button when returning from Player/WebView.
+    LaunchedEffect(isTv, isOverlayCovered) {
+        if (isOverlayCovered) {
+            wasOverlayCovered = true
+        } else if (wasOverlayCovered) {
+            wasOverlayCovered = false
+            if (isTv) {
+                val targetRequester = when (val key = lastFocusedActionKey) {
+                    "play" -> primaryFocusRequester
+                    null -> primaryFocusRequester
+                    else -> key.removePrefix("ep-").toIntOrNull()?.let { episodeFocusRequesters[it] } ?: primaryFocusRequester
+                }
+                repeat(5) {
+                    if (runCatching { targetRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+                    delay(40L)
+                }
+            }
         }
     }
 
@@ -157,7 +189,16 @@ fun NativeContentDetailsScreen(
     var resolveNonce by remember(content.id) { mutableIntStateOf(0) }
     val uiScope = rememberCoroutineScope()
 
-    LaunchedEffect(content.id) {
+    LaunchedEffect(isOnline) {
+        if (!isOnline) {
+            wasOffline = true
+        } else if (wasOffline) {
+            wasOffline = false
+            resolveNonce++
+        }
+    }
+
+    LaunchedEffect(content.id, resolveNonce) {
         richDetails = try {
             onLoadDetails(content)
         } catch (e: CancellationException) {
@@ -218,7 +259,7 @@ fun NativeContentDetailsScreen(
     var isPreparingPlayback by remember(content.id) { mutableStateOf(false) }
     var waitCapReached by remember(content.id, selectedSeason, selectedEpisode, resolveNonce) { mutableStateOf(false) }
 
-    LaunchedEffect(effectiveTmdbId, selectedSeason, isSeriesLike) {
+    LaunchedEffect(effectiveTmdbId, selectedSeason, isSeriesLike, resolveNonce) {
         val tmdbId = effectiveTmdbId
         episodes = if (tmdbId != null && isSeriesLike) {
             try {
@@ -258,7 +299,12 @@ fun NativeContentDetailsScreen(
             uiScope.launch {
                 isPreparingPlayback = true
                 try {
-                    onPlayQueue(queue, preferred)
+                    onPlayQueue(
+                        queue,
+                        preferred,
+                        if (isSeriesLike) selectedSeason else null,
+                        if (isSeriesLike) selectedEpisode else null,
+                    )
                 } finally {
                     isPreparingPlayback = false
                 }
@@ -292,6 +338,7 @@ fun NativeContentDetailsScreen(
     val isPlayBusy = pendingPlayMovie || isPreparingPlayback || (pendingAutoPlayEpisode == selectedEpisode)
 
     val primaryPlayAction: () -> Unit = {
+        lastFocusedActionKey = "play"
         if (!isPlayBusy) {
             when {
                 !streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty() -> {
@@ -365,15 +412,15 @@ fun NativeContentDetailsScreen(
             .background(StreamFlowColors.Background)
             .verticalScroll(scrollState),
     ) {
-        // Edge-to-edge cinematic backdrop with a floating back button and top-aligned title,
-        // metadata, and action buttons (managed from the top instead of the bottom edge).
+        // Edge-to-edge cinematic backdrop sized naturally to its foreground Column (no IntrinsicSize,
+        // which is forbidden around SubcomposeLayout children like LazyRow) so Episodes follow right below Play.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isTv) 440.dp else 340.dp)
+                .heightIn(min = if (isTv) 260.dp else 210.dp)
                 .background(StreamFlowColors.SurfaceVariant),
         ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Filled.Movie,
                     contentDescription = null,
@@ -389,14 +436,14 @@ fun NativeContentDetailsScreen(
                         .build(),
                     contentDescription = effectiveContent.title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.matchParentSize(),
                 )
             }
 
             // Top scrim darkens the upper artwork so the top-aligned details stay crisp.
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
@@ -411,7 +458,7 @@ fun NativeContentDetailsScreen(
             // Bottom scrim melts artwork into the content surface.
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
@@ -425,7 +472,7 @@ fun NativeContentDetailsScreen(
             )
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .background(
                         Brush.horizontalGradient(
                             colorStops = arrayOf(
@@ -446,6 +493,7 @@ fun NativeContentDetailsScreen(
                         start = if (isTv) 28.dp else 14.dp,
                         end = if (isTv) 32.dp else 16.dp,
                         top = if (isTv) 12.dp else 8.dp,
+                        bottom = if (isTv) 20.dp else 16.dp,
                     ),
                 verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp),
             ) {
@@ -567,11 +615,15 @@ fun NativeContentDetailsScreen(
                 .padding(
                     start = if (isTv) 32.dp else 16.dp,
                     end = if (isTv) 32.dp else 16.dp,
-                    top = if (isTv) 16.dp else 12.dp,
+                    top = if (isTv) 8.dp else 6.dp,
                     bottom = if (isTv) 44.dp else 32.dp,
                 ),
-            verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 20.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 16.dp),
         ) {
+            if (!isOnline) {
+                OfflineStatusBanner(compact = true)
+            }
+
             // Episodes first (for series), then Info, then related titles.
             if (isSeriesLike) {
                 EpisodesSection(
@@ -580,6 +632,9 @@ fun NativeContentDetailsScreen(
                     selectedSeason = selectedSeason,
                     selectedEpisode = selectedEpisode,
                     loadingEpisode = pendingAutoPlayEpisode ?: if (isPreparingPlayback) selectedEpisode else null,
+                    focusRequesterForEpisode = { epNum ->
+                        episodeFocusRequesters.getOrPut(epNum) { FocusRequester() }
+                    },
                     onSelectSeason = { seasonNum ->
                         selectedSeason = seasonNum
                         selectedEpisode = 1
@@ -587,6 +642,7 @@ fun NativeContentDetailsScreen(
                         pendingPlayMovie = false
                     },
                     onSelectEpisodeAndPlay = { epNum ->
+                        lastFocusedActionKey = "ep-$epNum"
                         if (!isPreparingPlayback) {
                             if (epNum == selectedEpisode && !streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty()) {
                                 launchCandidates(streamUpdate.candidates, null)
@@ -1005,6 +1061,7 @@ private fun EpisodesSection(
     selectedSeason: Int,
     selectedEpisode: Int,
     loadingEpisode: Int?,
+    focusRequesterForEpisode: (Int) -> FocusRequester,
     onSelectSeason: (Int) -> Unit,
     onSelectEpisodeAndPlay: (Int) -> Unit,
     onStepSeason: (Int) -> Unit,
@@ -1062,6 +1119,7 @@ private fun EpisodesSection(
                         episode = ep,
                         isSelected = ep.episodeNumber == selectedEpisode,
                         isStarting = ep.episodeNumber == loadingEpisode,
+                        modifier = Modifier.focusRequester(focusRequesterForEpisode(ep.episodeNumber)),
                         onClick = { onSelectEpisodeAndPlay(ep.episodeNumber) },
                     )
                 }
@@ -1076,6 +1134,7 @@ private fun EpisodeCard(
     isSelected: Boolean,
     isStarting: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
@@ -1133,7 +1192,7 @@ private fun EpisodeCard(
     )
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(cardWidth)
             .onFocusChanged { isFocused = it.isFocused }
             .tvClickable(onClick = onClick),
@@ -1537,12 +1596,19 @@ private fun StreamSourceRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            val isVerified = SourceHealthProbe.isKnownHealthy(candidate.url)
+            val isFailed = SourceHealthProbe.isRecentlyFailed(candidate.url)
             val detail = listOfNotNull(
                 candidate.sourceName,
                 candidate.language,
                 candidate.size,
+                when {
+                    isVerified -> "Verified"
+                    isFailed -> "Unstable earlier"
+                    else -> null
+                },
                 candidate.subtitle?.takeIf { it.isNotBlank() },
-            ).joinToString(" • ")
+            ).distinct().joinToString(" • ")
             if (detail.isNotEmpty()) {
                 Text(
                     text = detail,
@@ -1552,27 +1618,28 @@ private fun StreamSourceRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val capabilityTags = remember(candidate) { StreamScoring.capabilityTags(candidate) }
+            if (capabilityTags.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 3.dp),
+                ) {
+                    capabilityTags.take(5).forEachIndexed { idx, tag ->
+                        SourceBadge(
+                            label = tag,
+                            highlight = idx == 0 || tag == "Multi-Audio" || tag.startsWith("CC") || tag == "Subtitles",
+                        )
+                    }
+                }
+            }
         }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (candidate.hasMultiAudio) {
-                SourceBadge(label = "Multi-Audio", highlight = true)
-            }
-            candidate.qualityLabel?.takeIf { it.isNotBlank() }?.let {
-                SourceBadge(label = it, highlight = !candidate.hasMultiAudio)
-            }
-            candidate.formatLabel?.takeIf { it.isNotBlank() }?.let {
-                SourceBadge(label = it, highlight = false)
-            }
-            Icon(
-                imageVector = Icons.Filled.PlayArrow,
-                contentDescription = "Play stream",
-                tint = playTint,
-                modifier = Modifier.size(20.dp),
-            )
-        }
+        Icon(
+            imageVector = Icons.Filled.PlayArrow,
+            contentDescription = "Play stream",
+            tint = playTint,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 

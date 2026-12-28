@@ -15,7 +15,12 @@ data class PlaybackProgress(
     val updatedAt: Long,
 ) {
     val displayHost: String
-        get() = UrlValidator.extractDisplayHost(pageUrl)
+        get() = if (pageUrl.startsWith("streamflow://", ignoreCase = true)) {
+            streamUrl?.takeIf { it.isNotBlank() }?.let { UrlValidator.extractDisplayHost(it) }
+                ?: "StreamFlow"
+        } else {
+            UrlValidator.extractDisplayHost(pageUrl)
+        }
 
     val progressFraction: Float
         get() = if (durationMs > 0L) {
