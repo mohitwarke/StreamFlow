@@ -1,10 +1,7 @@
 package com.streamflow.app.ui.tv
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,13 +10,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,7 +45,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -88,6 +84,7 @@ import com.streamflow.app.playback.DirectPlaybackLaunch
 import com.streamflow.app.playback.PlaybackResult
 import com.streamflow.app.playback.canonicalProgressKey
 import com.streamflow.app.player.NativeVideoPlayerScreen
+import com.streamflow.app.ui.components.AppUpdateDialog
 import com.streamflow.app.ui.components.StreamFlowBrandHeader
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.components.tvFocusEffect
@@ -238,6 +235,8 @@ fun TvAppRoot() {
                         onRemoveSearchQuery = { query -> viewModel.removeSearchQuery(query) },
                         onClearSearchHistory = { viewModel.clearSearchHistory() },
                         onLoadCategory = { category -> viewModel.fetchCategoryCatalog(category) },
+                        onLoadCategoryResult = { category, type, page -> viewModel.fetchCategoryCatalogResult(category, type, page) },
+                        recommendations = uiState.recommendations,
                     )
                 }
                 composable(StreamFlowDestination.SOURCES.route) {
@@ -337,20 +336,20 @@ fun TvAppRoot() {
                         onRequestClearCookies = {
                             pendingConfirmation = PendingConfirmation.ClearCookies
                         },
+                        isCheckingUpdate = uiState.isCheckingUpdate,
+                        onCheckForUpdate = { viewModel.checkForAppUpdate() },
                     )
                 }
             }
 
-        // Floating icon-only rail that expands smoothly over content when focused
+        // Floating icon-only rail that expands smoothly over content when focused (centered vertically, no Channels & Sites clutter).
         TvFloatingSidebar(
             currentRoute = currentRoute,
-            quickSites = remember(uiState.websites) {
-                val favs = uiState.websites.filter { it.isFavorite }
-                (favs + uiState.websites.filterNot { it.isFavorite }).take(4)
-            },
+            hasUpdateAvailable = uiState.availableUpdate != null,
             onSelectDestination = navigateTo,
-            onOpenWebsite = openWebsite,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .focusProperties { canFocus = !hasAnyOverlay },
         )
         }
 
@@ -610,6 +609,13 @@ fun TvAppRoot() {
         }
     }
 
+    uiState.availableUpdate?.let { update ->
+        AppUpdateDialog(
+            update = update,
+            onDismiss = { viewModel.dismissUpdateDialog() },
+        )
+    }
+
     selectedWebsiteForActions?.let { website ->
         TvWebsiteActionsDialog(
             website = website,
@@ -734,31 +740,22 @@ fun TvAppRoot() {
 @Composable
 private fun TvFloatingSidebar(
     currentRoute: String,
-    quickSites: List<WebsiteItem>,
     onSelectDestination: (StreamFlowDestination) -> Unit,
-    onOpenWebsite: (WebsiteItem) -> Unit,
     modifier: Modifier = Modifier,
+    hasUpdateAvailable: Boolean = false,
 ) {
     var isExpanded by remember { mutableStateOf(false) }
     val sidebarWidth by animateDpAsState(
         targetValue = if (isExpanded) 232.dp else 64.dp,
-        animationSpec = spring(
-            dampingRatio = 0.84f,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
+        animationSpec = tween(durationMillis = 150),
         label = "tvSidebarWidth",
     )
     val scrimAlpha by animateFloatAsState(
         targetValue = if (isExpanded) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = tween(durationMillis = 120),
         label = "tvSidebarScrim",
     )
-    // Smooth label reveal while the rail expands; labels ledger behind the spring.
-    val labelAlpha by animateFloatAsState(
-        targetValue = if (isExpanded) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow),
-        label = "tvSidebarLabel",
-    )
+    val labelAlpha = if (isExpanded) 1f else 0f
 
     val timeFormatter = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
     var clockText by remember { mutableStateOf(timeFormatter.format(Date())) }
@@ -769,58 +766,37 @@ private fun TvFloatingSidebar(
         }
     }
 
-    val sidebarShape = RoundedCornerShape(24.dp)
-    val badgeColors = remember {
-        listOf(
-            Color(0xFF0A84FF),
-            Color(0xFF5E5CE6),
-            Color(0xFFFF9F0A),
-            Color(0xFF30D158),
-        )
-    }
+    val sidebarShape = RoundedCornerShape(26.dp)
 
     Box(modifier = modifier) {
-        // Soft dim over content while the rail is expanded, drawn without a blur for Mali-470.
+        // Crisp dim overlay while the rail is expanded, zero blur cost on Mali-470.
         if (scrimAlpha > 0.01f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = scrimAlpha }
-                    .background(Color.Black.copy(alpha = 0.46f)),
+                    .background(Color.Black.copy(alpha = 0.56f)),
             )
         }
         Column(
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .padding(start = 14.dp, top = 16.dp, bottom = 16.dp)
+                .padding(start = 14.dp, top = 20.dp, bottom = 20.dp)
                 .width(sidebarWidth)
-                .fillMaxHeight()
+                .wrapContentHeight()
                 .onFocusChanged { isExpanded = it.hasFocus }
-                .graphicsLayer {
-                    shadowElevation = if (isExpanded) 28.dp.toPx() else 12.dp.toPx()
-                    shape = sidebarShape
-                    clip = true
-                }
                 .clip(sidebarShape)
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0f to Color(0xFF28282E).copy(alpha = if (isExpanded) 0.98f else 0.92f),
-                            0.45f to Color(0xFF1A1A1F).copy(alpha = if (isExpanded) 0.98f else 0.92f),
-                            1f to Color(0xFF121216).copy(alpha = if (isExpanded) 0.99f else 0.94f),
-                        ),
-                    ),
-                )
+                .background(if (isExpanded) Color(0xFF131318) else Color(0xFF121217).copy(alpha = 0.97f))
                 .border(
                     width = 1.dp,
-                    color = Color.White.copy(alpha = if (isExpanded) 0.18f else 0.10f),
+                    color = Color.White.copy(alpha = if (isExpanded) 0.16f else 0.10f),
                     shape = sidebarShape,
                 )
-                .padding(horizontal = if (isExpanded) 12.dp else 8.dp, vertical = 16.dp)
+                .padding(horizontal = if (isExpanded) 12.dp else 8.dp, vertical = 18.dp)
                 .verticalScroll(rememberScrollState())
                 .focusRestorer(),
             horizontalAlignment = if (isExpanded) Alignment.Start else Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
         ) {
             // Header row: compact mark when collapsed, brand + live clock when expanded
             if (labelAlpha > 0.01f) {
@@ -829,7 +805,7 @@ private fun TvFloatingSidebar(
                         .fillMaxWidth()
                         .graphicsLayer { alpha = labelAlpha }
                         .padding(horizontal = 6.dp)
-                        .padding(bottom = 14.dp),
+                        .padding(bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -850,7 +826,7 @@ private fun TvFloatingSidebar(
                 Box(
                     modifier = Modifier
                         .graphicsLayer { alpha = 1f - labelAlpha }
-                        .padding(bottom = 14.dp)
+                        .padding(bottom = 10.dp)
                         .size(30.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -870,42 +846,9 @@ private fun TvFloatingSidebar(
                     selected = currentRoute == destination.route,
                     expanded = isExpanded,
                     labelAlpha = labelAlpha,
+                    showBadgeDot = hasUpdateAvailable && destination == StreamFlowDestination.SETTINGS,
                     onClick = { onSelectDestination(destination) },
                 )
-            }
-
-            if (quickSites.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = if (isExpanded) 6.dp else 8.dp)
-                        .height(1.dp)
-                        .background(Color.White.copy(alpha = 0.10f)),
-                )
-                if (labelAlpha > 0.01f) {
-                    Text(
-                        text = "Channels & Sites",
-                        color = Color.White.copy(alpha = 0.45f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .graphicsLayer { alpha = labelAlpha }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    )
-                } else {
-                    Spacer(modifier = Modifier.height(6.dp))
-                }
-                quickSites.forEachIndexed { idx, site ->
-                    TvSidebarSiteItem(
-                        name = site.name,
-                        badgeColor = badgeColors[idx % badgeColors.size],
-                        expanded = isExpanded,
-                        labelAlpha = labelAlpha,
-                        onClick = { onOpenWebsite(site) },
-                    )
-                }
             }
         }
     }
@@ -919,38 +862,28 @@ private fun TvSidebarItem(
     expanded: Boolean,
     labelAlpha: Float,
     onClick: () -> Unit,
+    showBadgeDot: Boolean = false,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color(0xFFF2F2F7)
-            selected -> Color.White.copy(alpha = 0.15f)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(160),
-        label = "sidebarItemContainer",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color.Black
-            selected -> Color.White
-            else -> Color.White.copy(alpha = 0.80f)
-        },
-        animationSpec = tween(160),
-        label = "sidebarItemContent",
-    )
-    val iconCircleColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color.Black.copy(alpha = 0.08f)
-            selected -> Color.White.copy(alpha = 0.14f)
-            else -> Color.White.copy(alpha = 0.08f)
-        },
-        animationSpec = tween(160),
-        label = "sidebarItemIconCircle",
-    )
+    val containerColor = when {
+        isFocused -> Color(0xFFF2F2F7)
+        selected -> Color.White.copy(alpha = 0.15f)
+        else -> Color.Transparent
+    }
+    val contentColor = when {
+        isFocused -> Color.Black
+        selected -> Color.White
+        else -> Color.White.copy(alpha = 0.80f)
+    }
+    val iconCircleColor = when {
+        isFocused -> Color.Black.copy(alpha = 0.08f)
+        selected -> Color.White.copy(alpha = 0.14f)
+        else -> Color.White.copy(alpha = 0.08f)
+    }
 
     Row(
         modifier = Modifier
+            .height(44.dp)
             .then(if (expanded) Modifier.fillMaxWidth() else Modifier)
             .onFocusChanged { isFocused = it.isFocused }
             .tvFocusEffect(
@@ -962,23 +895,34 @@ private fun TvSidebarItem(
             .clip(RoundedCornerShape(14.dp))
             .background(containerColor)
             .tvClickable(onClick = onClick)
-            .padding(horizontal = if (expanded) 10.dp else 8.dp, vertical = 8.dp),
+            .padding(horizontal = if (expanded) 10.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (expanded) Arrangement.spacedBy(12.dp) else Arrangement.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(iconCircleColor),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = contentColor,
-                modifier = Modifier.size(16.dp),
-            )
+        Box(modifier = Modifier.size(28.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(iconCircleColor),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = contentColor,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            if (showBadgeDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(StreamFlowColors.Primary),
+                )
+            }
         }
         if (expanded && labelAlpha > 0.01f) {
             Text(
@@ -986,72 +930,6 @@ private fun TvSidebarItem(
                 color = contentColor,
                 fontSize = 15.sp,
                 fontWeight = if (selected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.graphicsLayer { alpha = labelAlpha },
-            )
-        }
-    }
-}
-
-@Composable
-private fun TvSidebarSiteItem(
-    name: String,
-    badgeColor: Color,
-    expanded: Boolean,
-    labelAlpha: Float,
-    onClick: () -> Unit,
-) {
-    var isFocused by remember { mutableStateOf(false) }
-    val containerColor by animateColorAsState(
-        targetValue = if (isFocused) Color(0xFFF2F2F7) else Color.Transparent,
-        animationSpec = tween(160),
-        label = "sidebarSiteContainer",
-    )
-    val textColor by animateColorAsState(
-        targetValue = if (isFocused) Color.Black else Color.White.copy(alpha = 0.82f),
-        animationSpec = tween(160),
-        label = "sidebarSiteText",
-    )
-    val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "W"
-
-    Row(
-        modifier = Modifier
-            .then(if (expanded) Modifier.fillMaxWidth() else Modifier)
-            .onFocusChanged { isFocused = it.isFocused }
-            .tvFocusEffect(
-                focused = isFocused,
-                cornerRadius = 14.dp,
-                focusedScale = 1.03f,
-                ringWidth = 0.dp,
-            )
-            .clip(RoundedCornerShape(14.dp))
-            .background(containerColor)
-            .tvClickable(onClick = onClick)
-            .padding(horizontal = if (expanded) 10.dp else 8.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (expanded) Arrangement.spacedBy(12.dp) else Arrangement.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(badgeColor),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = initial,
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-        if (expanded && labelAlpha > 0.01f) {
-            Text(
-                text = name,
-                color = textColor,
-                fontSize = 14.sp,
-                fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.graphicsLayer { alpha = labelAlpha },

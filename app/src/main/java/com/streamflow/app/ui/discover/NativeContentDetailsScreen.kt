@@ -3,15 +3,19 @@ package com.streamflow.app.ui.discover
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +45,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
@@ -138,7 +143,11 @@ fun NativeContentDetailsScreen(
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
 
     var isSourcesDrawerOpen by remember(content.id) { mutableStateOf(false) }
+    var isInfoDialogOpen by remember(content.id) { mutableStateOf(false) }
+    var isSynopsisExpanded by remember(content.id) { mutableStateOf(false) }
     var hasOpenedSourcesDrawer by remember(content.id) { mutableStateOf(false) }
+    val infoButtonFocusRequester = remember { FocusRequester() }
+    var hasOpenedInfoDialog by remember(content.id) { mutableStateOf(false) }
     var lastFocusedActionKey by remember(content.id) { mutableStateOf<String?>(null) }
     val episodeFocusRequesters = remember(content.id) { mutableMapOf<Int, FocusRequester>() }
     var wasOverlayCovered by remember(content.id) { mutableStateOf(false) }
@@ -150,12 +159,19 @@ fun NativeContentDetailsScreen(
             runCatching { primaryFocusRequester.requestFocus() }
         }
     }
-    BackHandler(enabled = !isSourcesDrawerOpen && !isOverlayCovered, onBack = onBack)
+    BackHandler(enabled = !isSourcesDrawerOpen && !isInfoDialogOpen && !isOverlayCovered, onBack = onBack)
 
     LaunchedEffect(isSourcesDrawerOpen) {
         if (!isSourcesDrawerOpen && hasOpenedSourcesDrawer) {
             delay(60L)
             runCatching { sourcesButtonFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(isInfoDialogOpen) {
+        if (!isInfoDialogOpen && hasOpenedInfoDialog) {
+            delay(60L)
+            runCatching { infoButtonFocusRequester.requestFocus() }
         }
     }
 
@@ -209,19 +225,19 @@ fun NativeContentDetailsScreen(
         detailsLoaded = true
     }
 
-    val effectiveImdbId = content.imdbId ?: richDetails?.imdbId
-    val effectiveTmdbId = content.tmdbId ?: richDetails?.tmdbId
+    val effectiveImdbId = content.imdbId?.takeIf { it.isNotBlank() } ?: richDetails?.imdbId?.takeIf { it.isNotBlank() }
+    val effectiveTmdbId = content.tmdbId?.takeIf { it > 0 } ?: richDetails?.tmdbId?.takeIf { it > 0 }
     val effectiveContent = remember(content, richDetails) {
         content.copy(
             imdbId = effectiveImdbId,
             tmdbId = effectiveTmdbId,
-            backdropUrl = content.backdropUrl ?: richDetails?.backdropUrl,
-            posterUrl = content.posterUrl ?: richDetails?.posterUrl,
-            description = content.description ?: richDetails?.overview,
-            releaseYear = content.releaseYear ?: richDetails?.releaseYear,
-            runtimeMinutes = content.runtimeMinutes ?: richDetails?.runtimeMinutes,
-            rating = content.rating ?: richDetails?.voteAverage,
-            genres = content.genres.ifEmpty { richDetails?.genres.orEmpty() },
+            backdropUrl = content.backdropUrl?.takeIf { it.isNotBlank() } ?: richDetails?.backdropUrl?.takeIf { it.isNotBlank() },
+            posterUrl = content.posterUrl?.takeIf { it.isNotBlank() } ?: richDetails?.posterUrl?.takeIf { it.isNotBlank() },
+            description = content.description?.takeIf { it.isNotBlank() } ?: richDetails?.overview?.takeIf { it.isNotBlank() },
+            releaseYear = content.releaseYear?.takeIf { it > 0 } ?: richDetails?.releaseYear?.takeIf { it > 0 },
+            runtimeMinutes = content.runtimeMinutes?.takeIf { it > 0 } ?: richDetails?.runtimeMinutes?.takeIf { it > 0 },
+            rating = content.rating?.takeIf { it > 0.0 } ?: richDetails?.voteAverage?.takeIf { it > 0.0 },
+            genres = content.genres.filter { it.isNotBlank() }.ifEmpty { richDetails?.genres.orEmpty().filter { it.isNotBlank() } },
         )
     }
 
@@ -432,7 +448,7 @@ fun NativeContentDetailsScreen(
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(heroImageUrl)
-                        .crossfade(220)
+                        .crossfade(false)
                         .build(),
                     contentDescription = effectiveContent.title,
                     contentScale = ContentScale.Crop,
@@ -490,12 +506,12 @@ fun NativeContentDetailsScreen(
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(
-                        start = if (isTv) 28.dp else 14.dp,
-                        end = if (isTv) 32.dp else 16.dp,
-                        top = if (isTv) 12.dp else 8.dp,
-                        bottom = if (isTv) 20.dp else 16.dp,
+                        start = if (isTv) 40.dp else 16.dp,
+                        end = if (isTv) 40.dp else 16.dp,
+                        top = if (isTv) 22.dp else 10.dp,
+                        bottom = if (isTv) 24.dp else 18.dp,
                     ),
-                verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 7.dp),
             ) {
                 UniversalIconButton(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
@@ -537,24 +553,55 @@ fun NativeContentDetailsScreen(
                     )
                 }
 
-                // Movie/series summary sits directly below the rating line.
+                // Movie/series summary sits directly below the rating line; focusable on TV & tappable on mobile to expand.
                 val summaryText = effectiveContent.description?.trim().orEmpty()
                 if (summaryText.isNotEmpty()) {
-                    Text(
-                        text = summaryText,
-                        color = Color.White.copy(alpha = 0.86f),
-                        fontSize = if (isTv) 14.sp else 13.sp,
-                        lineHeight = if (isTv) 19.sp else 18.sp,
-                        fontWeight = FontWeight.Normal,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = if (isTv) 720.dp else 500.dp),
-                    )
+                    var summaryFocused by remember { mutableStateOf(false) }
+                    val summaryShape = RoundedCornerShape(12.dp)
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = if (isTv) 740.dp else 520.dp)
+                            .onFocusChanged { summaryFocused = it.isFocused }
+                            .clip(summaryShape)
+                            .background(
+                                if (summaryFocused) Color.White.copy(alpha = 0.14f)
+                                else Color.Transparent,
+                            )
+                            .border(
+                                width = if (summaryFocused) 1.dp else 0.dp,
+                                color = if (summaryFocused) Color.White.copy(alpha = 0.45f) else Color.Transparent,
+                                shape = summaryShape,
+                            )
+                            .tvClickable { isSynopsisExpanded = !isSynopsisExpanded }
+                            .padding(horizontal = if (summaryFocused) 10.dp else 0.dp, vertical = if (summaryFocused) 6.dp else 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = summaryText,
+                            color = Color.White.copy(alpha = 0.90f),
+                            fontSize = if (isTv) 14.sp else 13.sp,
+                            lineHeight = if (isTv) 20.sp else 19.sp,
+                            fontWeight = FontWeight.Normal,
+                            maxLines = if (isSynopsisExpanded) Int.MAX_VALUE else 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (summaryText.length > 120 || isSynopsisExpanded) {
+                            Text(
+                                text = if (isSynopsisExpanded) "Show less ▲" else "Read full synopsis ▼",
+                                color = if (summaryFocused) Color.White else Color.White.copy(alpha = 0.72f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
 
-                // Single clean primary action bar (top-aligned with the details).
+                // Single clean primary action bar with safe padding so focus scaling never clips Play or edge buttons.
                 LazyRow(
-                    modifier = Modifier.padding(top = if (isTv) 4.dp else 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (isTv) 6.dp else 4.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -604,6 +651,19 @@ fun NativeContentDetailsScreen(
                             )
                         }
                     }
+                    item {
+                        UniversalActionButton(
+                            label = "Info",
+                            icon = Icons.Filled.Info,
+                            isHighlighted = isInfoDialogOpen,
+                            onClick = {
+                                hasOpenedInfoDialog = true
+                                isInfoDialogOpen = true
+                            },
+                            expandable = true,
+                            modifier = Modifier.focusRequester(infoButtonFocusRequester),
+                        )
+                    }
                 }
             }
         }
@@ -613,18 +673,18 @@ fun NativeContentDetailsScreen(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(
-                    start = if (isTv) 32.dp else 16.dp,
-                    end = if (isTv) 32.dp else 16.dp,
-                    top = if (isTv) 8.dp else 6.dp,
-                    bottom = if (isTv) 44.dp else 32.dp,
+                    start = if (isTv) 40.dp else 16.dp,
+                    end = if (isTv) 40.dp else 16.dp,
+                    top = if (isTv) 10.dp else 8.dp,
+                    bottom = if (isTv) 48.dp else 32.dp,
                 ),
-            verticalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isTv) 22.dp else 16.dp),
         ) {
             if (!isOnline) {
                 OfflineStatusBanner(compact = true)
             }
 
-            // Episodes first (for series), then Info, then related titles.
+            // Episodes first (for series), then related titles. Detailed Genres/Creators/Cast live in the ⓘ Info panel.
             if (isSeriesLike) {
                 EpisodesSection(
                     seasons = richDetails?.seasons.orEmpty(),
@@ -668,12 +728,6 @@ fun NativeContentDetailsScreen(
                 )
             }
 
-            InfoSection(
-                content = effectiveContent,
-                richDetails = richDetails,
-                isSeriesLike = isSeriesLike,
-            )
-
             RelatedSection(
                 items = relatedItems,
                 isLoading = isLoadingRelated,
@@ -681,6 +735,16 @@ fun NativeContentDetailsScreen(
                 onSelectRelated = onSelectRelated,
             )
         }
+    }
+
+    if (isInfoDialogOpen) {
+        ContentInfoDialog(
+            content = effectiveContent,
+            richDetails = richDetails,
+            isSeriesLike = isSeriesLike,
+            isTv = isTv,
+            onDismiss = { isInfoDialogOpen = false },
+        )
     }
 
     if (isSourcesDrawerOpen) {
@@ -906,7 +970,7 @@ private fun RelatedSection(
     val posterWidth: Dp = if (isTv) 142.dp else 118.dp
     Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp)) {
         Text(
-            text = "More Like This",
+            text = "You May Also Like",
             style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
         )
         if (isLoading) {
@@ -1074,7 +1138,10 @@ private fun EpisodesSection(
             style = StreamFlowType.sectionTitle,
         )
         if (seasons.isNotEmpty()) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 items(seasons, key = { it.seasonNumber }) { season ->
                     UniversalActionButton(
                         label = season.name,
@@ -1112,7 +1179,7 @@ private fun EpisodesSection(
         if (episodes.isNotEmpty()) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
             ) {
                 items(episodes, key = { "${it.seasonNumber}-${it.episodeNumber}" }) { ep ->
                     EpisodeCard(
@@ -1128,6 +1195,7 @@ private fun EpisodesSection(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EpisodeCard(
     episode: TmdbEpisodeDetails,
@@ -1139,8 +1207,12 @@ private fun EpisodeCard(
     val context = LocalContext.current
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
     var isFocused by remember { mutableStateOf(false) }
+    var isLongPressedExpanded by remember { mutableStateOf(false) }
+    val showFullContext = (isTv && isFocused) || isLongPressedExpanded
     val cardWidth = if (isTv) 300.dp else 256.dp
     val thumbShape = RoundedCornerShape(14.dp)
+    val cardShape = RoundedCornerShape(16.dp)
+    val interactionSource = remember { MutableInteractionSource() }
 
     val imageRequest = remember(episode.stillUrl) {
         episode.stillUrl?.takeIf { it.isNotBlank() }?.let { url ->
@@ -1191,24 +1263,39 @@ private fun EpisodeCard(
         label = "episodeTitleColor",
     )
 
+    val expandedCardBg by animateColorAsState(
+        targetValue = if (showFullContext) Color.White.copy(alpha = 0.11f) else Color.Transparent,
+        animationSpec = tween(150),
+        label = "episodeCardExpandedBg",
+    )
+
     Column(
         modifier = modifier
             .width(cardWidth)
             .onFocusChanged { isFocused = it.isFocused }
-            .tvClickable(onClick = onClick),
+            .tvFocusEffect(
+                focused = showFullContext,
+                cornerRadius = 16.dp,
+                focusedScale = 1.045f,
+                ringWidth = 0.dp,
+            )
+            .clip(cardShape)
+            .background(expandedCardBg)
+            .animateContentSize(animationSpec = tween(180))
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = { isLongPressedExpanded = !isLongPressedExpanded },
+            )
+            .padding(if (showFullContext) 8.dp else 0.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Apple TV-style 16:9 thumbnail: GPU lift on focus applies only to the artwork (size unchanged).
+        // Apple TV-style 16:9 thumbnail
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .tvFocusEffect(
-                    focused = isFocused,
-                    cornerRadius = 14.dp,
-                    focusedScale = 1.045f,
-                    ringWidth = 0.dp,
-                )
                 .clip(thumbShape)
                 .background(StreamFlowColors.SurfaceVariant)
                 .border(
@@ -1333,16 +1420,16 @@ private fun EpisodeCard(
                 color = titleColor,
                 fontSize = if (isTv) 15.sp else 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
+                maxLines = if (showFullContext) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!episode.overview.isNullOrBlank()) {
                 Text(
                     text = episode.overview,
-                    color = StreamFlowColors.Muted,
+                    color = if (showFullContext) Color.White.copy(alpha = 0.85f) else StreamFlowColors.Muted,
                     fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    maxLines = 2,
+                    lineHeight = if (showFullContext) 17.sp else 16.sp,
+                    maxLines = if (showFullContext) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1507,39 +1594,6 @@ private fun SourcesSection(
 }
 
 @Composable
-private fun InfoSection(
-    content: StreamContent,
-    richDetails: TmdbContentDetails?,
-    isSeriesLike: Boolean,
-) {
-    // Summary/overview now lives in the hero directly below the rating; this section keeps
-    // secondary metadata (genres, creators, cast) only.
-    val metaLines = buildList {
-        if (content.genres.isNotEmpty()) add("Genres: ${content.genres.joinToString(", ")}")
-        richDetails?.directorsOrCreators?.takeIf { it.isNotEmpty() }?.let {
-            add((if (isSeriesLike) "Creators: " else "Director: ") + it.joinToString(", "))
-        }
-        richDetails?.cast?.take(8)?.takeIf { it.isNotEmpty() }?.let { cast ->
-            add("Cast: " + cast.joinToString(", ") { it.name })
-        }
-    }
-    if (metaLines.isEmpty()) return
-    Column(
-        modifier = Modifier.widthIn(max = 820.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        metaLines.forEach { line ->
-            Text(
-                text = line,
-                color = StreamFlowColors.Muted,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-            )
-        }
-    }
-}
-
-@Composable
 private fun StreamSourceRow(
     candidate: ResolvedStreamCandidate,
     onClick: () -> Unit,
@@ -1667,4 +1721,354 @@ private fun formatRuntime(minutes: Int): String {
     val h = minutes / 60
     val m = minutes % 60
     return if (h > 0) "${h}h ${m}m" else "${m}m"
+}
+
+@Composable
+private fun ContentInfoDialog(
+    content: StreamContent,
+    richDetails: TmdbContentDetails?,
+    isSeriesLike: Boolean,
+    isTv: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val closeFocusRequester = remember { FocusRequester() }
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        repeat(4) {
+            if (runCatching { closeFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+            delay(40L)
+        }
+    }
+
+    val synopsis = content.description?.trim().orEmpty()
+    val releaseLabel = richDetails?.releaseDate?.takeIf { it.isNotBlank() }
+        ?: content.releaseYear?.takeIf { it > 0 }?.toString()
+    val ratingLabel = content.rating?.takeIf { it > 0.0 }?.let { "★ %.1f".format(Locale.US, it) }
+    val runtimeLabel = content.runtimeMinutes?.takeIf { it > 0 }?.let { formatRuntime(it) }
+    val genresList = content.genres.filter { it.isNotBlank() }
+    val languageLabel = richDetails?.originalLanguage?.takeIf { it.isNotBlank() }?.let { code ->
+        val locale = Locale.forLanguageTag(code)
+        locale.getDisplayLanguage(Locale.ENGLISH).takeIf { it.isNotBlank() } ?: code.uppercase(Locale.US)
+    }
+    val directorsOrCreators = richDetails?.directorsOrCreators?.filter { it.isNotBlank() }.orEmpty()
+    val castMembers = richDetails?.cast.orEmpty()
+    val seasonCount = richDetails?.seasons?.size ?: 0
+    val episodeCount = richDetails?.totalEpisodes ?: richDetails?.seasons?.sumOf { it.episodeCount }?.takeIf { it > 0 }
+    val statusLabel = richDetails?.status?.takeIf { it.isNotBlank() }
+    val networksList = richDetails?.networks?.filter { it.isNotBlank() }.orEmpty()
+
+    val statPills = remember(
+        releaseLabel,
+        ratingLabel,
+        runtimeLabel,
+        seasonCount,
+        episodeCount,
+        statusLabel,
+        languageLabel,
+    ) {
+        buildList {
+            ratingLabel?.let { add(it to true) }
+            releaseLabel?.let { add(it to false) }
+            runtimeLabel?.let { add((if (isSeriesLike) "$it / ep" else it) to false) }
+            if (isSeriesLike && seasonCount > 0) {
+                add("$seasonCount ${if (seasonCount == 1) "Season" else "Seasons"}" to false)
+            }
+            if (isSeriesLike && episodeCount != null && episodeCount > 0) {
+                add("$episodeCount Episodes" to false)
+            }
+            statusLabel?.let { add(it to false) }
+            languageLabel?.let { add(it to false) }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.78f))
+                .clickable(onClick = onDismiss)
+                .padding(horizontal = if (isTv) 48.dp else 16.dp, vertical = if (isTv) 28.dp else 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = if (isTv) 820.dp else 520.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Color(0xFF141419))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(26.dp))
+                    .pointerInput(Unit) { detectTapGestures { } }
+                    .padding(if (isTv) 28.dp else 20.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                // Header: Poster thumbnail + Title + Subtitle + Close button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    val posterUrl = content.posterUrl?.takeIf { it.isNotBlank() }
+                    Box(
+                        modifier = Modifier
+                            .width(if (isTv) 84.dp else 64.dp)
+                            .aspectRatio(2f / 3f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF23232B)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Movie,
+                            contentDescription = null,
+                            tint = StreamFlowColors.Muted.copy(alpha = 0.5f),
+                            modifier = Modifier.size(28.dp),
+                        )
+                        if (posterUrl != null) {
+                            AsyncImage(
+                                model = remember(posterUrl) {
+                                    ImageRequest.Builder(context)
+                                        .data(posterUrl)
+                                        .size(240, 360)
+                                        .crossfade(false)
+                                        .build()
+                                },
+                                contentDescription = content.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (isSeriesLike) "SERIES INFORMATION" else "MOVIE INFORMATION",
+                            color = Color.White.copy(alpha = 0.52f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.4.sp,
+                        )
+                        Text(
+                            text = content.title,
+                            color = Color.White,
+                            fontSize = if (isTv) 24.sp else 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (statPills.isNotEmpty()) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                items(statPills, key = { it.first }) { (text, isAccent) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(
+                                                if (isAccent) Color(0xFFFFD60A).copy(alpha = 0.20f)
+                                                else Color.White.copy(alpha = 0.10f),
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = text,
+                                            color = if (isAccent) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.90f),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    UniversalIconButton(
+                        icon = Icons.Filled.Close,
+                        contentDescription = "Close info",
+                        onClick = onDismiss,
+                        modifier = Modifier.focusRequester(closeFocusRequester),
+                    )
+                }
+
+                // Scrollable structured detail cards
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = if (isTv) 390.dp else 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (synopsis.isNotEmpty()) {
+                        InfoGlassCard(title = "Overview") {
+                            Text(
+                                text = synopsis,
+                                color = Color.White.copy(alpha = 0.90f),
+                                fontSize = if (isTv) 15.sp else 14.sp,
+                                lineHeight = if (isTv) 22.sp else 21.sp,
+                            )
+                        }
+                    }
+
+                    if (genresList.isNotEmpty()) {
+                        InfoGlassCard(title = "Genres") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(genresList, key = { it }) { genre ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color.White.copy(alpha = 0.11f))
+                                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
+                                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = genre,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (directorsOrCreators.isNotEmpty() || networksList.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (directorsOrCreators.isNotEmpty()) {
+                                InfoGlassCard(
+                                    title = if (isSeriesLike) "Creators" else "Director",
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = directorsOrCreators.joinToString(", "),
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        lineHeight = 20.sp,
+                                    )
+                                }
+                            }
+                            if (networksList.isNotEmpty()) {
+                                InfoGlassCard(
+                                    title = "Network",
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = networksList.joinToString(", "),
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        lineHeight = 20.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (castMembers.isNotEmpty()) {
+                        InfoGlassCard(title = "Cast") {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = PaddingValues(vertical = 2.dp),
+                            ) {
+                                items(castMembers, key = { "${it.name}-${it.character.orEmpty()}" }) { member ->
+                                    val initials = member.name
+                                        .split(" ")
+                                        .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+                                        .take(2)
+                                        .joinToString("")
+                                        .ifEmpty { "?" }
+                                    Row(
+                                        modifier = Modifier
+                                            .widthIn(min = 148.dp, max = 210.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(Color.White.copy(alpha = 0.07f))
+                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF0A84FF).copy(alpha = 0.25f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = initials,
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                            Text(
+                                                text = member.name,
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (!member.character.isNullOrBlank()) {
+                                                Text(
+                                                    text = member.character,
+                                                    color = StreamFlowColors.Muted,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (synopsis.isEmpty() && statPills.isEmpty() && genresList.isEmpty() && castMembers.isEmpty()) {
+                        Text(
+                            text = "No additional metadata is currently available for this title.",
+                            color = StreamFlowColors.Muted,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoGlassCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.06f))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = title.uppercase(Locale.US),
+            color = Color.White.copy(alpha = 0.52f),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.1.sp,
+        )
+        content()
+    }
 }

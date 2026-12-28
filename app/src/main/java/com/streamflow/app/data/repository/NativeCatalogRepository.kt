@@ -65,7 +65,11 @@ data class NativeSourceInfo(
 data class NativeCatalogLoadResult(
     val items: List<StreamContent>,
     val errorMessage: String? = null,
-)
+    val page: Int = 1,
+    val totalPages: Int = 1,
+) {
+    val hasMore: Boolean get() = page < totalPages
+}
 
 data class AddonProbeResult(
     val sourceId: String,
@@ -80,6 +84,16 @@ interface NativeCatalogRepository {
     suspend fun loadCatalog(sources: List<NativeSourceInfo>, tmdbApiKey: String = ""): NativeCatalogLoadResult
     suspend fun searchTmdb(query: String, tmdbApiKey: String): List<StreamContent>
     suspend fun fetchCategoryCatalog(tmdbApiKey: String, categoryName: String): List<StreamContent> = emptyList()
+    suspend fun fetchCategoryCatalogResult(
+        tmdbApiKey: String,
+        categoryName: String,
+        contentType: ContentType? = null,
+        page: Int = 1,
+    ): NativeCatalogLoadResult = NativeCatalogLoadResult(
+        items = fetchCategoryCatalog(tmdbApiKey, categoryName),
+        page = page,
+        totalPages = page,
+    )
     suspend fun fetchTrailerUrl(tmdbApiKey: String, tmdbId: Int, contentType: ContentType): String?
     suspend fun fetchContentDetails(tmdbApiKey: String, content: StreamContent): TmdbContentDetails?
     suspend fun fetchSeasonEpisodes(tmdbApiKey: String, tmdbId: Int, seasonNumber: Int): List<TmdbEpisodeDetails>
@@ -168,7 +182,7 @@ class LocalNativeCatalogRepository(
             }
         }
         val vidSrcDeferred = async {
-            runCatching {
+            try {
                 catalogRegistry.fetchAllFeeds(
                     feeds = listOf(
                         CatalogFeedType.LATEST_MOVIES,
@@ -178,10 +192,20 @@ class LocalNativeCatalogRepository(
                     ),
                     page = 1,
                 )
-            }.getOrDefault(emptyList())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
         val imdbDeferred = async {
-            runCatching { imdbRepository.getTopRated(page = 1).items }.getOrDefault(emptyList())
+            try {
+                imdbRepository.getTopRated(page = 1).items
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
         val openDeferred = async {
             openAdapter.getMovies().getOrDefault(emptyList())
@@ -413,6 +437,12 @@ class LocalNativeCatalogRepository(
         if (cleanKey.isEmpty()) return null
         val tmdbId = content.tmdbId?.takeIf { it > 0 }
             ?: content.imdbId?.let { TmdbCatalogClient.findByImdbId(cleanKey, it)?.tmdbId }
+            ?: TmdbCatalogClient.findByTitleAndYear(
+                apiKey = cleanKey,
+                title = content.title,
+                contentType = content.contentType,
+                releaseYear = content.releaseYear,
+            )
             ?: return null
         return if (content.contentType == ContentType.SERIES || content.contentType == ContentType.EPISODE) {
             TmdbCatalogClient.fetchTvDetails(cleanKey, tmdbId)
@@ -443,12 +473,45 @@ class LocalNativeCatalogRepository(
             .filter { it.id != content.id && it.tmdbId != content.tmdbId }
     }
 
-    override suspend fun fetchCategoryCatalog(tmdbApiKey: String, categoryName: String): List<StreamContent> {
+    override suspend fun fetchCategoryCatalog(tmdbApiKey: String, categoryName: String): List<StreamContent> =
+        fetchCategoryCatalogResult(tmdbApiKey, categoryName, contentType = null).items
+
+    override suspend fun fetchCategoryCatalogResult(
+        tmdbApiKey: String,
+        categoryName: String,
+        contentType: ContentType?,
+        page: Int,
+    ): NativeCatalogLoadResult {
         val cleanKey = tmdbApiKey.trim().ifEmpty { BuildConfig.TMDB_API_KEY }
-        if (cleanKey.isEmpty()) return emptyList()
-        return runCatching {
-            TmdbCatalogClient.fetchCategoryCatalog(cleanKey, categoryName, pagesPerType = 2)
-        }.getOrDefault(emptyList())
+        if (cleanKey.isEmpty()) {
+            return NativeCatalogLoadResult(
+                items = emptyList(),
+                errorMessage = "TMDB API key is missing.",
+                page = page,
+                totalPages = 1,
+            )
+        }
+        val result = if (page <= 1) {
+            TmdbCatalogClient.fetchCategoryCatalogResult(
+                apiKey = cleanKey,
+                categoryName = categoryName,
+                contentTypeFilter = contentType,
+                pagesPerType = 2,
+            )
+        } else {
+            TmdbCatalogClient.fetchCategoryPage(
+                apiKey = cleanKey,
+                categoryName = categoryName,
+                contentTypeFilter = contentType,
+                page = page,
+            )
+        }
+        return NativeCatalogLoadResult(
+            items = result.items,
+            errorMessage = result.errorMessage,
+            page = result.page,
+            totalPages = result.totalPages,
+        )
     }
 
     override suspend fun toggleWatchlist(item: StreamContent, currentlyInWatchlist: Boolean) {

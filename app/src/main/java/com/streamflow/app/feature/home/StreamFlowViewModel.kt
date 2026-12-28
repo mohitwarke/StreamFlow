@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.streamflow.app.browser.BrowserPolicy
 import com.streamflow.app.browser.DetectedMediaStream
 import com.streamflow.app.core.common.AppContainer
+import com.streamflow.app.core.common.AppUpdateChecker
+import com.streamflow.app.core.common.AppUpdateResult
 import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.data.model.DefaultVideoQuality
@@ -20,6 +22,7 @@ import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.data.model.WebsiteRenderMode
 import com.streamflow.app.data.repository.AddonProbeResult
+import com.streamflow.app.data.repository.NativeCatalogLoadResult
 import com.streamflow.app.data.repository.NativeCatalogRepository
 import com.streamflow.app.data.repository.NativeSourceInfo
 import com.streamflow.app.data.repository.PreferencesRepository
@@ -32,6 +35,7 @@ import com.streamflow.app.integrations.debrid.DebridProviders
 import com.streamflow.app.integrations.embeds.EmbedProvider
 import com.streamflow.app.integrations.plugins.PluginManager
 import com.streamflow.app.integrations.plugins.PluginRepositoryState
+import com.streamflow.app.integrations.providers.TmdbCatalogClient
 import com.streamflow.app.integrations.providers.TmdbContentDetails
 import com.streamflow.app.integrations.providers.TmdbEpisodeDetails
 import com.streamflow.app.integrations.scrapers.ScraperProviderInfo
@@ -52,6 +56,16 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+data class RecommendationsState(
+    val items: List<StreamContent> = emptyList(),
+    val isPersonalized: Boolean = false,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+) {
+    val shelfTitle: String
+        get() = if (isPersonalized) "Recommended For You" else "Top Rated"
+}
+
 data class StreamFlowUiState(
     val websites: List<WebsiteItem> = emptyList(),
     val history: List<HistoryEntry> = emptyList(),
@@ -63,9 +77,12 @@ data class StreamFlowUiState(
     val nativeCatalog: List<StreamContent> = emptyList(),
     val isLoadingCatalog: Boolean = false,
     val catalogError: String? = null,
+    val recommendations: RecommendationsState = RecommendationsState(),
     val preferences: BrowserPreferences = BrowserPreferences(),
     val statusMessage: String? = null,
     val isOnline: Boolean = true,
+    val isCheckingUpdate: Boolean = false,
+    val availableUpdate: AppUpdateResult.UpdateAvailable? = null,
 ) {
     val recentlyVisited: List<WebsiteItem>
         get() = websites
@@ -114,6 +131,11 @@ class StreamFlowViewModel(
         initialValue = PluginRepositoryState(),
     )
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val isCheckingUpdate = MutableStateFlow(false)
+    private val availableUpdate = MutableStateFlow<AppUpdateResult.UpdateAvailable?>(null)
+    private val recommendationsState = MutableStateFlow(RecommendationsState())
+    private var recommendationsJob: Job? = null
+    private var lastRecommendationSeedKey: String? = null
     private val nativeCatalogItems = MutableStateFlow<List<StreamContent>>(emptyList())
     private val isLoadingCatalog = MutableStateFlow(false)
     private val catalogError = MutableStateFlow<String?>(null)
@@ -166,6 +188,12 @@ class StreamFlowViewModel(
         state.copy(statusMessage = message)
     }.combine(isOnlineFlow) { state, online ->
         state.copy(isOnline = online)
+    }.combine(isCheckingUpdate) { state, checking ->
+        state.copy(isCheckingUpdate = checking)
+    }.combine(availableUpdate) { state, update ->
+        state.copy(availableUpdate = update)
+    }.combine(recommendationsState) { state, recs ->
+        state.copy(recommendations = recs)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -192,6 +220,13 @@ class StreamFlowViewModel(
             }
         }
         refreshNativeCatalog()
+        // Silently check GitHub Releases shortly after launch so users get an automatic update popup.
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(2_500L)
+            if (isOnlineFlow.value) {
+                checkForAppUpdate(silent = true)
+            }
+        }
     }
 
     fun refreshNativeCatalog() {
@@ -212,6 +247,8 @@ class StreamFlowViewModel(
                     } else {
                         result.errorMessage
                     }
+                    // Load bounded personalized recommendations asynchronously so home rendering is never blocked.
+                    refreshRecommendations(force = false)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -240,9 +277,82 @@ class StreamFlowViewModel(
         return repo.searchTmdb(query, currentTmdbApiKey())
     }
 
+    fun refreshRecommendations(force: Boolean = false) {
+        val repo = nativeCatalogRepository ?: return
+        recommendationsJob?.cancel()
+        recommendationsJob = viewModelScope.launch {
+            val tmdbKey = currentTmdbApiKey()
+            val watchlistSeeds = uiState.value.watchlist
+                .filter { (it.tmdbId ?: 0) > 0 || !it.imdbId.isNullOrBlank() }
+                .take(2)
+            val seeds = if (watchlistSeeds.isNotEmpty()) {
+                watchlistSeeds
+            } else {
+                // Match Continue Watching entries back to catalog items with TMDB IDs.
+                val catalogByTitle = uiState.value.nativeCatalog.associateBy { it.title.lowercase() }
+                uiState.value.continueWatching
+                    .mapNotNull { cw -> catalogByTitle[cw.title.lowercase()] }
+                    .filter { (it.tmdbId ?: 0) > 0 || !it.imdbId.isNullOrBlank() }
+                    .distinctBy { TmdbCatalogClient.stableContentKey(it) }
+                    .take(2)
+            }
+            if (tmdbKey.isBlank() || seeds.isEmpty() || !isOnlineFlow.value) {
+                lastRecommendationSeedKey = null
+                recommendationsState.value = RecommendationsState(
+                    items = emptyList(),
+                    isPersonalized = false,
+                    isLoading = false,
+                    errorMessage = null,
+                )
+                return@launch
+            }
+            val seedKey = seeds.joinToString("|") { TmdbCatalogClient.stableContentKey(it) }
+            if (!force && seedKey == lastRecommendationSeedKey && recommendationsState.value.items.isNotEmpty()) {
+                return@launch
+            }
+            recommendationsState.value = recommendationsState.value.copy(isLoading = true, errorMessage = null)
+            try {
+                val seedKeys = seeds.mapTo(mutableSetOf()) { TmdbCatalogClient.stableContentKey(it) }
+                val collected = mutableListOf<StreamContent>()
+                for (seed in seeds) {
+                    collected.addAll(repo.fetchRelatedContent(tmdbKey, seed).take(10))
+                }
+                val deduped = collected
+                    .filter { TmdbCatalogClient.stableContentKey(it) !in seedKeys }
+                    .filter { !it.posterUrl.isNullOrBlank() }
+                    .distinctBy { TmdbCatalogClient.stableContentKey(it) }
+                    .take(16)
+                lastRecommendationSeedKey = seedKey
+                recommendationsState.value = RecommendationsState(
+                    items = deduped,
+                    isPersonalized = deduped.isNotEmpty(),
+                    isLoading = false,
+                    errorMessage = null,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                recommendationsState.value = RecommendationsState(
+                    items = emptyList(),
+                    isPersonalized = false,
+                    isLoading = false,
+                    errorMessage = e.message ?: "Could not load recommendations",
+                )
+            }
+        }
+    }
+
     suspend fun fetchCategoryCatalog(categoryName: String): List<StreamContent> {
-        val repo = nativeCatalogRepository ?: return emptyList()
-        return repo.fetchCategoryCatalog(currentTmdbApiKey(), categoryName)
+        return fetchCategoryCatalogResult(categoryName, contentType = null).items
+    }
+
+    suspend fun fetchCategoryCatalogResult(
+        categoryName: String,
+        contentType: ContentType?,
+        page: Int = 1,
+    ): NativeCatalogLoadResult {
+        val repo = nativeCatalogRepository ?: return NativeCatalogLoadResult(emptyList())
+        return repo.fetchCategoryCatalogResult(currentTmdbApiKey(), categoryName, contentType, page)
     }
 
     fun recordSearchQuery(query: String) {
@@ -324,6 +434,7 @@ class StreamFlowViewModel(
             } else {
                 "Added ${item.title} to Watchlist"
             }
+            refreshRecommendations(force = false)
         }
     }
 
@@ -837,6 +948,41 @@ class StreamFlowViewModel(
                 renderMode = provider.renderMode,
             ),
         )
+    }
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        if (isCheckingUpdate.value) return
+        viewModelScope.launch {
+            isCheckingUpdate.value = true
+            try {
+                when (val result = AppUpdateChecker.checkLatestRelease()) {
+                    is AppUpdateResult.UpdateAvailable -> {
+                        availableUpdate.value = result
+                    }
+                    is AppUpdateResult.UpToDate -> {
+                        if (!silent) {
+                            statusMessage.value = "You're up to date (v${result.currentVersion})"
+                        }
+                    }
+                    is AppUpdateResult.NoReleasesFound -> {
+                        if (!silent) {
+                            statusMessage.value = "No published updates yet (current: v${result.currentVersion})"
+                        }
+                    }
+                    is AppUpdateResult.Error -> {
+                        if (!silent) {
+                            statusMessage.value = result.message
+                        }
+                    }
+                }
+            } finally {
+                isCheckingUpdate.value = false
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        availableUpdate.value = null
     }
 
     fun postStatusMessage(message: String) {

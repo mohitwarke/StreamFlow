@@ -1,9 +1,7 @@
 package com.streamflow.app.ui.components
 
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -11,7 +9,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -25,61 +22,40 @@ import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
 
 /**
- * Apple TV style focus treatment:
- * - spring-based GPU-only scale (no layout work, slight overshoot like tvOS)
- * - cheap draw-phase ambient shadow + soft edge highlight instead of heavy borders
- * - skips animation/layer overhead completely on touch mobile screens while scrolling
+ * Ultra-lightweight Apple TV-style focus modifier built for older TVs (Android 9 / 2 GB RAM / Mali-470):
+ * - fast 85ms GPU-only transform (zero layout/measure work, zero offscreen shadow passes)
+ * - skips animation state entirely when unfocused on mobile and low-RAM TVs
+ * - immediate D-pad response even during rapid key-repeat scrolling
  */
 @Composable
 fun Modifier.tvFocusEffect(
     focused: Boolean,
     cornerRadius: Dp = 14.dp,
-    focusedScale: Float = 1.06f,
-    ringWidth: Dp = 2.5.dp,
+    focusedScale: Float = 1.045f,
+    ringWidth: Dp = 2.dp,
     ringColor: Color = Color.White,
 ): Modifier {
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
-    // On touch mobile devices cards are rarely focused; skipping GPU shadow/scale layers keeps scrolling 60 FPS.
-    if (!isTv && !focused) return this
+    if (!focused) return this
 
-    val scale by animateFloatAsState(
-        targetValue = if (focused) focusedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.78f,
-            stiffness = Spring.StiffnessMedium,
-        ),
-        label = "tvFocusScale",
+    val progress by animateFloatAsState(
+        targetValue = 1f,
+        animationSpec = tween(durationMillis = if (isTv) 85 else 110, easing = FastOutSlowInEasing),
+        label = "tvFocusProgress",
     )
-    val lift by animateFloatAsState(
-        targetValue = if (focused) 1f else 0f,
-        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
-        label = "tvFocusLift",
-    )
-    if (lift <= 0.01f && !focused) return this
+    val scale = 1f + (focusedScale - 1f) * progress
     return this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
         }
-        .drawBehind {
-            if (lift > 0.01f) {
-                val spread = 4.dp.toPx() * lift
-                val radius = cornerRadius.toPx() + spread
-                drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.24f * lift),
-                    topLeft = Offset(-spread, spread * 0.85f),
-                    size = Size(size.width + spread * 2f, size.height + spread * 2f),
-                    cornerRadius = CornerRadius(radius, radius),
-                )
-            }
-        }
         .drawWithContent {
             drawContent()
-            if (lift > 0.01f && ringWidth > 0.dp) {
+            if (ringWidth > 0.dp) {
                 val stroke = minOf(ringWidth.toPx(), 1.5.dp.toPx())
                 val half = stroke / 2f
                 drawRoundRect(
-                    color = ringColor.copy(alpha = 0.92f * lift),
+                    color = ringColor.copy(alpha = 0.94f * progress),
                     topLeft = Offset(half, half),
                     size = Size(size.width - stroke, size.height - stroke),
                     cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx()),

@@ -22,7 +22,11 @@ import org.json.JSONObject
 data class TmdbFetchResult(
     val items: List<StreamContent>,
     val errorMessage: String? = null,
-)
+    val page: Int = 1,
+    val totalPages: Int = 1,
+) {
+    val hasMore: Boolean get() = page < totalPages
+}
 
 data class TmdbExternalIds(
     val imdbId: String? = null,
@@ -73,6 +77,11 @@ data class TmdbContentDetails(
     val directorsOrCreators: List<String>,
     val seasons: List<TmdbSeasonSummary> = emptyList(),
     val trailerUrl: String? = null,
+    val releaseDate: String? = null,
+    val status: String? = null,
+    val networks: List<String> = emptyList(),
+    val originalLanguage: String? = null,
+    val totalEpisodes: Int? = null,
 )
 
 /**
@@ -90,8 +99,10 @@ object TmdbCatalogClient {
 
     private val movieGenreIdByCanonicalName: Map<String, Int> = mapOf(
         "Action" to 28,
+        "Action & Adventure" to 28,
         "Adventure" to 12,
         "Animation" to 16,
+        "Anime" to 16,
         "Comedy" to 35,
         "Crime" to 80,
         "Documentary" to 99,
@@ -107,9 +118,14 @@ object TmdbCatalogClient {
         "Western" to 37,
     )
 
+    /**
+     * TMDB TV genre IDs differ from Movies:
+     * - Action & Adventure is a single combined genre (10759) — do not split them into fake distinct lists.
+     * - Horror, Romance, and Thriller have no standard TMDB TV genre IDs and are intentionally omitted.
+     * - Anime uses Animation (16) constrained by `with_original_language=ja` so it is distinct from Animation.
+     */
     private val tvGenreIdByCanonicalName: Map<String, Int> = mapOf(
-        "Action" to 10759,
-        "Adventure" to 10759,
+        "Action & Adventure" to 10759,
         "Animation" to 16,
         "Anime" to 16,
         "Comedy" to 35,
@@ -123,6 +139,32 @@ object TmdbCatalogClient {
         "War" to 10768,
         "Western" to 37,
     )
+
+    val allCanonicalGenres: List<String> = listOf(
+        "Action", "Action & Adventure", "Adventure", "Thriller", "Sci-Fi", "Comedy",
+        "Drama", "Crime", "Mystery", "Animation", "Anime", "Romance", "Horror",
+        "Fantasy", "Family", "Documentary", "War", "Western",
+    )
+
+    fun supportsGenre(categoryName: String, contentType: ContentType?): Boolean = when (contentType) {
+        ContentType.MOVIE -> categoryName in movieGenreIdByCanonicalName && categoryName != "Action & Adventure"
+        ContentType.SERIES, ContentType.EPISODE -> categoryName in tvGenreIdByCanonicalName
+        ContentType.LIVE_CHANNEL -> false
+        null -> (categoryName in movieGenreIdByCanonicalName || categoryName in tvGenreIdByCanonicalName) &&
+            categoryName != "Action & Adventure"
+    }
+
+    fun supportedGenres(contentType: ContentType?): List<String> =
+        allCanonicalGenres.filter { supportsGenre(it, contentType) }
+
+    fun stableContentKey(item: StreamContent): String {
+        val typeKey = when (item.contentType) {
+            ContentType.EPISODE -> ContentType.SERIES.name
+            else -> item.contentType.name
+        }
+        val tmdb = item.tmdbId?.takeIf { it > 0 }
+        return if (tmdb != null) "$typeKey:$tmdb" else "$typeKey:${item.id}"
+    }
 
     private val genreNamesById: Map<Int, String> = mapOf(
         28 to "Action",
@@ -221,43 +263,129 @@ object TmdbCatalogClient {
     }
 
     /**
-     * Fetches multiple pages of BOTH movies and TV series for a canonical Discover category
-     * so clicking any genre tile populates a rich, deep catalog instead of only the home subset.
+     * Fetches a single paginated page for a canonical Discover category so scrolling down
+     * can keep loading page 2, 3, 4, ... continuously from TMDB (up to total_pages).
      */
+    suspend fun fetchCategoryPage(
+        apiKey: String,
+        categoryName: String,
+        contentTypeFilter: ContentType? = null,
+        page: Int = 1,
+    ): TmdbFetchResult = coroutineScope {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@coroutineScope TmdbFetchResult(
+                items = emptyList(),
+                errorMessage = "TMDB API key is missing.",
+                page = page,
+                totalPages = 1,
+            )
+        }
+        val safePage = page.coerceIn(1, 500)
+        val includeMovies = contentTypeFilter == null || contentTypeFilter == ContentType.MOVIE
+        val includeTv = contentTypeFilter == null ||
+            contentTypeFilter == ContentType.SERIES ||
+            contentTypeFilter == ContentType.EPISODE
+        val movieGenre = if (includeMovies) movieGenreIdByCanonicalName[categoryName] else null
+        val tvGenre = if (includeTv) tvGenreIdByCanonicalName[categoryName] else null
+        if (movieGenre == null && tvGenre == null) {
+            return@coroutineScope TmdbFetchResult(emptyList(), null, page = safePage, totalPages = safePage)
+        }
+        val extraQuery = if (categoryName.equals("Anime", ignoreCase = true)) {
+            "&with_original_language=ja"
+        } else {
+            ""
+        }
+
+        val requests = buildList {
+            if (movieGenre != null) {
+                add(
+                    Triple(
+                        "$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=$movieGenre$extraQuery&page=$safePage",
+                        categoryName,
+                        ContentType.MOVIE,
+                    ),
+                )
+            }
+            if (tvGenre != null) {
+                add(
+                    Triple(
+                        "$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=$tvGenre$extraQuery&page=$safePage",
+                        categoryName,
+                        ContentType.SERIES,
+                    ),
+                )
+            }
+        }
+
+        val results = requests.map { (url, cat, type) ->
+            async { fetchEndpointWithPagination(url, cleanKey, cat, type, safePage) }
+        }.awaitAll()
+
+        val allItems = results.flatMap { it.items }.distinctBy { stableContentKey(it) }
+        val maxTotalPages = results.maxOfOrNull { it.totalPages } ?: safePage
+        val firstError = results.firstNotNullOfOrNull { it.errorMessage }
+        TmdbFetchResult(
+            items = allItems,
+            errorMessage = if (allItems.isEmpty()) firstError else null,
+            page = safePage,
+            totalPages = maxTotalPages.coerceAtLeast(safePage),
+        )
+    }
+
+    /**
+     * Fetches multiple pages of movies and/or TV series for a canonical Discover category.
+     * Surfaces API/key/network errors separately from legitimate empty results.
+     */
+    suspend fun fetchCategoryCatalogResult(
+        apiKey: String,
+        categoryName: String,
+        contentTypeFilter: ContentType? = null,
+        pagesPerType: Int = 2,
+    ): TmdbFetchResult = coroutineScope {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@coroutineScope TmdbFetchResult(
+                items = emptyList(),
+                errorMessage = "TMDB API key is missing.",
+            )
+        }
+        val firstPage = fetchCategoryPage(cleanKey, categoryName, contentTypeFilter, page = 1)
+        if (firstPage.items.isEmpty() && firstPage.errorMessage != null) {
+            return@coroutineScope firstPage
+        }
+        val safePages = pagesPerType.coerceIn(1, 3)
+        if (safePages == 1 || !firstPage.hasMore) {
+            return@coroutineScope firstPage
+        }
+        val extraPages = (2..minOf(safePages, firstPage.totalPages)).map { p ->
+            async { fetchCategoryPage(cleanKey, categoryName, contentTypeFilter, page = p) }
+        }.awaitAll()
+        val allItems = buildList {
+            addAll(firstPage.items)
+            extraPages.forEach { addAll(it.items) }
+        }.distinctBy { stableContentKey(it) }
+        val highestPage = extraPages.maxOfOrNull { it.page } ?: firstPage.page
+        val totalPages = maxOf(firstPage.totalPages, extraPages.maxOfOrNull { it.totalPages } ?: 1)
+        val firstError = firstPage.errorMessage ?: extraPages.firstNotNullOfOrNull { it.errorMessage }
+        TmdbFetchResult(
+            items = allItems,
+            errorMessage = if (allItems.isEmpty()) firstError else null,
+            page = highestPage,
+            totalPages = totalPages,
+        )
+    }
+
     suspend fun fetchCategoryCatalog(
         apiKey: String,
         categoryName: String,
         pagesPerType: Int = 2,
-    ): List<StreamContent> = coroutineScope {
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isEmpty()) return@coroutineScope emptyList()
-        val movieGenre = movieGenreIdByCanonicalName[categoryName]
-        val tvGenre = tvGenreIdByCanonicalName[categoryName]
-        if (movieGenre == null && tvGenre == null) return@coroutineScope emptyList()
-
-        val requests = buildList {
-            val safePages = pagesPerType.coerceIn(1, 3)
-            if (movieGenre != null) {
-                for (page in 1..safePages) {
-                    add(Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=$movieGenre&page=$page", categoryName, ContentType.MOVIE))
-                }
-            }
-            if (tvGenre != null) {
-                for (page in 1..safePages) {
-                    add(Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=$tvGenre&page=$page", categoryName, ContentType.SERIES))
-                }
-            }
-        }
-
-        val semaphore = Semaphore(4)
-        requests.map { (url, cat, type) ->
-            async {
-                semaphore.withPermit {
-                    fetchEndpoint(url, cleanKey, cat, type).items
-                }
-            }
-        }.awaitAll().flatten().distinctBy { it.id }
-    }
+    ): List<StreamContent> = fetchCategoryCatalogResult(
+        apiKey = apiKey,
+        categoryName = categoryName,
+        contentTypeFilter = null,
+        pagesPerType = pagesPerType,
+    ).items
 
     suspend fun searchMulti(apiKey: String, query: String): List<StreamContent> {
         val cleanKey = apiKey.trim()
@@ -286,7 +414,7 @@ object TmdbCatalogClient {
         suspend fun load(path: String): List<StreamContent> {
             val (raw, _) = getJson("$API_BASE/$typeSegment/$tmdbId/$path?language=en-US&page=1", cleanKey)
             val json = raw ?: return emptyList()
-            return parseResultsJson(json, "More Like This", forcedType)
+            return parseResultsJson(json, "You May Also Like", forcedType)
         }
 
         val recommendations = load("recommendations")
@@ -407,6 +535,39 @@ object TmdbCatalogClient {
         return json?.let { parseFindByImdbJson(it, normalized) }
     }
 
+    /**
+     * Safe title-based TMDB lookup when both tmdbId and imdbId are unavailable.
+     * Validates candidate matches using content type, normalized title equality,
+     * and release year (when provided) to avoid attaching metadata from unrelated titles.
+     */
+    suspend fun findByTitleAndYear(
+        apiKey: String,
+        title: String,
+        contentType: ContentType,
+        releaseYear: Int?,
+    ): Int? {
+        val cleanKey = apiKey.trim()
+        val cleanTitle = title.trim()
+        if (cleanKey.isEmpty() || cleanTitle.length < 2) return null
+        if (contentType == ContentType.LIVE_CHANNEL) return null
+        val isTv = contentType == ContentType.SERIES || contentType == ContentType.EPISODE
+        val targetType = if (isTv) ContentType.SERIES else ContentType.MOVIE
+        val candidates = searchMulti(cleanKey, cleanTitle)
+        val normalizedTarget = cleanTitle.lowercase().replace(Regex("[^a-z0-9]"), "")
+        return candidates
+            .asSequence()
+            .filter { it.contentType == targetType && (it.tmdbId ?: 0) > 0 }
+            .filter { cand ->
+                val normCand = cand.title.lowercase().replace(Regex("[^a-z0-9]"), "")
+                normCand == normalizedTarget ||
+                    (normalizedTarget.length >= 6 && normCand.contains(normalizedTarget))
+            }
+            .firstOrNull { cand ->
+                releaseYear == null || cand.releaseYear == null || kotlin.math.abs(cand.releaseYear - releaseYear) <= 1
+            }
+            ?.tmdbId
+    }
+
     suspend fun fetchMovieDetails(
         apiKey: String,
         tmdbId: Int,
@@ -481,9 +642,12 @@ object TmdbCatalogClient {
             ?: ImdbIdParser.normalize(extObj?.optString("imdb_id"))
         val posterPath = root.optString("poster_path").takeIf { it.isNotBlank() && it != "null" }
         val backdropPath = root.optString("backdrop_path").takeIf { it.isNotBlank() && it != "null" }
-        val year = root.optString("release_date").take(4).toIntOrNull()
+        val releaseDate = root.optString("release_date").takeIf { it.isNotBlank() }
+        val year = releaseDate?.take(4)?.toIntOrNull()
         val runtime = root.optInt("runtime", -1).takeIf { it > 0 }
         val voteAvg = root.optDouble("vote_average", 0.0).takeIf { it > 0.0 }
+        val status = root.optString("status").takeIf { it.isNotBlank() }
+        val originalLanguage = root.optString("original_language").takeIf { it.isNotBlank() }
         val genres = parseGenres(root)
         val (cast, directors) = parseCredits(root, isTv = false)
         val trailerUrl = root.optJSONObject("videos")?.let { parseYoutubeTrailerUrl(it.toString()) }
@@ -503,6 +667,9 @@ object TmdbCatalogClient {
             cast = cast,
             directorsOrCreators = directors,
             trailerUrl = trailerUrl,
+            releaseDate = releaseDate,
+            status = status,
+            originalLanguage = originalLanguage,
         )
     }
 
@@ -515,7 +682,8 @@ object TmdbCatalogClient {
         val imdbId = ImdbIdParser.normalize(extObj?.optString("imdb_id"))
         val posterPath = root.optString("poster_path").takeIf { it.isNotBlank() && it != "null" }
         val backdropPath = root.optString("backdrop_path").takeIf { it.isNotBlank() && it != "null" }
-        val year = root.optString("first_air_date").take(4).toIntOrNull()
+        val releaseDate = root.optString("first_air_date").takeIf { it.isNotBlank() }
+        val year = releaseDate?.take(4)?.toIntOrNull()
         val epRuntimes = root.optJSONArray("episode_run_time")
         val runtime = if (epRuntimes != null && epRuntimes.length() > 0) {
             epRuntimes.optInt(0, -1).takeIf { it > 0 }
@@ -523,6 +691,18 @@ object TmdbCatalogClient {
             null
         }
         val voteAvg = root.optDouble("vote_average", 0.0).takeIf { it > 0.0 }
+        val status = root.optString("status").takeIf { it.isNotBlank() }
+        val originalLanguage = root.optString("original_language").takeIf { it.isNotBlank() }
+        val totalEpisodes = root.optInt("number_of_episodes", -1).takeIf { it > 0 }
+        val networks = buildList {
+            val netArr = root.optJSONArray("networks")
+            if (netArr != null) {
+                for (i in 0 until minOf(netArr.length(), 4)) {
+                    val name = netArr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                    if (name.isNotEmpty()) add(name)
+                }
+            }
+        }
         val genres = parseGenres(root)
         val (cast, creators) = parseCredits(root, isTv = true)
         val trailerUrl = root.optJSONObject("videos")?.let { parseYoutubeTrailerUrl(it.toString()) }
@@ -564,6 +744,11 @@ object TmdbCatalogClient {
             directorsOrCreators = creators,
             seasons = seasons,
             trailerUrl = trailerUrl,
+            releaseDate = releaseDate,
+            status = status,
+            networks = networks,
+            originalLanguage = originalLanguage,
+            totalEpisodes = totalEpisodes ?: seasons.sumOf { it.episodeCount }.takeIf { it > 0 },
         )
     }
 
@@ -706,6 +891,26 @@ object TmdbCatalogClient {
         val (json, error) = getJson(baseUrl, apiKey)
         if (json == null) return TmdbFetchResult(emptyList(), error)
         return TmdbFetchResult(parseResultsJson(json, category, forcedType), null)
+    }
+
+    private suspend fun fetchEndpointWithPagination(
+        baseUrl: String,
+        apiKey: String,
+        category: String,
+        forcedType: ContentType?,
+        requestedPage: Int,
+    ): TmdbFetchResult {
+        val (json, error) = getJson(baseUrl, apiKey)
+        if (json == null) return TmdbFetchResult(emptyList(), error, page = requestedPage, totalPages = requestedPage)
+        val totalPages = runCatching { JSONObject(json).optInt("total_pages", requestedPage) }
+            .getOrDefault(requestedPage)
+            .coerceIn(1, 500)
+        return TmdbFetchResult(
+            items = parseResultsJson(json, category, forcedType),
+            errorMessage = null,
+            page = requestedPage,
+            totalPages = totalPages,
+        )
     }
 
     private suspend fun getJson(baseUrl: String, apiKey: String): Pair<String?, String?> =

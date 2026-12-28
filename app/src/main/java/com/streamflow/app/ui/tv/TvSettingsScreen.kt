@@ -1,7 +1,5 @@
 package com.streamflow.app.ui.tv
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -63,6 +61,8 @@ fun TvSettingsScreen(
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
     modifier: Modifier = Modifier,
+    isCheckingUpdate: Boolean = false,
+    onCheckForUpdate: () -> Unit = {},
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -84,6 +84,19 @@ fun TvSettingsScreen(
                     style = StreamFlowType.meta,
                 )
             }
+        }
+
+        item(key = "section-updates") {
+            SettingsSectionHeader("App Updates")
+        }
+        item(key = "setting-check-update") {
+            TvSettingsRow(
+                title = "Check for Updates",
+                subtitle = "Current version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) — checks GitHub Releases",
+                badgeText = if (isCheckingUpdate) "Checking…" else "Check Now",
+                isActiveBadge = true,
+                onClick = onCheckForUpdate,
+            )
         }
 
         item(key = "section-websites") {
@@ -325,54 +338,34 @@ private fun TvSettingsRow(
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(16.dp)
     val focusedDanger = isFocused && isDanger
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            focusedDanger -> StreamFlowColors.Danger
-            isFocused -> Color(0xFFF2F2F7)
-            else -> Color.White.copy(alpha = 0.065f)
-        },
-        animationSpec = tween(160),
-        label = "settingsRowContainer",
-    )
-    val titleColor by animateColorAsState(
-        targetValue = when {
-            focusedDanger -> Color.White
-            isFocused -> Color.Black
-            isDanger -> StreamFlowColors.Danger
-            else -> Color.White
-        },
-        animationSpec = tween(160),
-        label = "settingsRowTitle",
-    )
-    val subtitleColor by animateColorAsState(
-        targetValue = when {
-            focusedDanger -> Color.White.copy(alpha = 0.82f)
-            isFocused -> Color.Black.copy(alpha = 0.58f)
-            else -> StreamFlowColors.Muted
-        },
-        animationSpec = tween(160),
-        label = "settingsRowSubtitle",
-    )
-    val badgeBg by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color.Black.copy(alpha = 0.08f)
-            isDanger -> StreamFlowColors.Danger.copy(alpha = 0.18f)
-            isActiveBadge -> Color.White.copy(alpha = 0.16f)
-            else -> Color.White.copy(alpha = 0.08f)
-        },
-        animationSpec = tween(160),
-        label = "settingsRowBadgeBg",
-    )
-    val badgeColor by animateColorAsState(
-        targetValue = when {
-            focusedDanger -> Color.White
-            isFocused -> Color.Black
-            isDanger -> StreamFlowColors.Danger
-            else -> Color.White.copy(alpha = 0.82f)
-        },
-        animationSpec = tween(160),
-        label = "settingsRowBadgeText",
-    )
+    val containerColor = when {
+        focusedDanger -> StreamFlowColors.Danger
+        isFocused -> Color(0xFFF2F2F7)
+        else -> Color.White.copy(alpha = 0.065f)
+    }
+    val titleColor = when {
+        focusedDanger -> Color.White
+        isFocused -> Color.Black
+        isDanger -> StreamFlowColors.Danger
+        else -> Color.White
+    }
+    val subtitleColor = when {
+        focusedDanger -> Color.White.copy(alpha = 0.82f)
+        isFocused -> Color.Black.copy(alpha = 0.58f)
+        else -> StreamFlowColors.Muted
+    }
+    val badgeBg = when {
+        isFocused -> Color.Black.copy(alpha = 0.08f)
+        isDanger -> StreamFlowColors.Danger.copy(alpha = 0.18f)
+        isActiveBadge -> Color.White.copy(alpha = 0.16f)
+        else -> Color.White.copy(alpha = 0.08f)
+    }
+    val badgeColor = when {
+        focusedDanger -> Color.White
+        isFocused -> Color.Black
+        isDanger -> StreamFlowColors.Danger
+        else -> Color.White.copy(alpha = 0.82f)
+    }
 
     Row(
         modifier = Modifier

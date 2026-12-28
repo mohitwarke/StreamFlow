@@ -42,7 +42,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,6 +70,7 @@ import com.streamflow.app.playback.DirectPlaybackLaunch
 import com.streamflow.app.playback.PlaybackResult
 import com.streamflow.app.playback.canonicalProgressKey
 import com.streamflow.app.player.NativeVideoPlayerScreen
+import com.streamflow.app.ui.components.AppUpdateDialog
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
@@ -137,6 +140,8 @@ fun MobileAppRoot() {
     val currentBrowser = activeBrowserRequest
     val hasAnyOverlay = selectedNativeContent != null || currentBrowser != null || activeDirectPlayback != null
     val isDetailsCovered = currentBrowser != null || activeDirectPlayback != null
+    val density = LocalDensity.current
+    var floatingTabBarInsetDp by remember { mutableStateOf(88.dp) }
 
     Box(
         modifier = Modifier
@@ -149,7 +154,7 @@ fun MobileAppRoot() {
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(bottom = 86.dp),
+                .padding(bottom = floatingTabBarInsetDp),
         ) {
             composable(StreamFlowDestination.DISCOVER.route) {
                 NativeDiscoverScreen(
@@ -204,6 +209,8 @@ fun MobileAppRoot() {
                     onRemoveSearchQuery = { query -> viewModel.removeSearchQuery(query) },
                     onClearSearchHistory = { viewModel.clearSearchHistory() },
                     onLoadCategory = { category -> viewModel.fetchCategoryCatalog(category) },
+                    onLoadCategoryResult = { category, type, page -> viewModel.fetchCategoryCatalogResult(category, type, page) },
+                    recommendations = uiState.recommendations,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                 )
             }
@@ -314,19 +321,33 @@ fun MobileAppRoot() {
                     onRequestClearCookies = {
                         pendingConfirmation = MobilePendingConfirmation.ClearCookies
                     },
+                    isCheckingUpdate = uiState.isCheckingUpdate,
+                    onCheckForUpdate = { viewModel.checkForAppUpdate() },
                 )
             }
         }
 
-        // Floating translucent tvOS-style tab bar
-        MobileFloatingTabBar(
-            currentRoute = currentRoute,
-            onSelect = navigateTo,
+        // Floating translucent tvOS-style tab bar; measure actual rendered height + nav bar inset
+        // so both gesture and 3-button navigation never obscure Settings or scrollable content.
+        Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .onSizeChanged { size ->
+                    val measured = with(density) { size.height.toDp() }
+                    if (measured > 0.dp && measured != floatingTabBarInsetDp) {
+                        floatingTabBarInsetDp = measured
+                    }
+                }
                 .navigationBarsPadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
-        )
+        ) {
+            MobileFloatingTabBar(
+                currentRoute = currentRoute,
+                hasUpdateAvailable = uiState.availableUpdate != null,
+                onSelect = navigateTo,
+            )
+        }
 
         selectedNativeContent?.let { content ->
             val isSaved = uiState.watchlist.any { it.id == content.id }
@@ -561,8 +582,7 @@ fun MobileAppRoot() {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 88.dp)
+                    .padding(bottom = floatingTabBarInsetDp + 10.dp)
                     .clip(toastShape)
                     .background(Color(0xFF1C1C21).copy(alpha = 0.96f))
                     .border(1.dp, Color.White.copy(alpha = 0.14f), toastShape)
@@ -576,6 +596,13 @@ fun MobileAppRoot() {
                 )
             }
         }
+    }
+
+    uiState.availableUpdate?.let { update ->
+        AppUpdateDialog(
+            update = update,
+            onDismiss = { viewModel.dismissUpdateDialog() },
+        )
     }
 
     if (showAddEditDialog) {
@@ -679,6 +706,7 @@ private fun MobileFloatingTabBar(
     currentRoute: String,
     onSelect: (StreamFlowDestination) -> Unit,
     modifier: Modifier = Modifier,
+    hasUpdateAvailable: Boolean = false,
 ) {
     val destinations = listOf(
         StreamFlowDestination.DISCOVER,
@@ -710,6 +738,7 @@ private fun MobileFloatingTabBar(
             MobileTabBarItem(
                 destination = destination,
                 selected = currentRoute == destination.route,
+                showBadgeDot = hasUpdateAvailable && destination == StreamFlowDestination.SETTINGS,
                 onClick = { onSelect(destination) },
                 modifier = Modifier.weight(1f),
             )
@@ -723,6 +752,7 @@ private fun MobileTabBarItem(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    showBadgeDot: Boolean = false,
 ) {
     val bgColor by animateColorAsState(
         targetValue = if (selected) Color.White.copy(alpha = 0.15f) else Color.Transparent,
@@ -743,12 +773,25 @@ private fun MobileTabBarItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Icon(
-            imageVector = destination.icon(),
-            contentDescription = destination.label,
-            tint = contentColor,
-            modifier = Modifier.size(21.dp),
-        )
+        Box(modifier = Modifier.size(22.dp)) {
+            Icon(
+                imageVector = destination.icon(),
+                contentDescription = destination.label,
+                tint = contentColor,
+                modifier = Modifier
+                    .size(21.dp)
+                    .align(Alignment.Center),
+            )
+            if (showBadgeDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(7.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(StreamFlowColors.Primary),
+                )
+            }
+        }
         Text(
             text = destination.label,
             color = contentColor,

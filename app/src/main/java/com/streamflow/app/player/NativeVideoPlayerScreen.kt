@@ -583,7 +583,10 @@ fun NativeVideoPlayerScreen(
                             .windowInsetsPadding(
                                 WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                             )
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                            .padding(
+                                horizontal = if (formFactor == DeviceFormFactor.TV) 36.dp else 20.dp,
+                                vertical = if (formFactor == DeviceFormFactor.TV) 22.dp else 16.dp,
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -656,7 +659,10 @@ fun NativeVideoPlayerScreen(
                             .windowInsetsPadding(
                                 WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
                             )
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                            .padding(
+                                horizontal = if (formFactor == DeviceFormFactor.TV) 36.dp else 20.dp,
+                                vertical = if (formFactor == DeviceFormFactor.TV) 22.dp else 14.dp,
+                            ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         val displayedMs = if (isScrubbing && durationMs > 0L) {

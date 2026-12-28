@@ -10,6 +10,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.streamflow.app.browser.ActivityFullscreenVideoController
 import com.streamflow.app.browser.LocalFullscreenVideoController
 import com.streamflow.app.browser.MediaKeyAction
@@ -31,6 +34,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val formFactor = detectDeviceFormFactor(this)
+
+        // Ensure edge-to-edge full-screen rendering on Android 15+ and TV displays.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (formFactor == DeviceFormFactor.TV) {
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                hide(WindowInsetsCompat.Type.systemBars())
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
 
         val rootContainer = FrameLayout(this).apply {
             layoutParams = ViewGroup.LayoutParams(

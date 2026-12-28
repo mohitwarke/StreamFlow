@@ -57,10 +57,12 @@ fun MobileSettingsScreen(
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
     modifier: Modifier = Modifier,
+    isCheckingUpdate: Boolean = false,
+    onCheckForUpdate: () -> Unit = {},
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "mobile-settings-header") {
@@ -69,6 +71,20 @@ fun MobileSettingsScreen(
                 style = StreamFlowType.screenTitleMobile,
                 modifier = Modifier.padding(bottom = 6.dp),
             )
+        }
+
+        item(key = "sec-updates") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                MobileSettingsHeader("App Updates")
+                MobileSettingsGroup {
+                    MobileSettingsActionRow(
+                        title = "Check for Updates",
+                        subtitle = "Current version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                        trailingText = if (isCheckingUpdate) "Checking…" else "Check Now",
+                        onClick = onCheckForUpdate,
+                    )
+                }
+            }
         }
 
         item(key = "sec-websites") {
