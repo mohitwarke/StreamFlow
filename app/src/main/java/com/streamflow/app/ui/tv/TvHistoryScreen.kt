@@ -1,6 +1,9 @@
 package com.streamflow.app.ui.tv
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,18 +15,25 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Border
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.streamflow.app.data.model.HistoryEntry
+import com.streamflow.app.ui.components.tvClickable
+import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.theme.StreamFlowColors
+import com.streamflow.app.ui.theme.StreamFlowType
 
 @Composable
 fun TvHistoryScreen(
@@ -48,15 +58,12 @@ fun TvHistoryScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "History",
-                        color = StreamFlowColors.OnBackground,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.4).sp,
+                        style = StreamFlowType.screenTitle,
                     )
                     Text(
                         text = "Recently opened websites on this device",
                         color = StreamFlowColors.Muted,
-                        fontSize = 15.sp,
+                        style = StreamFlowType.meta,
                     )
                 }
                 if (history.isNotEmpty()) {
@@ -80,63 +87,82 @@ fun TvHistoryScreen(
             }
         } else {
             items(history, key = { it.id }) { entry ->
-                Surface(
+                TvHistoryRow(
+                    entry = entry,
                     onClick = { onSelectHistoryEntry(entry) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(16.dp)),
-                    colors = ClickableSurfaceDefaults.colors(
-                        containerColor = StreamFlowColors.Surface,
-                        focusedContainerColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.10f),
-                        contentColor = StreamFlowColors.OnSurface,
-                        focusedContentColor = StreamFlowColors.OnBackground,
-                    ),
-                    border = ClickableSurfaceDefaults.border(
-                        border = Border(
-                            border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
-                            shape = RoundedCornerShape(16.dp),
-                        ),
-                        focusedBorder = Border(
-                            border = BorderStroke(2.5.dp, StreamFlowColors.FocusBorder),
-                            shape = RoundedCornerShape(16.dp),
-                        ),
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = entry.title,
-                                color = StreamFlowColors.OnBackground,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = entry.url,
-                                color = StreamFlowColors.Muted,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Text(
-                            text = formatRelativeTime(entry.visitedAt),
-                            color = StreamFlowColors.Muted,
-                            fontSize = 13.sp,
-                        )
-                    }
-                }
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun TvHistoryRow(
+    entry: HistoryEntry,
+    onClick: () -> Unit,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(16.dp)
+    val containerColor by animateColorAsState(
+        targetValue = if (isFocused) Color(0xFFF2F2F7) else Color.White.copy(alpha = 0.065f),
+        animationSpec = tween(160),
+        label = "historyRowContainer",
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (isFocused) Color.Black else Color.White,
+        animationSpec = tween(160),
+        label = "historyRowTitle",
+    )
+    val secondaryColor by animateColorAsState(
+        targetValue = if (isFocused) Color.Black.copy(alpha = 0.58f) else StreamFlowColors.Muted,
+        animationSpec = tween(160),
+        label = "historyRowSecondary",
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusEffect(
+                focused = isFocused,
+                cornerRadius = 16.dp,
+                focusedScale = 1.015f,
+                ringWidth = 0.dp,
+            )
+            .clip(shape)
+            .background(containerColor)
+            .border(1.dp, Color.White.copy(alpha = if (isFocused) 0.5f else 0.07f), shape)
+            .tvClickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 15.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = entry.title,
+                color = titleColor,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = entry.url,
+                color = secondaryColor,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = formatRelativeTime(entry.visitedAt),
+            color = secondaryColor,
+            fontSize = 13.sp,
+        )
     }
 }
 

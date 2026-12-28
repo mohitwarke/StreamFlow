@@ -88,6 +88,36 @@ object TmdbCatalogClient {
     private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w780"
     private const val MAX_ITEMS_PER_ROW = 16
 
+    private val genreNamesById: Map<Int, String> = mapOf(
+        28 to "Action",
+        12 to "Adventure",
+        16 to "Animation",
+        35 to "Comedy",
+        80 to "Crime",
+        99 to "Documentary",
+        18 to "Drama",
+        10751 to "Family",
+        14 to "Fantasy",
+        36 to "History",
+        27 to "Horror",
+        10402 to "Music",
+        9648 to "Mystery",
+        10749 to "Romance",
+        878 to "Science Fiction",
+        10770 to "TV Movie",
+        53 to "Thriller",
+        10752 to "War",
+        37 to "Western",
+        10759 to "Action & Adventure",
+        10762 to "Kids",
+        10763 to "News",
+        10764 to "Reality",
+        10765 to "Sci-Fi & Fantasy",
+        10766 to "Soap",
+        10767 to "Talk",
+        10768 to "War & Politics",
+    )
+
     suspend fun fetchDiscoverRows(apiKey: String): TmdbFetchResult = coroutineScope {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) return@coroutineScope TmdbFetchResult(emptyList())
@@ -148,6 +178,31 @@ object TmdbCatalogClient {
         ).items
     }
 
+    suspend fun fetchRelated(
+        apiKey: String,
+        tmdbId: Int,
+        contentType: ContentType,
+    ): List<StreamContent> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty() || tmdbId <= 0) return emptyList()
+        val isTv = contentType == ContentType.SERIES || contentType == ContentType.EPISODE
+        val typeSegment = if (isTv) "tv" else "movie"
+        val forcedType = if (isTv) ContentType.SERIES else ContentType.MOVIE
+
+        suspend fun load(path: String): List<StreamContent> {
+            val (raw, _) = getJson("$API_BASE/$typeSegment/$tmdbId/$path?language=en-US&page=1", cleanKey)
+            val json = raw ?: return emptyList()
+            return parseResultsJson(json, "More Like This", forcedType)
+        }
+
+        val recommendations = load("recommendations")
+        if (recommendations.size >= 6) return recommendations.take(MAX_ITEMS_PER_ROW)
+        val similar = load("similar").filter { item ->
+            recommendations.none { it.id == item.id }
+        }
+        return (recommendations + similar).distinctBy { it.id }.take(MAX_ITEMS_PER_ROW)
+    }
+
     suspend fun fetchYoutubeTrailerUrl(
         apiKey: String,
         tmdbId: Int,
@@ -192,6 +247,7 @@ object TmdbCatalogClient {
             val dateStr = obj.optString("release_date").ifBlank { obj.optString("first_air_date") }
             val year = dateStr.take(4).toIntOrNull()
             val voteAvg = obj.optDouble("vote_average", 0.0).takeIf { it > 0.0 }
+            val genres = parseGenreIds(obj)
 
             items.add(
                 StreamContent(
@@ -207,6 +263,7 @@ object TmdbCatalogClient {
                     releaseYear = year,
                     rating = voteAvg,
                     tmdbId = idNum,
+                    genres = genres,
                     streamUrl = null,
                 ),
             )
@@ -475,8 +532,21 @@ object TmdbCatalogClient {
             releaseYear = year,
             rating = voteAvg,
             tmdbId = idNum,
+            genres = parseGenreIds(obj),
             streamUrl = null,
         )
+    }
+
+    private fun parseGenreIds(obj: JSONObject): List<String> {
+        val arr = obj.optJSONArray("genre_ids") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val id = arr.optInt(i, -1)
+                genreNamesById[id]?.let { name ->
+                    if (name !in this) add(name)
+                }
+            }
+        }
     }
 
     private fun parseGenres(root: JSONObject): List<String> {

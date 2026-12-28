@@ -2,12 +2,21 @@ package com.streamflow.app.ui.mobile
 
 import android.webkit.CookieManager
 import android.webkit.WebStorage
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
@@ -16,12 +25,6 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,10 +34,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -58,11 +65,13 @@ import com.streamflow.app.integrations.embeds.EmbedUrlResolver
 import com.streamflow.app.playback.DirectPlaybackLaunch
 import com.streamflow.app.playback.PlaybackResult
 import com.streamflow.app.player.NativeVideoPlayerScreen
+import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
 import com.streamflow.app.ui.sources.SourcesHubScreen
 import com.streamflow.app.ui.theme.StreamFlowColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private sealed class MobilePendingConfirmation {
@@ -87,7 +96,6 @@ fun MobileAppRoot() {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: StreamFlowDestination.DISCOVER.route
-    val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     var activeBrowserRequest by remember { mutableStateOf<BrowserLaunchRequest?>(null) }
@@ -98,8 +106,8 @@ fun MobileAppRoot() {
     var pendingConfirmation by remember { mutableStateOf<MobilePendingConfirmation?>(null) }
 
     LaunchedEffect(uiState.statusMessage) {
-        val message = uiState.statusMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message)
+        if (uiState.statusMessage == null) return@LaunchedEffect
+        delay(2_800L)
         viewModel.clearStatusMessage()
     }
 
@@ -306,6 +314,8 @@ fun MobileAppRoot() {
                 )
             },
             onToggleWatchlist = { viewModel.toggleWatchlist(content) },
+            onLoadRelated = { relatedSeed -> viewModel.fetchRelatedContent(relatedSeed) },
+            onSelectRelated = { related -> selectedNativeContent = related },
             onBack = { selectedNativeContent = null },
         )
         return
@@ -330,51 +340,18 @@ fun MobileAppRoot() {
         }
     }
 
-    Scaffold(
-        containerColor = StreamFlowColors.Background,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        bottomBar = {
-            val mobileBottomDestinations = listOf(
-                StreamFlowDestination.DISCOVER,
-                StreamFlowDestination.LIBRARY,
-                StreamFlowDestination.SOURCES,
-                StreamFlowDestination.HISTORY,
-                StreamFlowDestination.SETTINGS,
-            )
-            NavigationBar(
-                containerColor = StreamFlowColors.Surface,
-                tonalElevation = 0.dp,
-            ) {
-                mobileBottomDestinations.forEach { destination ->
-                    NavigationBarItem(
-                        selected = currentRoute == destination.route,
-                        onClick = { navigateTo(destination) },
-                        icon = {
-                            Icon(
-                                imageVector = destination.icon(),
-                                contentDescription = destination.label,
-                            )
-                        },
-                        label = { Text(destination.label) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Color.White,
-                            selectedTextColor = Color.White,
-                            indicatorColor = Color.White.copy(alpha = 0.14f),
-                            unselectedIconColor = StreamFlowColors.Muted,
-                            unselectedTextColor = StreamFlowColors.Muted,
-                        ),
-                    )
-                }
-            }
-        },
-    ) { innerPadding ->
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(StreamFlowColors.Background),
+    ) {
         NavHost(
             navController = navController,
             startDestination = StreamFlowDestination.DISCOVER.route,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(innerPadding),
+                .padding(bottom = 86.dp),
         ) {
             composable(StreamFlowDestination.DISCOVER.route) {
                 NativeDiscoverScreen(
@@ -533,6 +510,37 @@ fun MobileAppRoot() {
                 )
             }
         }
+
+        // Floating translucent tvOS-style tab bar
+        MobileFloatingTabBar(
+            currentRoute = currentRoute,
+            onSelect = navigateTo,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+        )
+
+        uiState.statusMessage?.let { message ->
+            val toastShape = RoundedCornerShape(50)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 88.dp)
+                    .clip(toastShape)
+                    .background(Color(0xFF1C1C21).copy(alpha = 0.96f))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), toastShape)
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = message,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
     }
 
     if (showAddEditDialog) {
@@ -628,6 +636,91 @@ fun MobileAppRoot() {
             )
         }
         null -> Unit
+    }
+}
+
+@Composable
+private fun MobileFloatingTabBar(
+    currentRoute: String,
+    onSelect: (StreamFlowDestination) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val destinations = listOf(
+        StreamFlowDestination.DISCOVER,
+        StreamFlowDestination.LIBRARY,
+        StreamFlowDestination.SOURCES,
+        StreamFlowDestination.HISTORY,
+        StreamFlowDestination.SETTINGS,
+    )
+    val barShape = RoundedCornerShape(30.dp)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(barShape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFF26262D).copy(alpha = 0.97f),
+                        Color(0xFF141418).copy(alpha = 0.98f),
+                    ),
+                ),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.14f), barShape)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        destinations.forEach { destination ->
+            MobileTabBarItem(
+                destination = destination,
+                selected = currentRoute == destination.route,
+                onClick = { onSelect(destination) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MobileTabBarItem(
+    destination: StreamFlowDestination,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) Color.White.copy(alpha = 0.15f) else Color.Transparent,
+        animationSpec = tween(190),
+        label = "mobileTabBg",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) Color.White else Color.White.copy(alpha = 0.52f),
+        animationSpec = tween(190),
+        label = "mobileTabContent",
+    )
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(24.dp))
+            .background(bgColor)
+            .tvClickable(onClick = onClick)
+            .padding(vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Icon(
+            imageVector = destination.icon(),
+            contentDescription = destination.label,
+            tint = contentColor,
+            modifier = Modifier.size(21.dp),
+        )
+        Text(
+            text = destination.label,
+            color = contentColor,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 

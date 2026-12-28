@@ -20,6 +20,7 @@ import androidx.tv.material3.Text
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.ui.components.TvWebsiteCard
 import com.streamflow.app.ui.theme.StreamFlowColors
+import com.streamflow.app.ui.theme.StreamFlowType
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -41,15 +42,12 @@ fun TvFavoritesScreen(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = "Favorites",
-                    color = StreamFlowColors.OnBackground,
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.4).sp,
+                    style = StreamFlowType.screenTitle,
                 )
                 Text(
                     text = "Quick access to your pinned streaming websites",
                     color = StreamFlowColors.Muted,
-                    fontSize = 15.sp,
+                    style = StreamFlowType.meta,
                 )
             }
         }

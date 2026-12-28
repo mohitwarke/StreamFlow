@@ -9,16 +9,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.ui.theme.StreamFlowColors
+import com.streamflow.app.ui.theme.StreamFlowType
 
 @Composable
 fun MobileFavoritesScreen(
@@ -41,10 +39,7 @@ fun MobileFavoritesScreen(
         item(key = "mobile-fav-header") {
             Text(
                 text = "Favorites",
-                color = StreamFlowColors.OnBackground,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.3).sp,
+                style = StreamFlowType.screenTitleMobile,
             )
         }
 
@@ -54,11 +49,13 @@ fun MobileFavoritesScreen(
                     Text(
                         text = "No favorite websites yet. Tap the star icon on any site to pin it here.",
                         color = StreamFlowColors.Muted,
-                        fontSize = 14.sp,
+                        style = StreamFlowType.meta,
                     )
-                    Button(onClick = onBrowseWebsites) {
-                        Text("Browse Websites")
-                    }
+                    MobilePillButton(
+                        label = "Browse Websites",
+                        primary = true,
+                        onClick = onBrowseWebsites,
+                    )
                 }
             }
         } else {

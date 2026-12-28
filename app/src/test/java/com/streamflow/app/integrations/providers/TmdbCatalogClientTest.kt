@@ -59,6 +59,32 @@ class TmdbCatalogClientTest {
     }
 
     @Test
+    fun mapsGenreIdsIntoReadableGenreNames() {
+        val sampleJson = """
+            {
+              "results": [
+                {
+                  "id": 603,
+                  "title": "The Matrix",
+                  "poster_path": "/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg",
+                  "genre_ids": [28, 878, 53, 28, 999999]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val items = TmdbCatalogClient.parseResultsJson(
+            rawJson = sampleJson,
+            category = "Sci-Fi & Fantasy",
+            forcedType = ContentType.MOVIE,
+        )
+
+        assertEquals(1, items.size)
+        assertEquals(listOf("Action", "Science Fiction", "Thriller"), items[0].genres)
+        assertEquals("tmdb-movie-603", items[0].id)
+    }
+
+    @Test
     fun prefersOfficialYoutubeTrailerOverTeaser() {
         val videosJson = """
             {

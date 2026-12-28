@@ -25,6 +25,7 @@ import com.streamflow.app.data.repository.NativeSourceInfo
 import com.streamflow.app.data.repository.PreferencesRepository
 import com.streamflow.app.data.repository.WebsiteRepository
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
+import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.debrid.DebridConfig
 import com.streamflow.app.integrations.debrid.DebridProviders
@@ -228,6 +229,39 @@ class StreamFlowViewModel(
     suspend fun fetchSeasonEpisodes(tmdbId: Int, seasonNumber: Int): List<TmdbEpisodeDetails> {
         val repo = nativeCatalogRepository ?: return emptyList()
         return repo.fetchSeasonEpisodes(currentTmdbApiKey(), tmdbId, seasonNumber)
+    }
+
+    suspend fun fetchRelatedContent(content: StreamContent): List<StreamContent> {
+        val repo = nativeCatalogRepository ?: return emptyList()
+        val tmdbRelated = try {
+            repo.fetchRelatedContent(currentTmdbApiKey(), content)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (tmdbRelated.isNotEmpty()) return tmdbRelated
+
+        // Offline / missing-TMDB fallback: match titles from the already-loaded catalog by genre,
+        // then by the same category or content type.
+        val catalog = uiState.value.nativeCatalog
+        val genres = content.genres.map { it.lowercase() }.toSet()
+        val candidates = catalog.asSequence()
+            .filter { it.id != content.id && it.tmdbId != content.tmdbId }
+            .filter { it.contentType == content.contentType || it.contentType == ContentType.SERIES || it.contentType == ContentType.MOVIE }
+            .distinctBy { it.tmdbId ?: it.id }
+            .toList()
+        if (genres.isNotEmpty()) {
+            val genreMatches = candidates.filter { item ->
+                item.genres.any { it.lowercase() in genres }
+            }.sortedByDescending { item ->
+                item.genres.count { it.lowercase() in genres }
+            }.take(16)
+            if (genreMatches.isNotEmpty()) return genreMatches
+        }
+        return candidates
+            .filter { it.category == content.category && !it.category.equals("Open Cinema", ignoreCase = true) }
+            .take(16)
     }
 
     fun toggleWatchlist(item: StreamContent) {

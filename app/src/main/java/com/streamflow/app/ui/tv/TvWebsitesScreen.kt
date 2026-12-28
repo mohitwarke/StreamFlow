@@ -28,6 +28,7 @@ import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.ui.components.TvAddWebsiteCard
 import com.streamflow.app.ui.components.TvWebsiteCard
 import com.streamflow.app.ui.theme.StreamFlowColors
+import com.streamflow.app.ui.theme.StreamFlowType
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -75,15 +76,12 @@ fun TvWebsitesScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "Websites",
-                        color = StreamFlowColors.OnBackground,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.4).sp,
+                        style = StreamFlowType.screenTitle,
                     )
                     Text(
                         text = "${filteredWebsites.size} website(s) available",
                         color = StreamFlowColors.Muted,
-                        fontSize = 15.sp,
+                        style = StreamFlowType.meta,
                     )
                 }
                 TvActionButton(
@@ -124,9 +122,7 @@ fun TvWebsitesScreen(
                 item(key = "section-streaming-header") {
                     Text(
                         text = "Streaming Sites (${streamingGroup.size})",
-                        color = StreamFlowColors.OnBackground,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = StreamFlowType.sectionTitle,
                     )
                 }
                 items(streamingRows.indices.toList(), key = { "stream-row-$it" }) { rowIndex ->
@@ -160,9 +156,7 @@ fun TvWebsitesScreen(
                 item(key = "section-official-header") {
                     Text(
                         text = "Official Platforms (${officialGroup.size})",
-                        color = StreamFlowColors.OnBackground,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = StreamFlowType.sectionTitle,
                     )
                 }
                 items(officialRows.indices.toList(), key = { "official-row-$it" }) { rowIndex ->

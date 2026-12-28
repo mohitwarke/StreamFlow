@@ -7,18 +7,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,12 +21,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.ui.theme.StreamFlowColors
+import com.streamflow.app.ui.theme.StreamFlowType
 
 @Composable
 fun MobileWebsitesScreen(
@@ -86,54 +79,38 @@ fun MobileWebsitesScreen(
             ) {
                 Text(
                     text = "Websites",
-                    color = StreamFlowColors.OnBackground,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.3).sp,
+                    style = StreamFlowType.screenTitleMobile,
                 )
-                FilledTonalButton(onClick = onAddWebsiteClick) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Add")
-                }
+                MobilePillButton(
+                    label = "Add",
+                    icon = Icons.Filled.Add,
+                    onClick = onAddWebsiteClick,
+                )
             }
         }
 
         item(key = "mobile-websites-search") {
-            OutlinedTextField(
+            MobileSearchField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search websites or domains", color = StreamFlowColors.Muted) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = StreamFlowColors.Muted) },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = StreamFlowColors.OnBackground,
-                    unfocusedTextColor = StreamFlowColors.OnBackground,
-                    focusedContainerColor = StreamFlowColors.Surface,
-                    unfocusedContainerColor = StreamFlowColors.Surface,
-                    focusedBorderColor = StreamFlowColors.FocusBorder.copy(alpha = 0.45f),
-                    unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
-                    cursorColor = StreamFlowColors.Primary,
-                ),
-                modifier = Modifier.fillMaxWidth(),
+                placeholder = "Search websites or domains",
             )
         }
 
         item(key = "mobile-websites-filters") {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item(key = "all") {
-                    FilterChip(
+                    MobileFilterPill(
+                        label = "All",
                         selected = selectedCategory == null,
                         onClick = { selectedCategoryName = null },
-                        label = { Text("All") },
                     )
                 }
                 items(WebsiteCategory.entries, key = { it.name }) { category ->
-                    FilterChip(
+                    MobileFilterPill(
+                        label = category.label,
                         selected = selectedCategory == category,
                         onClick = { selectedCategoryName = category.name },
-                        label = { Text(category.label) },
                     )
                 }
             }
@@ -144,9 +121,7 @@ fun MobileWebsitesScreen(
                 item(key = "mobile-web-streaming-header") {
                     Text(
                         text = "Streaming Sites (${streamingGroup.size})",
-                        color = StreamFlowColors.OnBackground,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = StreamFlowType.sectionTitleMobile,
                     )
                 }
                 items(streamingRows.indices.toList(), key = { "web-stream-row-$it" }) { rowIndex ->
@@ -175,9 +150,7 @@ fun MobileWebsitesScreen(
                 item(key = "mobile-web-official-header") {
                     Text(
                         text = "Official Platforms (${officialGroup.size})",
-                        color = StreamFlowColors.OnBackground,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = StreamFlowType.sectionTitleMobile,
                     )
                 }
                 items(officialRows.indices.toList(), key = { "web-official-row-$it" }) { rowIndex ->

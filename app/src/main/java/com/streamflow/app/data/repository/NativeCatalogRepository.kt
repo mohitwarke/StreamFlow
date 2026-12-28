@@ -82,6 +82,7 @@ interface NativeCatalogRepository {
     suspend fun fetchTrailerUrl(tmdbApiKey: String, tmdbId: Int, contentType: ContentType): String?
     suspend fun fetchContentDetails(tmdbApiKey: String, content: StreamContent): TmdbContentDetails?
     suspend fun fetchSeasonEpisodes(tmdbApiKey: String, tmdbId: Int, seasonNumber: Int): List<TmdbEpisodeDetails>
+    suspend fun fetchRelatedContent(tmdbApiKey: String, content: StreamContent): List<StreamContent> = emptyList()
     fun scraperProviders(): List<ScraperProviderInfo> = emptyList()
     suspend fun validateDebridKey(providerId: String, apiKey: String): Boolean = false
     fun resolveStreams(
@@ -419,6 +420,19 @@ class LocalNativeCatalogRepository(
     ): List<TmdbEpisodeDetails> {
         if (tmdbApiKey.isBlank() || tmdbId <= 0) return emptyList()
         return TmdbCatalogClient.fetchTvSeasonEpisodes(tmdbApiKey, tmdbId, seasonNumber)
+    }
+
+    override suspend fun fetchRelatedContent(
+        tmdbApiKey: String,
+        content: StreamContent,
+    ): List<StreamContent> {
+        val cleanKey = tmdbApiKey.trim()
+        if (cleanKey.isEmpty()) return emptyList()
+        val tmdbId = content.tmdbId?.takeIf { it > 0 }
+            ?: content.imdbId?.let { TmdbCatalogClient.findByImdbId(cleanKey, it)?.tmdbId }
+            ?: return emptyList()
+        return TmdbCatalogClient.fetchRelated(cleanKey, tmdbId, content.contentType)
+            .filter { it.id != content.id && it.tmdbId != content.tmdbId }
     }
 
     override suspend fun toggleWatchlist(item: StreamContent, currentlyInWatchlist: Boolean) {

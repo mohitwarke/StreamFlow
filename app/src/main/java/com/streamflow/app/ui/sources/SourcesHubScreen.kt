@@ -44,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -68,6 +70,7 @@ import com.streamflow.app.integrations.scrapers.ScraperProviderInfo
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.theme.StreamFlowColors
+import com.streamflow.app.ui.theme.StreamFlowType
 import kotlinx.coroutines.launch
 
 @Composable
@@ -129,15 +132,16 @@ fun SourcesHubScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "Sources",
-                        color = StreamFlowColors.OnBackground,
-                        fontSize = if (formFactor == DeviceFormFactor.TV) 32.sp else 26.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.4).sp,
+                        style = if (formFactor == DeviceFormFactor.TV) {
+                            StreamFlowType.screenTitle
+                        } else {
+                            StreamFlowType.screenTitleMobile
+                        },
                     )
                     Text(
                         text = "Manage addons, playlists, scrapers, plugins, and debrid providers.",
                         color = StreamFlowColors.Muted,
-                        fontSize = 13.sp,
+                        style = StreamFlowType.meta,
                     )
                 }
                 LazyRow(
@@ -182,9 +186,10 @@ fun SourcesHubScreen(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "Built-in Providers",
-                    color = StreamFlowColors.OnBackground,
+                    color = Color.White,
                     fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.2).sp,
                 )
                 BuiltInSourceCard(
                     icon = Icons.Filled.Key,
@@ -246,9 +251,10 @@ fun SourcesHubScreen(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = "Debrid Services ($configuredDebridCount connected)",
-                    color = StreamFlowColors.OnBackground,
+                    color = Color.White,
                     fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.2).sp,
                 )
                 Text(
                     text = "Torrentio is an optional last-resort source. Connect a debrid account to turn its magnets into direct Media3 links; API keys remain on this device and Torrentio is enabled automatically for your first key.",
@@ -275,9 +281,10 @@ fun SourcesHubScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = "Native Cloud Scrapers ($activeScraperCount active)",
-                        color = StreamFlowColors.OnBackground,
+                        color = Color.White,
                         fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.2).sp,
                     )
                     Text(
                         text = "Priority providers resolve first; disabled providers are skipped for future lookups.",
@@ -300,9 +307,10 @@ fun SourcesHubScreen(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = "Plugin Repositories (${pluginState.repositories.size})",
-                    color = StreamFlowColors.OnBackground,
+                    color = Color.White,
                     fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.2).sp,
                 )
                 Text(
                     text = "Add a QuickJS scraper bundle manifest or CloudStream repository manifest. Plugins are downloaded when enabled and run alongside native scrapers.",
@@ -317,9 +325,13 @@ fun SourcesHubScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(StreamFlowColors.Surface)
-                        .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
+                            ),
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
                         .padding(18.dp),
                 ) {
                     Text(
@@ -348,9 +360,10 @@ fun SourcesHubScreen(
         item(key = "addons-header") {
             Text(
                 text = "Stremio-Compatible Addons (${addons.size})",
-                color = StreamFlowColors.OnBackground,
+                color = Color.White,
                 fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.2).sp,
             )
         }
 
@@ -359,9 +372,13 @@ fun SourcesHubScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(StreamFlowColors.Surface)
-                        .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
+                            ),
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
                         .padding(18.dp),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -409,9 +426,10 @@ fun SourcesHubScreen(
         item(key = "m3u-header") {
             Text(
                 text = "M3U Playlists (${m3uPlaylists.size})",
-                color = StreamFlowColors.OnBackground,
+                color = Color.White,
                 fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.2).sp,
             )
         }
 
@@ -420,9 +438,13 @@ fun SourcesHubScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(StreamFlowColors.Surface)
-                        .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
+                            ),
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
                         .padding(18.dp),
                 ) {
                     Text(
@@ -518,9 +540,13 @@ private fun PluginRepositoryCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(StreamFlowColors.Surface)
-            .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
+                ),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -655,9 +681,13 @@ private fun BuiltInSourceCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(StreamFlowColors.Surface)
-            .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
+                ),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
             .padding(16.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -684,7 +714,7 @@ private fun BuiltInSourceCard(
                 )
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(50))
                         .background(
                             if (isHealthy) {
                                 StreamFlowColors.Primary.copy(alpha = 0.2f)
@@ -727,9 +757,13 @@ private fun DebridProviderCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(StreamFlowColors.Surface)
-            .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
+                ),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -822,9 +856,13 @@ private fun DebridKeyDialog(
         Box(
             modifier = Modifier
                 .widthIn(min = 320.dp, max = 520.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(StreamFlowColors.SurfaceVariant)
-                .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(24.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF2B2B32), Color(0xFF17171C)),
+                    ),
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
                 .padding(24.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -898,9 +936,13 @@ private fun ScraperProviderCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(StreamFlowColors.Surface)
-            .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
+                ),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -976,9 +1018,9 @@ private fun ScraperProviderCard(
 private fun ScraperBadge(text: String, color: androidx.compose.ui.graphics.Color) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(50))
             .background(color.copy(alpha = 0.18f))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = 7.dp, vertical = 3.dp),
     ) {
         Text(
             text = text,
@@ -1002,9 +1044,13 @@ private fun InstalledSourceCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(StreamFlowColors.Surface)
-            .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
+                ),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1097,9 +1143,13 @@ private fun SourcesUrlDialog(
         Box(
             modifier = Modifier
                 .widthIn(min = 320.dp, max = 520.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(StreamFlowColors.SurfaceVariant)
-                .border(1.dp, StreamFlowColors.CardBorder, RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(24.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF2B2B32), Color(0xFF17171C)),
+                    ),
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
                 .padding(24.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

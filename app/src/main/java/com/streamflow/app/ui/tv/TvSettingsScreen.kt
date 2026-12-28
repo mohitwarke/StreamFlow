@@ -1,7 +1,9 @@
 package com.streamflow.app.ui.tv
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,23 +15,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Border
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.streamflow.app.BuildConfig
 import com.streamflow.app.core.common.DevicePerformanceDetector
 import com.streamflow.app.core.common.WebViewDiagnostics
 import com.streamflow.app.data.model.BrowserPreferences
+import com.streamflow.app.ui.components.tvClickable
+import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.theme.StreamFlowColors
+import com.streamflow.app.ui.theme.StreamFlowType
 
 @Composable
 fun TvSettingsScreen(
@@ -62,20 +71,17 @@ fun TvSettingsScreen(
     ) {
         item(key = "settings-header") {
             Column(
-                modifier = Modifier.padding(bottom = 8.dp),
+                modifier = Modifier.padding(bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     text = "Settings",
-                    color = StreamFlowColors.OnBackground,
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.4).sp,
+                    style = StreamFlowType.screenTitle,
                 )
                 Text(
                     text = "Manage websites, browser behavior, and local storage",
                     color = StreamFlowColors.Muted,
-                    fontSize = 15.sp,
+                    style = StreamFlowType.meta,
                 )
             }
         }
@@ -248,11 +254,17 @@ fun TvSettingsScreen(
             val context = LocalContext.current
             val webViewInfo = remember { WebViewDiagnostics.inspect() }
             val perfProfile = remember(context) { DevicePerformanceDetector.detect(context) }
+            val aboutShape = RoundedCornerShape(18.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(StreamFlowColors.Surface)
+                    .clip(aboutShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.09f), Color.White.copy(alpha = 0.04f)),
+                        ),
+                    )
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), aboutShape)
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -293,11 +305,11 @@ fun TvSettingsScreen(
 private fun SettingsSectionHeader(title: String) {
     Text(
         text = title,
-        color = StreamFlowColors.Muted,
+        color = Color.White.copy(alpha = 0.48f),
         fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.7.sp,
-        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+        letterSpacing = 0.8.sp,
+        modifier = Modifier.padding(top = 14.dp, bottom = 0.dp, start = 4.dp),
     )
 }
 
@@ -310,76 +322,112 @@ private fun TvSettingsRow(
     isActiveBadge: Boolean = false,
     isDanger: Boolean = false,
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(16.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = StreamFlowColors.Surface,
-            focusedContainerColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.10f),
-            contentColor = StreamFlowColors.OnSurface,
-            focusedContentColor = StreamFlowColors.OnBackground,
-        ),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(
-                border = BorderStroke(1.dp, StreamFlowColors.CardBorder),
-                shape = RoundedCornerShape(16.dp),
-            ),
-            focusedBorder = Border(
-                border = BorderStroke(2.5.dp, StreamFlowColors.FocusBorder),
-                shape = RoundedCornerShape(16.dp),
-            ),
-        ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = title,
-                    color = if (isDanger) StreamFlowColors.Danger else StreamFlowColors.OnBackground,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    text = subtitle,
-                    color = StreamFlowColors.Muted,
-                    fontSize = 13.sp,
-                )
-            }
+    var isFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(16.dp)
+    val focusedDanger = isFocused && isDanger
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            focusedDanger -> StreamFlowColors.Danger
+            isFocused -> Color(0xFFF2F2F7)
+            else -> Color.White.copy(alpha = 0.065f)
+        },
+        animationSpec = tween(160),
+        label = "settingsRowContainer",
+    )
+    val titleColor by animateColorAsState(
+        targetValue = when {
+            focusedDanger -> Color.White
+            isFocused -> Color.Black
+            isDanger -> StreamFlowColors.Danger
+            else -> Color.White
+        },
+        animationSpec = tween(160),
+        label = "settingsRowTitle",
+    )
+    val subtitleColor by animateColorAsState(
+        targetValue = when {
+            focusedDanger -> Color.White.copy(alpha = 0.82f)
+            isFocused -> Color.Black.copy(alpha = 0.58f)
+            else -> StreamFlowColors.Muted
+        },
+        animationSpec = tween(160),
+        label = "settingsRowSubtitle",
+    )
+    val badgeBg by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.Black.copy(alpha = 0.08f)
+            isDanger -> StreamFlowColors.Danger.copy(alpha = 0.18f)
+            isActiveBadge -> Color.White.copy(alpha = 0.16f)
+            else -> Color.White.copy(alpha = 0.08f)
+        },
+        animationSpec = tween(160),
+        label = "settingsRowBadgeBg",
+    )
+    val badgeColor by animateColorAsState(
+        targetValue = when {
+            focusedDanger -> Color.White
+            isFocused -> Color.Black
+            isDanger -> StreamFlowColors.Danger
+            else -> Color.White.copy(alpha = 0.82f)
+        },
+        animationSpec = tween(160),
+        label = "settingsRowBadgeText",
+    )
 
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        when {
-                            isDanger -> StreamFlowColors.DangerSurface
-                            isActiveBadge -> StreamFlowColors.Primary.copy(alpha = 0.2f)
-                            else -> StreamFlowColors.Background
-                        },
-                    )
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = badgeText,
-                    color = when {
-                        isDanger -> StreamFlowColors.Danger
-                        isActiveBadge -> StreamFlowColors.Primary
-                        else -> StreamFlowColors.OnSurface
-                    },
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusEffect(
+                focused = isFocused,
+                cornerRadius = 16.dp,
+                focusedScale = 1.015f,
+                ringWidth = 0.dp,
+            )
+            .clip(shape)
+            .background(containerColor)
+            .border(1.dp, Color.White.copy(alpha = if (isFocused) 0.5f else 0.07f), shape)
+            .tvClickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 15.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                color = titleColor,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                color = subtitleColor,
+                fontSize = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(badgeBg)
+                .padding(horizontal = 13.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = badgeText,
+                color = badgeColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
         }
     }
 }

@@ -1,10 +1,19 @@
 package com.streamflow.app.ui.components
 
 import android.view.KeyEvent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -38,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.streamflow.app.ui.theme.StreamFlowColors
+import com.streamflow.app.ui.theme.StreamFlowType
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -45,8 +56,8 @@ private val FocusedFill = Color.White
 private val FocusedContent = Color.Black
 
 /**
- * Universal button that responds to BOTH touch clicks (smartphones) and D-pad OK/Enter focus (Android TV).
- * Uses an Apple TV style focus state: white fill, black text and a GPU-only scale animation.
+ * tvOS-style capsule button that responds to BOTH touch clicks (smartphones) and D-pad OK/Enter focus.
+ * Primary actions are white filled with black text; secondary actions are translucent glass.
  */
 @Composable
 fun UniversalActionButton(
@@ -57,38 +68,65 @@ fun UniversalActionButton(
     isPrimary: Boolean = false,
     isHighlighted: Boolean = false,
     isLoading: Boolean = false,
+    expandable: Boolean = false,
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val isActive = isFocused || isHovered || (expandable && isPressed)
+    val isExpanded = !expandable || isActive
 
-    val containerColor = when {
-        isFocused -> FocusedFill
-        isPrimary -> StreamFlowColors.Primary
-        isHighlighted -> Color.White.copy(alpha = 0.14f)
-        else -> StreamFlowColors.SurfaceVariant
-    }
-    val contentColor = when {
-        isFocused -> FocusedContent
-        isPrimary -> StreamFlowColors.OnPrimary
-        isHighlighted -> StreamFlowColors.OnBackground
-        else -> StreamFlowColors.OnBackground
-    }
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isPrimary -> Color.White
+            isActive -> FocusedFill
+            isHighlighted -> Color.White.copy(alpha = 0.22f)
+            else -> Color.White.copy(alpha = 0.11f)
+        },
+        animationSpec = tween(170),
+        label = "actionButtonContainer",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when {
+            isPrimary -> Color.Black
+            isActive -> FocusedContent
+            else -> Color.White
+        },
+        animationSpec = tween(170),
+        label = "actionButtonContent",
+    )
 
     Row(
         modifier = modifier
-            .heightIn(min = 42.dp)
+            .heightIn(min = 44.dp)
             .onFocusChanged { isFocused = it.isFocused }
+            .hoverable(interactionSource)
             .tvFocusEffect(
-                focused = isFocused,
-                cornerRadius = 10.dp,
-                focusedScale = 1.04f,
-                ringWidth = 2.dp,
+                focused = isActive,
+                cornerRadius = 24.dp,
+                focusedScale = 1.05f,
+                ringWidth = 0.dp,
             )
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(50))
             .background(containerColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(
+                horizontal = if (expandable) 12.dp else 18.dp,
+                vertical = 10.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         if (isLoading) {
             CircularProgressIndicator(
@@ -104,14 +142,15 @@ fun UniversalActionButton(
                 modifier = Modifier.size(20.dp),
             )
         }
-        Text(
-            text = label,
-            color = contentColor,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (isExpanded) {
+            Text(
+                text = label,
+                color = contentColor,
+                style = StreamFlowType.button,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -125,16 +164,24 @@ fun UniversalIconButton(
 ) {
     var isFocused by remember { mutableStateOf(false) }
 
-    val containerColor = when {
-        isFocused -> FocusedFill
-        isPrimary -> StreamFlowColors.Primary
-        else -> StreamFlowColors.SurfaceVariant
-    }
-    val contentColor = when {
-        isFocused -> FocusedContent
-        isPrimary -> StreamFlowColors.OnPrimary
-        else -> StreamFlowColors.OnBackground
-    }
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> FocusedFill
+            isPrimary -> StreamFlowColors.Primary
+            else -> Color.White.copy(alpha = 0.12f)
+        },
+        animationSpec = tween(170),
+        label = "iconButtonContainer",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> FocusedContent
+            isPrimary -> Color.White
+            else -> Color.White.copy(alpha = 0.92f)
+        },
+        animationSpec = tween(170),
+        label = "iconButtonContent",
+    )
 
     Box(
         modifier = modifier
@@ -142,20 +189,20 @@ fun UniversalIconButton(
             .onFocusChanged { isFocused = it.isFocused }
             .tvFocusEffect(
                 focused = isFocused,
-                cornerRadius = 10.dp,
-                focusedScale = 1.05f,
-                ringWidth = 2.dp,
+                cornerRadius = 22.dp,
+                focusedScale = 1.06f,
+                ringWidth = 0.dp,
             )
-            .clip(RoundedCornerShape(10.dp))
+            .clip(CircleShape)
             .background(containerColor)
-            .clickable(onClick = onClick),
+            .tvClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = contentColor,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(21.dp),
         )
     }
 }
@@ -176,18 +223,29 @@ fun UniversalRepeatableIconButton(
     val latestOnStep by rememberUpdatedState(onStep)
     val scope = rememberCoroutineScope()
 
-    val containerColor = if (isPressed || isFocused) FocusedFill else StreamFlowColors.SurfaceVariant
-    val contentColor = if (isPressed || isFocused) FocusedContent else StreamFlowColors.OnBackground
+    val containerColor by animateColorAsState(
+        targetValue = if (isPressed || isFocused) FocusedFill else Color.White.copy(alpha = 0.12f),
+        animationSpec = tween(150),
+        label = "repeatButtonContainer",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (isPressed || isFocused) FocusedContent else Color.White.copy(alpha = 0.92f),
+        animationSpec = tween(150),
+        label = "repeatButtonContent",
+    )
 
     Box(
         modifier = modifier
             .size(44.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusEffect(
+                focused = isFocused,
+                cornerRadius = 22.dp,
+                focusedScale = 1.06f,
+                ringWidth = 0.dp,
+            )
+            .clip(CircleShape)
             .background(containerColor)
-            .onFocusChanged {
-                isFocused = it.isFocused
-                if (!it.isFocused) isPressed = false
-            }
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 val code = keyEvent.nativeKeyEvent.keyCode
@@ -250,33 +308,38 @@ fun UniversalDialogRow(
 ) {
     var isFocused by remember { mutableStateOf(false) }
 
-    val containerColor = when {
-        isFocused -> FocusedFill
-        isSelected -> Color.White.copy(alpha = 0.12f)
-        else -> StreamFlowColors.Surface
-    }
-    val titleColor = when {
-        isFocused -> FocusedContent
-        else -> StreamFlowColors.OnBackground
-    }
-    val subtitleColor = if (isFocused) {
-        FocusedContent.copy(alpha = 0.72f)
-    } else {
-        StreamFlowColors.Muted
-    }
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> FocusedFill
+            isSelected -> Color.White.copy(alpha = 0.14f)
+            else -> Color.White.copy(alpha = 0.06f)
+        },
+        animationSpec = tween(170),
+        label = "dialogRowContainer",
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (isFocused) FocusedContent else StreamFlowColors.OnBackground,
+        animationSpec = tween(170),
+        label = "dialogRowTitle",
+    )
+    val subtitleColor by animateColorAsState(
+        targetValue = if (isFocused) FocusedContent.copy(alpha = 0.68f) else StreamFlowColors.Muted,
+        animationSpec = tween(170),
+        label = "dialogRowSubtitle",
+    )
 
     Column(
         modifier = modifier
             .onFocusChanged { isFocused = it.isFocused }
             .tvFocusEffect(
                 focused = isFocused,
-                cornerRadius = 12.dp,
+                cornerRadius = 14.dp,
                 focusedScale = 1.02f,
-                ringWidth = 2.dp,
+                ringWidth = 0.dp,
             )
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(containerColor)
-            .clickable(onClick = onClick)
+            .tvClickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -284,7 +347,7 @@ fun UniversalDialogRow(
             text = if (isSelected) "✓  $title" else title,
             color = titleColor,
             fontSize = 15.sp,
-            fontWeight = if (isSelected || isFocused) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = if (isSelected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
