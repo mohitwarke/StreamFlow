@@ -9,7 +9,9 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -96,6 +98,19 @@ object TmdbCatalogClient {
     private const val POSTER_BASE = "https://image.tmdb.org/t/p/w342"
     private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w780"
     private const val MAX_ITEMS_PER_ROW = 20
+    private const val JSON_CACHE_MAX_ENTRIES = 64
+    private const val JSON_CACHE_TTL_MS = 2 * 60_000L
+
+    private data class JsonFetchOutcome(
+        val body: String?,
+        val error: String?,
+    )
+
+    private val jsonCache = BoundedTtlCache<String, String>(
+        maxEntries = JSON_CACHE_MAX_ENTRIES,
+        ttlMs = JSON_CACHE_TTL_MS,
+    )
+    private val inFlightJson = ConcurrentHashMap<String, CompletableDeferred<JsonFetchOutcome>>()
 
     private val movieGenreIdByCanonicalName: Map<String, Int> = mapOf(
         "Action" to 28,
@@ -913,7 +928,46 @@ object TmdbCatalogClient {
         )
     }
 
-    private suspend fun getJson(baseUrl: String, apiKey: String): Pair<String?, String?> =
+    private fun cacheKey(baseUrl: String, apiKey: String): String {
+        val keyFingerprint = "${apiKey.length}:${apiKey.hashCode().toString(16)}"
+        return "$keyFingerprint|$baseUrl"
+    }
+
+    private suspend fun getJson(baseUrl: String, apiKey: String): Pair<String?, String?> {
+        val key = cacheKey(baseUrl, apiKey)
+        jsonCache.get(key)?.let { cached -> return cached to null }
+
+        val deferred = CompletableDeferred<JsonFetchOutcome>()
+        val existing = inFlightJson.putIfAbsent(key, deferred)
+        if (existing != null) {
+            val outcome = existing.await()
+            return outcome.body to outcome.error
+        }
+
+        return try {
+            val outcome = fetchJson(baseUrl, apiKey)
+            if (outcome.body != null) {
+                jsonCache.put(key, outcome.body)
+            }
+            deferred.complete(outcome)
+            outcome.body to outcome.error
+        } catch (e: CancellationException) {
+            deferred.complete(JsonFetchOutcome(null, "Request cancelled."))
+            throw e
+        } catch (e: Exception) {
+            val reason = e.javaClass.simpleName
+            val outcome = JsonFetchOutcome(
+                body = null,
+                error = "Could not reach api.themoviedb.org ($reason). Some ISPs block TMDB DNS — try setting Private DNS to dns.google or 1.1.1.1.",
+            )
+            deferred.complete(outcome)
+            outcome.body to outcome.error
+        } finally {
+            inFlightJson.remove(key, deferred)
+        }
+    }
+
+    private suspend fun fetchJson(baseUrl: String, apiKey: String): JsonFetchOutcome =
         withContext(Dispatchers.IO) {
             val isBearerToken = apiKey.startsWith("eyJ") || apiKey.length > 40
             val finalUrl = if (isBearerToken) {
@@ -940,19 +994,28 @@ object TmdbCatalogClient {
                         401 -> "TMDB rejected the configured API key (HTTP 401)."
                         else -> "TMDB returned HTTP $code."
                     }
-                    return@withContext null to hint
+                    return@withContext JsonFetchOutcome(null, hint)
                 }
                 val body = BufferedReader(InputStreamReader(connection.inputStream)).use { reader ->
                     reader.readText()
                 }
-                body to null
+                JsonFetchOutcome(body, null)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val reason = e.javaClass.simpleName
-                null to "Could not reach api.themoviedb.org ($reason). Some ISPs block TMDB DNS — try setting Private DNS to dns.google or 1.1.1.1."
+                JsonFetchOutcome(
+                    body = null,
+                    error = "Could not reach api.themoviedb.org ($reason). Some ISPs block TMDB DNS — try setting Private DNS to dns.google or 1.1.1.1.",
+                )
             } finally {
                 connection?.disconnect()
             }
         }
+
+    /** Test hook to clear in-memory JSON responses between unit tests. */
+    internal fun clearCachesForTests() {
+        jsonCache.clear()
+        inFlightJson.clear()
+    }
 }

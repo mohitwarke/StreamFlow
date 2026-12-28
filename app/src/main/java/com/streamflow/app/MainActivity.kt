@@ -1,5 +1,6 @@
 package com.streamflow.app
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
@@ -9,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -16,6 +18,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.streamflow.app.browser.ActivityFullscreenVideoController
 import com.streamflow.app.browser.LocalFullscreenVideoController
 import com.streamflow.app.browser.MediaKeyAction
+import com.streamflow.app.core.common.AppUpdateNotifier
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.core.common.detectDeviceFormFactor
@@ -29,9 +32,11 @@ import kotlinx.coroutines.flow.map
 class MainActivity : ComponentActivity() {
 
     private var fullscreenController: ActivityFullscreenVideoController? = null
+    private val updateDialogRequestSignal = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        consumeUpdateIntent(intent)
 
         val formFactor = detectDeviceFormFactor(this)
 
@@ -83,9 +88,10 @@ class MainActivity : ComponentActivity() {
                         formFactor = formFactor,
                         themeMode = themeMode,
                     ) {
+                        val updateSignal = updateDialogRequestSignal.intValue
                         when (formFactor) {
-                            DeviceFormFactor.TV -> TvAppRoot()
-                            DeviceFormFactor.MOBILE -> MobileAppRoot()
+                            DeviceFormFactor.TV -> TvAppRoot(updateDialogSignal = updateSignal)
+                            DeviceFormFactor.MOBILE -> MobileAppRoot(updateDialogSignal = updateSignal)
                         }
                     }
                 }
@@ -95,6 +101,19 @@ class MainActivity : ComponentActivity() {
         rootContainer.addView(composeView)
         rootContainer.addView(fullscreenContainer)
         setContentView(rootContainer)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeUpdateIntent(intent)
+    }
+
+    private fun consumeUpdateIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(AppUpdateNotifier.EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
+            updateDialogRequestSignal.intValue += 1
+            intent.removeExtra(AppUpdateNotifier.EXTRA_OPEN_UPDATE_DIALOG)
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

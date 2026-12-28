@@ -72,6 +72,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -133,6 +134,17 @@ private enum class TrackDialogType {
 }
 
 private val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+/**
+ * Holds playback position/duration state outside the main player composable body so
+ * 500ms timeline polling only invalidates [PlayerTimelineSection].
+ */
+@Stable
+private class PlayerProgressState(initialPositionMs: Long) {
+    var positionMs by mutableLongStateOf(initialPositionMs.coerceAtLeast(0L))
+    var bufferedMs by mutableLongStateOf(0L)
+    var durationMs by mutableLongStateOf(0L)
+}
 
 @Composable
 fun NativeVideoPlayerScreen(
@@ -198,9 +210,7 @@ fun NativeVideoPlayerScreen(
     val activeAspect = NativeAspectMode.entries[aspectIndex % NativeAspectMode.entries.size]
 
     var controller by remember(activeStream.url) { mutableStateOf<NativePlaybackController?>(null) }
-    var currentPosMs by remember(activeStream.url) { mutableLongStateOf(resumePositionOverrideMs.coerceAtLeast(0L)) }
-    var bufferedPosMs by remember(activeStream.url) { mutableLongStateOf(0L) }
-    var durationMs by remember(activeStream.url) { mutableLongStateOf(0L) }
+    val progress = remember(activeStream.url) { PlayerProgressState(resumePositionOverrideMs) }
     var controlsLocked by remember { mutableStateOf(false) }
     var showExternalPicker by remember(activeStream.url) { mutableStateOf(false) }
     var externalLaunchError by remember(activeStream.url) { mutableStateOf<String?>(null) }
@@ -331,10 +341,10 @@ fun NativeVideoPlayerScreen(
         if (!controlsVisible || isScrubbing) return@LaunchedEffect
         while (true) {
             val active = controller ?: return@LaunchedEffect
-            currentPosMs = active.currentPositionMs()
-            bufferedPosMs = active.bufferedPositionMs()
+            progress.positionMs = active.currentPositionMs()
+            progress.bufferedMs = active.bufferedPositionMs()
             val dur = active.durationMs()
-            if (dur > 0) durationMs = dur
+            if (dur > 0) progress.durationMs = dur
             delay(500L)
         }
     }
@@ -365,11 +375,11 @@ fun NativeVideoPlayerScreen(
 
     fun seekBy(deltaMs: Long) {
         val active = controller ?: return
-        val dur = active.durationMs().takeIf { it > 0 } ?: durationMs
+        val dur = active.durationMs().takeIf { it > 0 } ?: progress.durationMs
         val target = (active.currentPositionMs() + deltaMs)
             .coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
         active.seekTo(target)
-        currentPosMs = target
+        progress.positionMs = target
         val arrow = if (deltaMs > 0) "⏩ +${deltaMs / 1000}s" else "⏪ ${deltaMs / 1000}s"
         val durSuffix = if (dur > 0) " / ${formatMs(dur)}" else ""
         seekHudText = "$arrow   ${formatMs(target)}$durSuffix"
@@ -399,7 +409,7 @@ fun NativeVideoPlayerScreen(
 
     fun switchToCandidate(nextIdx: Int) {
         if (nextIdx !in candidates.indices || nextIdx == activeCandidateIndex) return
-        resumePositionOverrideMs = currentPosMs.coerceAtLeast(0L)
+        resumePositionOverrideMs = progress.positionMs.coerceAtLeast(0L)
         failedCandidateUrls.remove(candidates[nextIdx].url)
         seekHudText = "Switching to ${candidates[nextIdx].sourceName}…"
         activeCandidateIndex = nextIdx
@@ -665,96 +675,27 @@ fun NativeVideoPlayerScreen(
                             ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val displayedMs = if (isScrubbing && durationMs > 0L) {
-                            (scrubFraction * durationMs).toLong()
-                        } else {
-                            currentPosMs
-                        }
-                        val sliderFraction = if (isScrubbing) {
-                            scrubFraction
-                        } else if (durationMs > 0L) {
-                            (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
-                        val bufferedFraction = if (durationMs > 0L) {
-                            (bufferedPosMs.toFloat() / durationMs.toFloat()).coerceIn(sliderFraction, 1f)
-                        } else {
-                            0f
-                        }
-                        val remainingMs = (durationMs - displayedMs).coerceAtLeast(0L)
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = formatMs(displayedMs),
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = if (durationMs > 0L) {
-                                    "-${formatMs(remainingMs)}  •  ${formatMs(durationMs)}"
-                                } else {
-                                    "LIVE"
-                                },
-                                color = Color.White.copy(alpha = 0.72f),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-
-                        // Buffered track layer + Apple TV white scrubber
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(Color.White.copy(alpha = 0.16f)),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(bufferedFraction)
-                                        .fillMaxHeight()
-                                        .background(Color.White.copy(alpha = 0.34f)),
-                                )
-                            }
-                            Slider(
-                                value = sliderFraction,
-                                onValueChange = { fraction ->
-                                    if (durationMs > 0L) {
-                                        isScrubbing = true
-                                        scrubFraction = fraction
-                                        interactionNonce++
-                                    }
-                                },
-                                onValueChangeFinished = {
-                                    if (durationMs > 0L) {
-                                        val target = (scrubFraction * durationMs).toLong()
-                                        controller?.seekTo(target)
-                                        currentPosMs = target
-                                    }
-                                    isScrubbing = false
+                        PlayerTimelineSection(
+                            progress = progress,
+                            isScrubbing = isScrubbing,
+                            scrubFraction = scrubFraction,
+                            isTv = formFactor == DeviceFormFactor.TV,
+                            onScrub = { fraction ->
+                                if (progress.durationMs > 0L) {
+                                    isScrubbing = true
+                                    scrubFraction = fraction
                                     interactionNonce++
-                                },
-                                enabled = durationMs > 0L,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = Color.White,
-                                    inactiveTrackColor = Color.Transparent,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusProperties { canFocus = formFactor != DeviceFormFactor.TV },
-                            )
-                        }
+                                }
+                            },
+                            onScrubFinished = { target ->
+                                if (target != null) {
+                                    controller?.seekTo(target)
+                                    progress.positionMs = target
+                                }
+                                isScrubbing = false
+                                interactionNonce++
+                            },
+                        )
 
                         // Row 1: Primary transport controls
                         Row(
@@ -1462,6 +1403,91 @@ private fun TrackPickerDialog(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun PlayerTimelineSection(
+    progress: PlayerProgressState,
+    isScrubbing: Boolean,
+    scrubFraction: Float,
+    isTv: Boolean,
+    onScrub: (Float) -> Unit,
+    onScrubFinished: (Long?) -> Unit,
+) {
+    val timeline = computePlayerTimeline(
+        positionMs = progress.positionMs,
+        bufferedMs = progress.bufferedMs,
+        durationMs = progress.durationMs,
+        isScrubbing = isScrubbing,
+        scrubFraction = scrubFraction,
+    )
+    val durationMs = progress.durationMs
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = formatMs(timeline.displayedMs),
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = if (durationMs > 0L) {
+                "-${formatMs(timeline.remainingMs)}  •  ${formatMs(durationMs)}"
+            } else {
+                "LIVE"
+            },
+            color = Color.White.copy(alpha = 0.72f),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+
+    // Buffered track layer + Apple TV white scrubber
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Color.White.copy(alpha = 0.16f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(timeline.bufferedFraction)
+                    .fillMaxHeight()
+                    .background(Color.White.copy(alpha = 0.34f)),
+            )
+        }
+        Slider(
+            value = timeline.sliderFraction,
+            onValueChange = { fraction ->
+                if (durationMs > 0L) {
+                    onScrub(fraction)
+                }
+            },
+            onValueChangeFinished = {
+                val currentDuration = progress.durationMs
+                onScrubFinished(
+                    if (currentDuration > 0L) (scrubFraction * currentDuration).toLong() else null,
+                )
+            },
+            enabled = durationMs > 0L,
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = Color.White,
+                inactiveTrackColor = Color.Transparent,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusProperties { canFocus = !isTv },
+        )
     }
 }
 

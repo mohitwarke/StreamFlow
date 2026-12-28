@@ -45,7 +45,8 @@ class QuickJsPluginRuntime(
 
     override val kind: PluginKind = PluginKind.QUICKJS
 
-    private val syncClient: OkHttpClient = OkHttpClient.Builder()
+    private val syncClient: OkHttpClient = ScraperHttp.defaultClient()
+        .newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .callTimeout(20, TimeUnit.SECONDS)

@@ -1,6 +1,5 @@
 package com.streamflow.app.ui.tv
 
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -43,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRestorer
@@ -87,6 +87,7 @@ import com.streamflow.app.playback.PlaybackResult
 import com.streamflow.app.playback.canonicalProgressKey
 import com.streamflow.app.player.NativeVideoPlayerScreen
 import com.streamflow.app.ui.components.AppUpdateDialog
+import com.streamflow.app.ui.components.AppUpdateEffects
 import com.streamflow.app.ui.components.StreamFlowBrandHeader
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.components.tvFocusEffect
@@ -108,7 +109,7 @@ private sealed class PendingConfirmation {
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalCoilApi::class)
 @Composable
-fun TvAppRoot() {
+fun TvAppRoot(updateDialogSignal: Int = 0) {
     val context = LocalContext.current
     val appContainer = remember(context) {
         (context.applicationContext as StreamFlowApp).appContainer
@@ -117,6 +118,12 @@ fun TvAppRoot() {
         factory = StreamFlowViewModel.Factory(appContainer),
     )
     val uiState by viewModel.uiState.collectAsState()
+
+    AppUpdateEffects(
+        viewModel = viewModel,
+        availableUpdate = uiState.availableUpdate,
+        dialogRequestSignal = updateDialogSignal,
+    )
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -754,12 +761,9 @@ private fun TvFloatingSidebar(
     hasUpdateAvailable: Boolean = false,
 ) {
     var isExpanded by remember { mutableStateOf(false) }
-    val sidebarWidth by animateDpAsState(
-        targetValue = if (isExpanded) 232.dp else 64.dp,
-        animationSpec = tween(durationMillis = 150),
-        label = "tvSidebarWidth",
-    )
-    val scrimAlpha by animateFloatAsState(
+    // Instant width switch avoids per-frame relayout of the whole rail; only the scrim alpha animates in the draw phase.
+    val sidebarWidth = if (isExpanded) 232.dp else 64.dp
+    val scrimAlpha = animateFloatAsState(
         targetValue = if (isExpanded) 1f else 0f,
         animationSpec = tween(durationMillis = 120),
         label = "tvSidebarScrim",
@@ -779,14 +783,15 @@ private fun TvFloatingSidebar(
 
     Box(modifier = modifier) {
         // Crisp dim overlay while the rail is expanded, zero blur cost on Mali-470.
-        if (scrimAlpha > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = scrimAlpha }
-                    .background(Color.Black.copy(alpha = 0.56f)),
-            )
-        }
+        // Alpha is read inside drawBehind so the fade never recomposes the sidebar.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val alpha = 0.56f * scrimAlpha.value
+                    if (alpha > 0.005f) drawRect(color = Color.Black, alpha = alpha)
+                },
+        )
         Column(
             modifier = Modifier
                 .align(Alignment.CenterStart)

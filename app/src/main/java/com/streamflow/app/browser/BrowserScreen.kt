@@ -95,6 +95,7 @@ fun BrowserScreen(
     canToggleFavorite: Boolean,
     onToggleFavorite: () -> Unit,
     onPageVisited: (title: String, url: String) -> Unit,
+    modifier: Modifier = Modifier,
     onLookupResumePosition: suspend (pageUrl: String) -> Long = { 0L },
     onSavePlaybackProgress: (
         title: String,
@@ -104,7 +105,6 @@ fun BrowserScreen(
         durationMs: Long,
     ) -> Unit = { _, _, _, _, _ -> },
     onExitBrowser: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val formFactor = LocalDeviceFormFactor.current

@@ -9,10 +9,6 @@ class PlaybackProviderRegistry(
         WebViewPlaybackProvider(),
     ),
 ) {
-    fun findSupportingProvider(request: PlaybackRequest): NativePlaybackProvider? {
-        return providers.firstOrNull { it.supports(request) }
-    }
-
     suspend fun resolveFirst(request: PlaybackRequest): PlaybackResult? {
         for (provider in providers) {
             if (!provider.supports(request)) continue

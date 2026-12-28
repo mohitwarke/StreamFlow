@@ -10,8 +10,14 @@ import org.junit.Test
 class EmbedUrlResolverTest {
 
     private val vidsrc = EmbedProviderRegistry.providers.first { it.id == "vidsrc" }
-    private val superEmbedVip = EmbedProviderRegistry.providers.first { it.id == "superembed-vip" }
     private val superEmbedStd = EmbedProviderRegistry.providers.first { it.id == "superembed-std" }
+    private val vidNest = EmbedProviderRegistry.providers.first { it.id == "vidnest" }
+
+    @Test
+    fun superEmbedVipIsDisabled() {
+        assertTrue(EmbedProviderRegistry.providers.none { it.id == "superembed-vip" })
+        assertTrue(EmbedProviderRegistry.enabledProviders().none { it.id == "superembed-vip" })
+    }
 
     @Test
     fun resolvesVidsrcMovieAndTvWithImdbOrTmdb() {
@@ -30,18 +36,41 @@ class EmbedUrlResolverTest {
     }
 
     @Test
-    fun resolvesSuperEmbedVipAndStandardWithTmdbFlagOnlyForTmdbIds() {
+    fun resolvesSuperEmbedStandardWithTmdbFlagOnlyForTmdbIds() {
         assertEquals(
-            "https://multiembed.mov/directstream.php?video_id=tt6791350",
-            EmbedUrlResolver.resolve(superEmbedVip, EmbedRequest(ContentType.MOVIE, imdbId = "tt6791350")),
+            "https://multiembed.mov/?video_id=tt6791350",
+            EmbedUrlResolver.resolve(superEmbedStd, EmbedRequest(ContentType.MOVIE, imdbId = "tt6791350")),
         )
         assertEquals(
-            "https://multiembed.mov/directstream.php?video_id=447365&tmdb=1",
-            EmbedUrlResolver.resolve(superEmbedVip, EmbedRequest(ContentType.MOVIE, tmdbId = 447365)),
+            "https://multiembed.mov/?video_id=447365&tmdb=1",
+            EmbedUrlResolver.resolve(superEmbedStd, EmbedRequest(ContentType.MOVIE, tmdbId = 447365)),
         )
         assertEquals(
             "https://multiembed.mov/?video_id=114472&tmdb=1&s=1&e=2",
             EmbedUrlResolver.resolve(superEmbedStd, EmbedRequest(ContentType.SERIES, tmdbId = 114472, season = 1, episode = 2)),
+        )
+    }
+
+    @Test
+    fun resolvesVidNestMovieAndTvUsingTmdbIdOnly() {
+        assertEquals(
+            "https://vidnest.fun/movie/324857",
+            EmbedUrlResolver.resolve(vidNest, EmbedRequest(ContentType.MOVIE, tmdbId = 324857)),
+        )
+        assertEquals(
+            "https://vidnest.fun/tv/94997/1/1",
+            EmbedUrlResolver.resolve(vidNest, EmbedRequest(ContentType.SERIES, tmdbId = 94997, season = 1, episode = 1)),
+        )
+        // Prefer TMDB even when an IMDb id is also present.
+        assertEquals(
+            "https://vidnest.fun/movie/324857",
+            EmbedUrlResolver.resolve(
+                vidNest,
+                EmbedRequest(ContentType.MOVIE, tmdbId = 324857, imdbId = "tt17048514"),
+            ),
+        )
+        assertNull(
+            EmbedUrlResolver.resolve(vidNest, EmbedRequest(ContentType.MOVIE, imdbId = "tt17048514")),
         )
     }
 
@@ -57,32 +86,16 @@ class EmbedUrlResolverTest {
         )
         assertTrue(vidsrcUrl!!.contains("?sub.info=https%3A%2F%2Fsubs.example%2Fen.json"))
 
-        val seUrl = EmbedUrlResolver.resolve(
-            superEmbedVip,
-            EmbedRequest(
-                ContentType.MOVIE,
-                tmdbId = 447365,
-                subtitleUrl = "https://subs.example/en.vtt",
-                subtitleLabel = "English CC",
-            ),
-        )
-        assertTrue(seUrl!!.contains("&sub_url=https%3A%2F%2Fsubs.example%2Fen.vtt"))
-        assertTrue(seUrl.contains("&sub_label=English+CC"))
-    }
-
-    @Test
-    fun resolvesSuperEmbedAvailabilityCheckUrl() {
+        // Providers that do not support subtitle injection ignore the subtitle URL.
         assertEquals(
-            "https://multiembed.mov/directstream.php?video_id=tt6791350&check=1",
-            EmbedUrlResolver.resolveAvailabilityCheckUrl(
-                superEmbedVip,
-                EmbedRequest(ContentType.MOVIE, imdbId = "tt6791350"),
-            ),
-        )
-        assertNull(
-            EmbedUrlResolver.resolveAvailabilityCheckUrl(
-                vidsrc,
-                EmbedRequest(ContentType.MOVIE, imdbId = "tt17048514"),
+            "https://multiembed.mov/?video_id=447365&tmdb=1",
+            EmbedUrlResolver.resolve(
+                superEmbedStd,
+                EmbedRequest(
+                    ContentType.MOVIE,
+                    tmdbId = 447365,
+                    subtitleUrl = "https://subs.example/en.vtt",
+                ),
             ),
         )
     }
@@ -92,9 +105,23 @@ class EmbedUrlResolverTest {
         val live = StreamContent(id = "1", title = "News", contentType = ContentType.LIVE_CHANNEL, sourceId = "m3u", tmdbId = 123)
         val noId = StreamContent(id = "2", title = "Unknown", contentType = ContentType.MOVIE, sourceId = "open")
         val movie = StreamContent(id = "3", title = "Movie", contentType = ContentType.MOVIE, sourceId = "tmdb", tmdbId = 927085)
+        val imdbOnly = StreamContent(
+            id = "4",
+            title = "IMDb Movie",
+            contentType = ContentType.MOVIE,
+            sourceId = "tmdb",
+            imdbId = "tt17048514",
+        )
 
         assertTrue(EmbedProviderRegistry.forContent(live).isEmpty())
         assertTrue(EmbedProviderRegistry.forContent(noId).isEmpty())
-        assertEquals(3, EmbedProviderRegistry.forContent(movie).size)
+        assertEquals(
+            listOf("vidsrc", "superembed-std", "vidnest"),
+            EmbedProviderRegistry.forContent(movie).map { it.id },
+        )
+        assertEquals(
+            listOf("vidsrc", "superembed-std"),
+            EmbedProviderRegistry.forContent(imdbOnly).map { it.id },
+        )
     }
 }

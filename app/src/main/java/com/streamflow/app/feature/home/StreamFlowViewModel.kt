@@ -136,6 +136,9 @@ class StreamFlowViewModel(
     private val availableUpdate = MutableStateFlow<AppUpdateResult.UpdateAvailable?>(null)
     private val showUpdateDialog = MutableStateFlow(false)
     private var lastAutoUpdateCheckAtMs: Long = 0L
+    private var lastAutoUpdateAttemptAtMs: Long = 0L
+    private var lastAutoUpdateSucceeded: Boolean = false
+    private var dismissedUpdateDialogVersion: String? = null
     private val recommendationsState = MutableStateFlow(RecommendationsState())
     private var recommendationsJob: Job? = null
     private var lastRecommendationSeedKey: String? = null
@@ -221,19 +224,16 @@ class StreamFlowViewModel(
                     wasOffline = false
                     statusMessage.value = "Back online! Refreshing catalog…"
                     refreshNativeCatalog()
-                    val now = System.currentTimeMillis()
-                    if (now - lastAutoUpdateCheckAtMs > 5 * 60_000L) {
-                        checkForAppUpdate(silent = true)
-                    }
+                    checkForAppUpdateAutomatically()
                 }
             }
         }
         refreshNativeCatalog()
         // Silently check GitHub Releases shortly after launch so users get an automatic update popup.
         viewModelScope.launch {
-            kotlinx.coroutines.delay(2_500L)
+            kotlinx.coroutines.delay(1_200L)
             if (isOnlineFlow.value) {
-                checkForAppUpdate(silent = true)
+                checkForAppUpdateAutomatically()
             }
         }
     }
@@ -250,7 +250,10 @@ class StreamFlowViewModel(
                 val tmdbKey = preferencesRepository.observePreferences().first().tmdbApiKey
                 val result = repo.loadCatalog(sources, tmdbKey)
                 if (token == catalogRefreshToken) {
-                    nativeCatalogItems.value = result.items
+                    // Avoid state churn/recomposition when periodic auto-refresh returns the same catalog.
+                    if (nativeCatalogItems.value != result.items) {
+                        nativeCatalogItems.value = result.items
+                    }
                     catalogError.value = if (!isOnlineFlow.value && result.items.isEmpty()) {
                         null
                     } else {
@@ -959,25 +962,69 @@ class StreamFlowViewModel(
         )
     }
 
+    /**
+     * Called from launch / foreground resume / reconnect. Throttled, retries failed checks,
+     * and automatically opens the update popup when a newer release is found.
+     */
+    fun checkForAppUpdateAutomatically() {
+        if (isCheckingUpdate.value) return
+        val now = System.currentTimeMillis()
+        val known = availableUpdate.value
+        if (known != null && dismissedUpdateDialogVersion != known.latestVersion && !showUpdateDialog.value) {
+            showUpdateDialog.value = true
+        }
+        val interval = if (lastAutoUpdateSucceeded) AUTO_UPDATE_CHECK_INTERVAL_MS else AUTO_UPDATE_RETRY_MS
+        if (lastAutoUpdateAttemptAtMs > 0L && now - lastAutoUpdateAttemptAtMs < interval) return
+        if (!isOnlineFlow.value) return
+        performUpdateCheck(silent = true, automatic = true)
+    }
+
     fun checkForAppUpdate(silent: Boolean = false) {
         if (!silent) {
             // If an update was already detected earlier, re-open the dialog immediately without waiting.
             if (availableUpdate.value != null) {
+                dismissedUpdateDialogVersion = null
                 showUpdateDialog.value = true
                 return
             }
         }
+        if (!silent && !isOnlineFlow.value) {
+            statusMessage.value = "You're offline — connect to check for updates."
+            return
+        }
+        performUpdateCheck(silent = silent, automatic = false)
+    }
+
+    /** Re-opens the update popup when the user taps the "update available" notification. */
+    fun openUpdateDialogFromNotification() {
+        val known = availableUpdate.value
+        if (known != null) {
+            dismissedUpdateDialogVersion = null
+            showUpdateDialog.value = true
+        } else {
+            performUpdateCheck(silent = true, automatic = false)
+        }
+    }
+
+    private fun performUpdateCheck(silent: Boolean, automatic: Boolean) {
         if (isCheckingUpdate.value) return
+        isCheckingUpdate.value = true
+        lastAutoUpdateAttemptAtMs = System.currentTimeMillis()
         viewModelScope.launch {
-            isCheckingUpdate.value = true
-            lastAutoUpdateCheckAtMs = System.currentTimeMillis()
             try {
                 when (val result = AppUpdateChecker.checkLatestRelease()) {
                     is AppUpdateResult.UpdateAvailable -> {
+                        val isNewVersion = availableUpdate.value?.latestVersion != result.latestVersion
+                        lastAutoUpdateSucceeded = true
+                        lastAutoUpdateCheckAtMs = System.currentTimeMillis()
                         availableUpdate.value = result
-                        showUpdateDialog.value = true
+                        if (!automatic || isNewVersion || dismissedUpdateDialogVersion != result.latestVersion) {
+                            showUpdateDialog.value = true
+                        }
                     }
                     is AppUpdateResult.UpToDate -> {
+                        lastAutoUpdateSucceeded = true
+                        lastAutoUpdateCheckAtMs = System.currentTimeMillis()
                         availableUpdate.value = null
                         showUpdateDialog.value = false
                         if (!silent) {
@@ -985,11 +1032,15 @@ class StreamFlowViewModel(
                         }
                     }
                     is AppUpdateResult.NoReleasesFound -> {
+                        lastAutoUpdateSucceeded = true
+                        lastAutoUpdateCheckAtMs = System.currentTimeMillis()
                         if (!silent) {
                             statusMessage.value = "No published updates yet (current: v${result.currentVersion})"
                         }
                     }
                     is AppUpdateResult.Error -> {
+                        // Allow a quick retry on the next foreground/reconnect instead of waiting the full interval.
+                        lastAutoUpdateSucceeded = false
                         if (!silent) {
                             statusMessage.value = result.message
                         }
@@ -1003,7 +1054,13 @@ class StreamFlowViewModel(
 
     fun dismissUpdateDialog() {
         // Keep availableUpdate set so the Settings badge dot stays visible until the user updates.
+        dismissedUpdateDialogVersion = availableUpdate.value?.latestVersion
         showUpdateDialog.value = false
+    }
+
+    private companion object {
+        const val AUTO_UPDATE_CHECK_INTERVAL_MS = 30 * 60_000L
+        const val AUTO_UPDATE_RETRY_MS = 45_000L
     }
 
     fun postStatusMessage(message: String) {

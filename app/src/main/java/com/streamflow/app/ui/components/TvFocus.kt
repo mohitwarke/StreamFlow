@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -36,26 +35,28 @@ fun Modifier.tvFocusEffect(
     ringColor: Color = Color.White,
 ): Modifier {
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
-    if (!focused) return this
-
-    val progress by animateFloatAsState(
-        targetValue = 1f,
+    // The animation State is read only inside graphicsLayer/draw lambdas,
+    // so focus animations never recompose this item per frame (draw-phase only).
+    val progress = animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
         animationSpec = tween(durationMillis = if (isTv) 85 else 110, easing = FastOutSlowInEasing),
         label = "tvFocusProgress",
     )
-    val scale = 1f + (focusedScale - 1f) * progress
     return this
         .graphicsLayer {
+            val p = progress.value
+            val scale = 1f + (focusedScale - 1f) * p
             scaleX = scale
             scaleY = scale
         }
         .drawWithContent {
             drawContent()
-            if (ringWidth > 0.dp) {
+            val p = progress.value
+            if (ringWidth > 0.dp && p > 0.01f) {
                 val stroke = minOf(ringWidth.toPx(), 1.5.dp.toPx())
                 val half = stroke / 2f
                 drawRoundRect(
-                    color = ringColor.copy(alpha = 0.94f * progress),
+                    color = ringColor.copy(alpha = 0.94f * p),
                     topLeft = Offset(half, half),
                     size = Size(size.width - stroke, size.height - stroke),
                     cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx()),

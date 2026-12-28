@@ -1,11 +1,6 @@
 package com.streamflow.app.ui.components
 
 import android.view.KeyEvent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -77,25 +72,17 @@ fun UniversalActionButton(
     val isActive = isFocused || isHovered || (expandable && isPressed)
     val isExpanded = !expandable || isActive
 
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            isPrimary -> Color.White
-            isActive -> FocusedFill
-            isHighlighted -> Color.White.copy(alpha = 0.22f)
-            else -> Color.White.copy(alpha = 0.11f)
-        },
-        animationSpec = tween(170),
-        label = "actionButtonContainer",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            isPrimary -> Color.Black
-            isActive -> FocusedContent
-            else -> Color.White
-        },
-        animationSpec = tween(170),
-        label = "actionButtonContent",
-    )
+    val containerColor = when {
+        isPrimary -> Color.White
+        isActive -> FocusedFill
+        isHighlighted -> Color.White.copy(alpha = 0.22f)
+        else -> Color.White.copy(alpha = 0.11f)
+    }
+    val contentColor = when {
+        isPrimary -> Color.Black
+        isActive -> FocusedContent
+        else -> Color.White
+    }
 
     Row(
         modifier = modifier
@@ -110,12 +97,6 @@ fun UniversalActionButton(
             )
             .clip(RoundedCornerShape(50))
             .background(containerColor)
-            .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = 0.82f,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -164,24 +145,16 @@ fun UniversalIconButton(
 ) {
     var isFocused by remember { mutableStateOf(false) }
 
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> FocusedFill
-            isPrimary -> StreamFlowColors.Primary
-            else -> Color.White.copy(alpha = 0.12f)
-        },
-        animationSpec = tween(170),
-        label = "iconButtonContainer",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> FocusedContent
-            isPrimary -> Color.White
-            else -> Color.White.copy(alpha = 0.92f)
-        },
-        animationSpec = tween(170),
-        label = "iconButtonContent",
-    )
+    val containerColor = when {
+        isFocused -> FocusedFill
+        isPrimary -> StreamFlowColors.Primary
+        else -> Color.White.copy(alpha = 0.12f)
+    }
+    val contentColor = when {
+        isFocused -> FocusedContent
+        isPrimary -> Color.White
+        else -> Color.White.copy(alpha = 0.92f)
+    }
 
     Box(
         modifier = modifier
@@ -223,16 +196,8 @@ fun UniversalRepeatableIconButton(
     val latestOnStep by rememberUpdatedState(onStep)
     val scope = rememberCoroutineScope()
 
-    val containerColor by animateColorAsState(
-        targetValue = if (isPressed || isFocused) FocusedFill else Color.White.copy(alpha = 0.12f),
-        animationSpec = tween(150),
-        label = "repeatButtonContainer",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = if (isPressed || isFocused) FocusedContent else Color.White.copy(alpha = 0.92f),
-        animationSpec = tween(150),
-        label = "repeatButtonContent",
-    )
+    val containerColor = if (isPressed || isFocused) FocusedFill else Color.White.copy(alpha = 0.12f)
+    val contentColor = if (isPressed || isFocused) FocusedContent else Color.White.copy(alpha = 0.92f)
 
     Box(
         modifier = modifier
@@ -308,25 +273,13 @@ fun UniversalDialogRow(
 ) {
     var isFocused by remember { mutableStateOf(false) }
 
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> FocusedFill
-            isSelected -> Color.White.copy(alpha = 0.14f)
-            else -> Color.White.copy(alpha = 0.06f)
-        },
-        animationSpec = tween(170),
-        label = "dialogRowContainer",
-    )
-    val titleColor by animateColorAsState(
-        targetValue = if (isFocused) FocusedContent else StreamFlowColors.OnBackground,
-        animationSpec = tween(170),
-        label = "dialogRowTitle",
-    )
-    val subtitleColor by animateColorAsState(
-        targetValue = if (isFocused) FocusedContent.copy(alpha = 0.68f) else StreamFlowColors.Muted,
-        animationSpec = tween(170),
-        label = "dialogRowSubtitle",
-    )
+    val containerColor = when {
+        isFocused -> FocusedFill
+        isSelected -> Color.White.copy(alpha = 0.14f)
+        else -> Color.White.copy(alpha = 0.06f)
+    }
+    val titleColor = if (isFocused) FocusedContent else StreamFlowColors.OnBackground
+    val subtitleColor = if (isFocused) FocusedContent.copy(alpha = 0.68f) else StreamFlowColors.Muted
 
     Column(
         modifier = modifier

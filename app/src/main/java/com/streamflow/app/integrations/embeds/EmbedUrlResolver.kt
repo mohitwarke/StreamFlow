@@ -36,16 +36,6 @@ object EmbedUrlResolver {
         return finalUrl.takeIf { BrowserPolicy.isNavigationAllowed(it) }
     }
 
-    fun resolveAvailabilityCheckUrl(provider: EmbedProvider, request: EmbedRequest): String? {
-        val template = provider.availabilityCheckTemplate ?: return null
-        val (idType, rawId) = pickBestId(provider, request) ?: return null
-        val tmdbFlag = if (idType == ExternalIdType.TMDB) provider.tmdbFlagParam.orEmpty() else ""
-        val url = template
-            .replace("{id}", encode(rawId))
-            .replace("{tmdbFlag}", tmdbFlag)
-        return url.takeIf { BrowserPolicy.isNavigationAllowed(it) }
-    }
-
     private fun pickBestId(provider: EmbedProvider, request: EmbedRequest): Pair<ExternalIdType, String>? {
         val cleanImdb = request.imdbId?.trim()?.takeIf { it.isNotEmpty() }
         val cleanTmdb = request.tmdbId?.takeIf { it > 0 }?.toString()
@@ -67,10 +57,6 @@ object EmbedUrlResolver {
         return when (style) {
             SubtitleParamStyle.NONE -> baseUrl
             SubtitleParamStyle.VIDSRC_JSON -> "${baseUrl}${sep}sub.info=${encode(subUrl)}"
-            SubtitleParamStyle.SUPEREMBED_PAIR -> {
-                val label = request.subtitleLabel?.trim().takeIf { !it.isNullOrEmpty() } ?: "Subtitles"
-                "${baseUrl}${sep}sub_url=${encode(subUrl)}&sub_label=${encode(label)}"
-            }
         }
     }
 

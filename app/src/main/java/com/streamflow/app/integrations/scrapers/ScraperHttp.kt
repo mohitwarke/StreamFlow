@@ -228,11 +228,19 @@ class ScraperHttp(baseClient: OkHttpClient = defaultClient()) {
         fun hostOf(url: String): String = Regex("^https?://([^/]+)", RegexOption.IGNORE_CASE)
             .find(url)?.groupValues?.get(1).orEmpty()
 
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .build()
+        /**
+         * Shared base OkHttp client: every derived client built with [OkHttpClient.newBuilder]
+         * reuses the same connection pool and dispatcher, avoiding a thread/connection pool per caller.
+         */
+        val sharedBaseClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .build()
+        }
+
+        fun defaultClient(): OkHttpClient = sharedBaseClient
 
         @Volatile
         var tmdbApiKeyProvider: () -> String = { BuildConfig.TMDB_API_KEY }

@@ -1,7 +1,5 @@
 package com.streamflow.app.ui.tv
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -443,29 +441,17 @@ fun TvChipButton(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(50)
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color(0xFFF2F2F7)
-            selected -> Color.White.copy(alpha = 0.18f)
-            else -> Color.White.copy(alpha = 0.07f)
-        },
-        animationSpec = tween(160),
-        label = "chipContainer",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color.Black
-            selected -> Color.White
-            else -> Color.White.copy(alpha = 0.76f)
-        },
-        animationSpec = tween(160),
-        label = "chipContent",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = Color.White.copy(alpha = if (selected) 0.32f else 0.07f),
-        animationSpec = tween(160),
-        label = "chipBorder",
-    )
+    val containerColor = when {
+        isFocused -> Color(0xFFF2F2F7)
+        selected -> Color.White.copy(alpha = 0.18f)
+        else -> Color.White.copy(alpha = 0.07f)
+    }
+    val contentColor = when {
+        isFocused -> Color.Black
+        selected -> Color.White
+        else -> Color.White.copy(alpha = 0.76f)
+    }
+    val borderColor = Color.White.copy(alpha = if (selected) 0.32f else 0.07f)
 
     Box(
         modifier = modifier
@@ -504,25 +490,17 @@ fun TvActionButton(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(50)
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            isDanger -> if (isFocused) StreamFlowColors.Danger else StreamFlowColors.Danger.copy(alpha = 0.20f)
-            isPrimary -> if (isFocused) Color(0xFFF2F2F7) else Color.White
-            isFocused -> Color(0xFFF2F2F7)
-            else -> Color.White.copy(alpha = 0.13f)
-        },
-        animationSpec = tween(160),
-        label = "dialogActionContainer",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            isDanger -> Color.White
-            isPrimary || isFocused -> Color.Black
-            else -> Color.White
-        },
-        animationSpec = tween(160),
-        label = "dialogActionContent",
-    )
+    val containerColor = when {
+        isDanger -> if (isFocused) StreamFlowColors.Danger else StreamFlowColors.Danger.copy(alpha = 0.20f)
+        isPrimary -> if (isFocused) Color(0xFFF2F2F7) else Color.White
+        isFocused -> Color(0xFFF2F2F7)
+        else -> Color.White.copy(alpha = 0.13f)
+    }
+    val contentColor = when {
+        isDanger -> Color.White
+        isPrimary || isFocused -> Color.Black
+        else -> Color.White
+    }
 
     Box(
         modifier = modifier
@@ -560,25 +538,17 @@ private fun TvModalMenuItem(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            isDanger -> if (isFocused) StreamFlowColors.Danger else StreamFlowColors.Danger.copy(alpha = 0.16f)
-            isFocused -> Color(0xFFF2F2F7)
-            isHighlighted -> Color.White.copy(alpha = 0.12f)
-            else -> Color.White.copy(alpha = 0.05f)
-        },
-        animationSpec = tween(160),
-        label = "modalMenuItemContainer",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            isDanger -> Color.White
-            isFocused -> Color.Black
-            else -> Color.White
-        },
-        animationSpec = tween(160),
-        label = "modalMenuItemContent",
-    )
+    val containerColor = when {
+        isDanger -> if (isFocused) StreamFlowColors.Danger else StreamFlowColors.Danger.copy(alpha = 0.16f)
+        isFocused -> Color(0xFFF2F2F7)
+        isHighlighted -> Color.White.copy(alpha = 0.12f)
+        else -> Color.White.copy(alpha = 0.05f)
+    }
+    val contentColor = when {
+        isDanger -> Color.White
+        isFocused -> Color.Black
+        else -> Color.White
+    }
 
     Row(
         modifier = modifier

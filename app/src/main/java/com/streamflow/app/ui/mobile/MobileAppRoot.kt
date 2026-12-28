@@ -73,6 +73,7 @@ import com.streamflow.app.playback.PlaybackResult
 import com.streamflow.app.playback.canonicalProgressKey
 import com.streamflow.app.player.NativeVideoPlayerScreen
 import com.streamflow.app.ui.components.AppUpdateDialog
+import com.streamflow.app.ui.components.AppUpdateEffects
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
@@ -91,7 +92,7 @@ private sealed class MobilePendingConfirmation {
 
 @OptIn(ExperimentalCoilApi::class)
 @Composable
-fun MobileAppRoot() {
+fun MobileAppRoot(updateDialogSignal: Int = 0) {
     val context = LocalContext.current
     val appContainer = remember(context) {
         (context.applicationContext as StreamFlowApp).appContainer
@@ -100,6 +101,12 @@ fun MobileAppRoot() {
         factory = StreamFlowViewModel.Factory(appContainer),
     )
     val uiState by viewModel.uiState.collectAsState()
+
+    AppUpdateEffects(
+        viewModel = viewModel,
+        availableUpdate = uiState.availableUpdate,
+        dialogRequestSignal = updateDialogSignal,
+    )
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()

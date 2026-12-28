@@ -11,7 +11,6 @@ enum class ExternalIdType {
 enum class SubtitleParamStyle {
     NONE,
     VIDSRC_JSON,
-    SUPEREMBED_PAIR,
 }
 
 /**
@@ -26,7 +25,6 @@ data class EmbedProvider(
     val supportedIds: Set<ExternalIdType>,
     val tmdbFlagParam: String? = null,
     val subtitleStyle: SubtitleParamStyle = SubtitleParamStyle.NONE,
-    val availabilityCheckTemplate: String? = null,
     val renderMode: WebsiteRenderMode = WebsiteRenderMode.LITE_WEB,
     val enabled: Boolean = true,
 )
@@ -38,5 +36,4 @@ data class EmbedRequest(
     val season: Int = 1,
     val episode: Int = 1,
     val subtitleUrl: String? = null,
-    val subtitleLabel: String? = null,
 )

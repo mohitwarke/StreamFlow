@@ -13,10 +13,13 @@ import java.lang.ref.WeakReference
  */
 open class AcraApplication {
     companion object {
+        private var contextRef: WeakReference<Context>? = null
+
         @JvmStatic
-        var context: Context? = null
+        var context: Context?
+            get() = contextRef?.get()
             set(value) {
-                field = value
+                contextRef = if (value != null) WeakReference(value) else null
                 CloudStreamApp.context = value
                 if (value != null) {
                     runCatching { setContext(WeakReference<Any>(value)) }

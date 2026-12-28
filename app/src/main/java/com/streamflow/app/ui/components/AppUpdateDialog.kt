@@ -94,6 +94,7 @@ fun AppUpdateDialog(
 
     LaunchedEffect(Unit) {
         runCatching { primaryFocus.requestFocus() }
+        runCatching { com.streamflow.app.core.common.AppUpdateNotifier.ensureNotificationPermission(context) }
     }
 
     Dialog(

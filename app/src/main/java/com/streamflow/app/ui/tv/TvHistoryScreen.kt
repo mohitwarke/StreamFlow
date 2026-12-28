@@ -1,7 +1,5 @@
 package com.streamflow.app.ui.tv
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -132,21 +130,9 @@ private fun TvHistoryRow(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(16.dp)
-    val containerColor by animateColorAsState(
-        targetValue = if (isFocused) Color(0xFFF2F2F7) else Color.White.copy(alpha = 0.065f),
-        animationSpec = tween(160),
-        label = "historyRowContainer",
-    )
-    val titleColor by animateColorAsState(
-        targetValue = if (isFocused) Color.Black else Color.White,
-        animationSpec = tween(160),
-        label = "historyRowTitle",
-    )
-    val secondaryColor by animateColorAsState(
-        targetValue = if (isFocused) Color.Black.copy(alpha = 0.58f) else StreamFlowColors.Muted,
-        animationSpec = tween(160),
-        label = "historyRowSecondary",
-    )
+    val containerColor = if (isFocused) Color(0xFFF2F2F7) else Color.White.copy(alpha = 0.065f)
+    val titleColor = if (isFocused) Color.Black else Color.White
+    val secondaryColor = if (isFocused) Color.Black.copy(alpha = 0.58f) else StreamFlowColors.Muted
     Row(
         modifier = modifier
             .fillMaxWidth()
