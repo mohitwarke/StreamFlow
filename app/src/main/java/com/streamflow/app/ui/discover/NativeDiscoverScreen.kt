@@ -134,6 +134,8 @@ fun NativeDiscoverScreen(
     onLoadCategoryResult: (suspend (String, ContentType?, Int) -> NativeCatalogLoadResult)? = null,
     recommendations: RecommendationsState = RecommendationsState(),
     onAutoRefresh: () -> Unit = onRefresh,
+    onOpenSearch: (() -> Unit)? = null,
+    restoreFocusSignal: Int = 0,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showSearch by rememberSaveable { mutableStateOf(false) }
@@ -233,6 +235,22 @@ fun NativeDiscoverScreen(
     LaunchedEffect(isTv) {
         if (isTv && !hasRequestedInitialFocus && !isOverlayCovered) {
             runCatching { filterFocusRequester.requestFocus() }
+        }
+    }
+
+    // Restore focus directly to the last card (or top filter pill when at top) when returning from the TV sidebar.
+    LaunchedEffect(isTv, restoreFocusSignal) {
+        if (!isTv || restoreFocusSignal == 0 || isOverlayCovered) return@LaunchedEffect
+        val target = if (outerListState.firstVisibleItemIndex == 0 && lastFocusedItemKey == null) {
+            filterFocusRequester
+        } else {
+            lastFocusedItemKey?.let { cardFocusRequesters[it] } ?: filterFocusRequester
+        }
+        repeat(4) {
+            if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
+            if (runCatching { filterFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+            if (runCatching { initialFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+            delay(32L)
         }
     }
 
@@ -561,7 +579,7 @@ fun NativeDiscoverScreen(
     val hasTmdbItems = remember(catalog) { catalog.any { it.sourceId == "tmdb" } }
     val showSkeleton = (isLoading && catalog.isEmpty()) || isSearchingTmdb
 
-    val featuredItems = remember(catalog, recommendations, selectedFilter, searchQuery, selectedCategoryName) {
+    val heroItems = remember(catalog, recommendations, selectedFilter, searchQuery, selectedCategoryName) {
         if (selectedFilter != DiscoverFilter.ALL || searchQuery.isNotBlank() || selectedCategoryName != null) {
             emptyList()
         } else {
@@ -574,12 +592,23 @@ fun NativeDiscoverScreen(
                 .toList()
         }
     }
+    val shelfStartPad = if (isTv) 74.dp else 16.dp
+    val shelfEndPad = if (isTv) 20.dp else 16.dp
+    val showFullBleedHero = heroItems.isNotEmpty() && !showSkeleton
 
-    // Once catalog rows render on first launch, hand TV focus to the first poster card.
-    LaunchedEffect(isTv, showSkeleton, groupedCategories.isNotEmpty(), isOverlayCovered) {
-        if (isTv && !isOverlayCovered && !hasRequestedInitialFocus && !showSkeleton && groupedCategories.isNotEmpty()) {
+    // Once catalog rows render on first launch, focus the top filter pill when the full-bleed hero is visible
+    // so LazyColumn stays at scroll index 0 and never scrolls the hero off-screen.
+    LaunchedEffect(isTv, showSkeleton, showFullBleedHero, groupedCategories.isNotEmpty(), isOverlayCovered) {
+        if (isTv && !isOverlayCovered && !hasRequestedInitialFocus && !showSkeleton && (showFullBleedHero || groupedCategories.isNotEmpty())) {
             hasRequestedInitialFocus = true
-            runCatching { initialFocusRequester.requestFocus() }
+            runCatching {
+                if (showFullBleedHero) {
+                    outerListState.scrollToItem(0)
+                    filterFocusRequester.requestFocus()
+                } else {
+                    initialFocusRequester.requestFocus()
+                }
+            }
         }
     }
 
@@ -595,44 +624,125 @@ fun NativeDiscoverScreen(
     LazyColumn(
         state = outerListState,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = if (isTv) 40.dp else 28.dp),
-        verticalArrangement = Arrangement.spacedBy(if (isTv) 22.dp else 18.dp),
+        contentPadding = PaddingValues(bottom = if (isTv) 44.dp else 32.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 16.dp),
     ) {
-        item(key = "discover-header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Discover",
-                    style = if (isTv) StreamFlowType.screenTitle else StreamFlowType.screenTitleMobile,
-                )
-                if (isSearchingTmdb) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                UniversalIconButton(
-                    icon = if (showSearch) Icons.Filled.Close else Icons.Filled.Search,
-                    contentDescription = if (showSearch) "Close search" else "Search",
-                    onClick = {
-                        if (showSearch) {
-                            showSearch = false
-                            searchQuery = ""
-                        } else {
-                            showSearch = true
+        if (showFullBleedHero) {
+            item(key = "discover-apple-hero", contentType = "hero") {
+                AppleTvHeroBanner(
+                    items = heroItems,
+                    isTv = isTv,
+                    autoRotate = isTv && !isOverlayCovered,
+                    startPadding = shelfStartPad,
+                    endPadding = shelfEndPad,
+                    onPlay = { item ->
+                        lastFocusedItemKey = "hero"
+                        onSelectContent(item)
+                    },
+                    onSelectDetails = { item ->
+                        lastFocusedItemKey = "hero"
+                        onSelectContent(item)
+                    },
+                    topBarOverlay = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            LazyRow(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRestorer(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(vertical = 2.dp),
+                            ) {
+                                items(
+                                    items = DiscoverFilter.entries,
+                                    key = { "hero-filter-${it.name}" },
+                                    contentType = { "filter-pill" },
+                                ) { filter ->
+                                    val label = if (filter == DiscoverFilter.WATCHLIST && watchlist.isNotEmpty()) {
+                                        "${filter.label} (${watchlist.size})"
+                                    } else {
+                                        filter.label
+                                    }
+                                    DiscoverFilterPill(
+                                        label = label,
+                                        selected = selectedFilter == filter,
+                                        onClick = { selectedFilterName = filter.name },
+                                        modifier = if (filter == DiscoverFilter.ALL) {
+                                            Modifier.focusRequester(filterFocusRequester)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                }
+                            }
+                            UniversalIconButton(
+                                icon = Icons.Filled.Search,
+                                contentDescription = "Search",
+                                onClick = {
+                                    if (onOpenSearch != null) {
+                                        onOpenSearch()
+                                    } else {
+                                        showSearch = true
+                                    }
+                                },
+                            )
+                            UniversalIconButton(
+                                icon = Icons.Filled.Refresh,
+                                contentDescription = "Refresh catalog",
+                                onClick = onRefresh,
+                            )
                         }
                     },
                 )
-                UniversalIconButton(
-                    icon = Icons.Filled.Refresh,
-                    contentDescription = "Refresh catalog",
-                    onClick = onRefresh,
-                )
+            }
+        } else {
+            item(key = "discover-header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = shelfStartPad,
+                            end = shelfEndPad,
+                            top = if (isTv) 12.dp else 10.dp,
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Discover",
+                        style = if (isTv) StreamFlowType.screenTitle else StreamFlowType.screenTitleMobile,
+                    )
+                    if (isSearchingTmdb) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    UniversalIconButton(
+                        icon = if (showSearch && onOpenSearch == null) Icons.Filled.Close else Icons.Filled.Search,
+                        contentDescription = if (showSearch && onOpenSearch == null) "Close search" else "Search",
+                        onClick = {
+                            if (onOpenSearch != null) {
+                                onOpenSearch()
+                            } else if (showSearch) {
+                                showSearch = false
+                                searchQuery = ""
+                            } else {
+                                showSearch = true
+                            }
+                        },
+                    )
+                    UniversalIconButton(
+                        icon = Icons.Filled.Refresh,
+                        contentDescription = "Refresh catalog",
+                        onClick = onRefresh,
+                    )
+                }
             }
         }
 
@@ -669,59 +779,45 @@ fun NativeDiscoverScreen(
             }
         }
 
-        item(key = "discover-filters", contentType = "filters") {
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRestorer(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = if (isTv) 2.dp else 0.dp, vertical = 2.dp),
-            ) {
-                items(
-                    items = DiscoverFilter.entries,
-                    key = { it.name },
-                    contentType = { "filter-pill" },
-                ) { filter ->
-                    val label = if (filter == DiscoverFilter.WATCHLIST && watchlist.isNotEmpty()) {
-                        "${filter.label} (${watchlist.size})"
-                    } else {
-                        filter.label
-                    }
-                    DiscoverFilterPill(
-                        label = label,
-                        selected = selectedFilter == filter,
-                        onClick = { selectedFilterName = filter.name },
-                        modifier = if (filter == DiscoverFilter.ALL) {
-                            Modifier.focusRequester(filterFocusRequester)
+        if (!showFullBleedHero) {
+            item(key = "discover-filters", contentType = "filters") {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRestorer(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(start = shelfStartPad, end = shelfEndPad, top = 2.dp, bottom = 2.dp),
+                ) {
+                    items(
+                        items = DiscoverFilter.entries,
+                        key = { it.name },
+                        contentType = { "filter-pill" },
+                    ) { filter ->
+                        val label = if (filter == DiscoverFilter.WATCHLIST && watchlist.isNotEmpty()) {
+                            "${filter.label} (${watchlist.size})"
                         } else {
-                            Modifier
-                        },
-                    )
+                            filter.label
+                        }
+                        DiscoverFilterPill(
+                            label = label,
+                            selected = selectedFilter == filter,
+                            onClick = { selectedFilterName = filter.name },
+                            modifier = if (filter == DiscoverFilter.ALL) {
+                                Modifier.focusRequester(filterFocusRequester)
+                            } else {
+                                Modifier
+                            },
+                        )
+                    }
                 }
-            }
-        }
-
-        if (featuredItems.isNotEmpty() && !showSkeleton) {
-            item(key = "discover-featured", contentType = "featured") {
-                val featuredRequester = remember {
-                    cardFocusRequesters.getOrPut("featured") { FocusRequester() }
-                }
-                FeaturedSpotlightRow(
-                    items = featuredItems,
-                    isTv = isTv,
-                    autoRotate = isTv && !isOverlayCovered,
-                    onSelectContent = { item ->
-                        lastFocusedItemKey = "featured"
-                        onSelectContent(item)
-                    },
-                    modifier = Modifier.focusRequester(featuredRequester),
-                )
             }
         }
 
         if (!isOnline) {
             item(key = "discover-offline-banner", contentType = "banner") {
-                OfflineStatusBanner()
+                OfflineStatusBanner(
+                    modifier = Modifier.padding(start = shelfStartPad, end = shelfEndPad),
+                )
             }
         }
 
@@ -730,6 +826,7 @@ fun NativeDiscoverScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(start = shelfStartPad, end = shelfEndPad)
                         .clip(RoundedCornerShape(16.dp))
                         .background(StreamFlowColors.DangerSurface.copy(alpha = 0.82f))
                         .border(1.dp, StreamFlowColors.Danger.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
@@ -887,7 +984,9 @@ fun NativeDiscoverScreen(
                 val rows = categoryGridRows
                 item(key = "cat-grid-header-$activeCat", contentType = "header") {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = shelfStartPad, end = shelfEndPad),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -910,7 +1009,7 @@ fun NativeDiscoverScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = if (isTv) 4.dp else 0.dp),
+                            .padding(start = shelfStartPad, end = shelfEndPad),
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
                     ) {
                         rowItems.forEachIndexed { colIdx, content ->
@@ -1079,7 +1178,7 @@ fun NativeDiscoverScreen(
                         text = "Metadata by TMDB",
                         color = StreamFlowColors.Muted.copy(alpha = 0.55f),
                         fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 4.dp),
+                        modifier = Modifier.padding(start = shelfStartPad, end = shelfEndPad, top = 4.dp),
                     )
                 }
             }

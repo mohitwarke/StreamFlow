@@ -171,17 +171,20 @@ fun NativeVideoPlayerScreen(
     onClose: () -> Unit,
     seriesKey: String? = null,
     onTrackPreferenceChanged: (audioLabel: String?, subtitleLabel: String?) -> Unit = { _, _ -> },
+    isSearchingMoreSources: Boolean = false,
+    liveSourceNotice: String? = null,
 ) {
     val context = LocalContext.current
     val formFactor = LocalDeviceFormFactor.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var activeCandidateIndex by remember(stream.url, candidates) {
+    // Key on stream.url (NOT candidates) so newly discovered background sources never reset active playback.
+    var activeCandidateIndex by remember(stream.url) {
         mutableIntStateOf(initialCandidateIndex.coerceIn(0, (candidates.size - 1).coerceAtLeast(0)))
     }
-    val failedCandidateUrls = remember(stream.url, candidates) { mutableStateListOf<String>() }
-    var resumePositionOverrideMs by remember(stream.url, candidates) {
+    val failedCandidateUrls = remember(stream.url) { mutableStateListOf<String>() }
+    var resumePositionOverrideMs by remember(stream.url) {
         mutableLongStateOf(initialPositionMs.coerceAtLeast(0L))
     }
 
@@ -673,6 +676,19 @@ fun NativeVideoPlayerScreen(
                                 if (playbackSpeed != 1.0f) {
                                     PlayerHudBadge(text = formatSpeed(playbackSpeed))
                                 }
+                                if (isSearchingMoreSources) {
+                                    PlayerHudBadge(text = "Finding better sources…")
+                                }
+                            }
+                            if (!liveSourceNotice.isNullOrBlank()) {
+                                Text(
+                                    text = liveSourceNotice,
+                                    color = Color(0xFF30D158),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                         if (formFactor != DeviceFormFactor.TV) {

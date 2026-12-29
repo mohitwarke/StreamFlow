@@ -1,7 +1,13 @@
 package com.streamflow.app.ui.tv
 
+import androidx.activity.compose.BackHandler
+import android.view.KeyEvent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -9,29 +15,32 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,11 +53,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRestorer
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -92,6 +104,7 @@ import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
+import com.streamflow.app.ui.search.SearchScreen
 import com.streamflow.app.ui.sources.SourcesHubScreen
 import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
@@ -174,10 +187,70 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
     val transitionsEnabled = remember(context, uiState.preferences.screenTransitions) {
         resolveScreenTransitionsEnabled(context, uiState.preferences.screenTransitions)
     }
+    val liveCandidates by viewModel.livePlaybackCandidates.collectAsState()
+    val isResolvingMoreSources by viewModel.isResolvingMoreSources.collectAsState()
+    val liveBetterSourceNotice by viewModel.liveBetterSourceNotice.collectAsState()
+
+    // Full-bleed edge-to-edge layout on TV (matching Apple TV 1.jpg/2.jpg):
+    // Discover stretches corner-to-corner behind the floating AMOLED glass rail.
+    val tvSafeHorizontal = 10.dp
+    val tvSafeVertical = 12.dp
+    val sidebarCollapsedWidth = 52.dp
+    val contentStartInset = tvSafeHorizontal + sidebarCollapsedWidth + 12.dp
+    val sidebarDestinations = StreamFlowDestination.tvSidebarItems
+    var isSidebarOpen by remember { mutableStateOf(false) }
+    var sidebarFocusIndex by remember {
+        mutableIntStateOf(
+            sidebarDestinations.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0),
+        )
+    }
+    var exitSidebarSignal by remember { mutableIntStateOf(0) }
+    val contentAreaRequester = remember { FocusRequester() }
     var sidebarHintVisible by remember { mutableStateOf(false) }
     val dismissSidebarHint = {
         sidebarHintVisible = false
         viewModel.markSidebarHintShown()
+    }
+    val openSidebar: () -> Unit = {
+        if (!hasAnyOverlay && !isSidebarOpen) {
+            sidebarFocusIndex = sidebarDestinations
+                .indexOfFirst { it.route == currentRoute }
+                .coerceAtLeast(0)
+            isSidebarOpen = true
+            dismissSidebarHint()
+        }
+    }
+    val closeSidebarToContent: () -> Unit = {
+        isSidebarOpen = false
+        exitSidebarSignal += 1
+        scope.launch {
+            delay(60L)
+            if (currentRoute != StreamFlowDestination.DISCOVER.route) {
+                runCatching { contentAreaRequester.requestFocus() }
+            }
+        }
+    }
+    val selectSidebarDestination: (StreamFlowDestination) -> Unit = { destination ->
+        isSidebarOpen = false
+        if (currentRoute != destination.route) {
+            navigateTo(destination)
+            scope.launch {
+                delay(80L)
+                if (destination != StreamFlowDestination.DISCOVER) {
+                    runCatching { contentAreaRequester.requestFocus() }
+                }
+            }
+        } else {
+            exitSidebarSignal += 1
+        }
+    }
+    LaunchedEffect(hasAnyOverlay) {
+        if (hasAnyOverlay && isSidebarOpen) {
+            isSidebarOpen = false
+        }
+    }
+    BackHandler(enabled = isSidebarOpen && !hasAnyOverlay) {
+        closeSidebarToContent()
     }
     LaunchedEffect(uiState.preferences.sidebarHintShown, currentRoute, hasAnyOverlay) {
         if (!uiState.preferences.sidebarHintShown &&
@@ -197,27 +270,73 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(StreamFlowColors.Background),
+            .background(StreamFlowColors.Background)
+            .onPreviewKeyEvent { keyEvent ->
+                if (!isSidebarOpen || hasAnyOverlay) return@onPreviewKeyEvent false
+                val code = keyEvent.nativeKeyEvent.keyCode
+                val isNavKey = code == KeyEvent.KEYCODE_DPAD_UP ||
+                    code == KeyEvent.KEYCODE_DPAD_DOWN ||
+                    code == KeyEvent.KEYCODE_DPAD_LEFT ||
+                    code == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                    code == KeyEvent.KEYCODE_DPAD_CENTER ||
+                    code == KeyEvent.KEYCODE_ENTER ||
+                    code == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+                    code == KeyEvent.KEYCODE_BACK
+                if (!isNavKey) return@onPreviewKeyEvent false
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    when (code) {
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            sidebarFocusIndex = (sidebarFocusIndex + 1).coerceAtMost(sidebarDestinations.lastIndex)
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            sidebarFocusIndex = (sidebarFocusIndex - 1).coerceAtLeast(0)
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.KEYCODE_BACK -> {
+                            closeSidebarToContent()
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                            selectSidebarDestination(sidebarDestinations[sidebarFocusIndex])
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> Unit
+                    }
+                }
+                true
+            },
     ) {
         @Suppress("DEPRECATION")
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .onKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown &&
+                        !isSidebarOpen &&
+                        !hasAnyOverlay &&
+                        keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                    ) {
+                        openSidebar()
+                        true
+                    } else {
+                        false
+                    }
+                }
                 .focusProperties {
                     enter = { if (hasAnyOverlay) FocusRequester.Cancel else FocusRequester.Default }
                 },
         ) {
-        // Reserve a fixed inset for the collapsed icon rail so expanding the sidebar never shifts content layout.
         NavHost(
             navController = navController,
             startDestination = StreamFlowDestination.DISCOVER.route,
             enterTransition = { screenEnterTransition(transitionsEnabled) },
-            exitTransition = { screenExitTransition() },
+            exitTransition = { screenExitTransition(transitionsEnabled) },
             popEnterTransition = { screenEnterTransition(transitionsEnabled) },
-            popExitTransition = { screenExitTransition() },
+            popExitTransition = { screenExitTransition(transitionsEnabled) },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 88.dp, end = 28.dp, top = 14.dp),
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .focusRequester(contentAreaRequester),
         ) {
                 composable(StreamFlowDestination.DISCOVER.route) {
                     NativeDiscoverScreen(
@@ -229,6 +348,7 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         catalogError = uiState.catalogError,
                         isOnline = uiState.isOnline,
                         isOverlayCovered = hasAnyOverlay,
+                        restoreFocusSignal = exitSidebarSignal,
                         onSelectContent = { nativeContentStack.add(it) },
                         onResumeContinueWatching = { item ->
                             if (item.hasNextEpisodeTaken) {
@@ -287,6 +407,23 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         onLoadCategory = { category -> viewModel.fetchCategoryCatalog(category) },
                         onLoadCategoryResult = { category, type, page -> viewModel.fetchCategoryCatalogResult(category, type, page) },
                         recommendations = uiState.recommendations,
+                        onOpenSearch = { navigateTo(StreamFlowDestination.SEARCH) },
+                    )
+                }
+                composable(StreamFlowDestination.SEARCH.route) {
+                    SearchScreen(
+                        catalog = uiState.nativeCatalog,
+                        hasTmdbKey = uiState.preferences.hasTmdbApiKey,
+                        isOnline = uiState.isOnline,
+                        searchHistory = uiState.preferences.searchHistory,
+                        onSearchTmdb = { query -> viewModel.searchTmdbOnline(query) },
+                        onSaveSearchQuery = { query -> viewModel.recordSearchQuery(query) },
+                        onRemoveSearchQuery = { query -> viewModel.removeSearchQuery(query) },
+                        onClearSearchHistory = { viewModel.clearSearchHistory() },
+                        onSelectContent = { nativeContentStack.add(it) },
+                        canAutoFocusSearch = !isSidebarOpen && !hasAnyOverlay,
+                        onRequestOpenSidebar = openSidebar,
+                        modifier = Modifier.padding(start = contentStartInset, end = 20.dp, top = tvSafeVertical),
                     )
                 }
                 composable(StreamFlowDestination.SOURCES.route) {
@@ -313,6 +450,7 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         onProbeAddon = { source -> viewModel.probeAddonSource(source) },
                         onOpenWebsites = { navigateTo(StreamFlowDestination.LIBRARY) },
                         onRefreshCatalog = { viewModel.refreshNativeCatalog() },
+                        modifier = Modifier.padding(start = contentStartInset, end = 20.dp, top = tvSafeVertical),
                     )
                 }
                 composable(StreamFlowDestination.LIBRARY.route) {
@@ -325,6 +463,7 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                             editingWebsite = null
                             showAddEditDialog = true
                         },
+                        modifier = Modifier.padding(start = contentStartInset, end = 20.dp, top = tvSafeVertical),
                     )
                 }
                 composable(StreamFlowDestination.FAVORITES.route) {
@@ -334,6 +473,7 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         onOpenWebsite = openWebsite,
                         onShowWebsiteOptions = { selectedWebsiteForActions = it },
                         onBrowseWebsites = { navigateTo(StreamFlowDestination.LIBRARY) },
+                        modifier = Modifier.padding(start = contentStartInset, end = 20.dp, top = tvSafeVertical),
                     )
                 }
                 composable(StreamFlowDestination.HISTORY.route) {
@@ -353,6 +493,7 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         onRequestClearHistory = {
                             pendingConfirmation = PendingConfirmation.ClearHistory
                         },
+                        modifier = Modifier.padding(start = contentStartInset, end = 20.dp, top = tvSafeVertical),
                     )
                 }
                 composable(StreamFlowDestination.SETTINGS.route) {
@@ -360,6 +501,7 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         preferences = uiState.preferences,
                         websiteCount = uiState.websites.size,
                         historyCount = uiState.history.size,
+                        modifier = Modifier.padding(start = contentStartInset, end = 20.dp, top = tvSafeVertical),
                         onManageWebsites = { navigateTo(StreamFlowDestination.LIBRARY) },
                         onAddWebsite = {
                             editingWebsite = null
@@ -387,6 +529,7 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         onRequestClearCookies = {
                             pendingConfirmation = PendingConfirmation.ClearCookies
                         },
+                        onOpenHistory = { navigateTo(StreamFlowDestination.HISTORY) },
                         isCheckingUpdate = uiState.isCheckingUpdate,
                         hasUpdateAvailable = uiState.availableUpdate != null || uiState.isUpdateReadyToInstall,
                         updateDownloadState = uiState.updateDownload,
@@ -402,15 +545,23 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                 }
             }
 
-        // Floating icon-only rail that expands smoothly over content when focused (centered vertically, no Channels & Sites clutter).
+        // Floating AMOLED Black Glass rail driven by a deterministic key state machine:
+        // Left opens; Up/Down moves freely across all 6 items; OK opens the tab; Right/Back closes without switching.
         TvFloatingSidebar(
+            destinations = sidebarDestinations,
             currentRoute = currentRoute,
+            isOpen = isSidebarOpen && !hasAnyOverlay,
+            focusedIndex = sidebarFocusIndex,
             hasUpdateAvailable = uiState.availableUpdate != null || uiState.isUpdateReadyToInstall,
-            onSelectDestination = navigateTo,
-            onExpanded = { dismissSidebarHint() },
+            onOpen = openSidebar,
+            onDismiss = closeSidebarToContent,
+            onSelectDestination = selectSidebarDestination,
+            safeStartPadding = tvSafeHorizontal,
+            safeVerticalPadding = tvSafeVertical,
+            collapsedWidth = sidebarCollapsedWidth,
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = !hasAnyOverlay },
+                .windowInsetsPadding(WindowInsets.safeDrawing),
         )
         if (sidebarHintVisible && !hasAnyOverlay) {
             val hintShape = RoundedCornerShape(50)
@@ -656,18 +807,39 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
         }
 
         activeDirectPlayback?.let { launch ->
+            LaunchedEffect(launch.stream.url) {
+                if (launch.content.tmdbId != null || !launch.content.imdbId.isNullOrBlank()) {
+                    viewModel.startLiveSourceResolution(
+                        content = launch.content,
+                        season = launch.seasonNumber,
+                        episode = launch.episodeNumber,
+                        initialCandidates = launch.candidates,
+                        activeUrl = launch.stream.url,
+                    )
+                }
+            }
+            val effectiveCandidates = if (liveCandidates.size >= launch.candidates.size && liveCandidates.isNotEmpty()) {
+                liveCandidates
+            } else {
+                launch.candidates
+            }
             Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
                 NativeVideoPlayerScreen(
                     title = launch.displayTitle,
                     stream = launch.stream,
                     preferences = uiState.preferences,
                     initialPositionMs = launch.resumePositionMs,
-                    candidates = launch.candidates,
+                    candidates = effectiveCandidates,
                     initialCandidateIndex = launch.initialCandidateIndex,
+                    isSearchingMoreSources = isResolvingMoreSources,
+                    liveSourceNotice = liveBetterSourceNotice,
                     onProgressSaved = { posMs, durMs ->
                         viewModel.saveNativePlaybackProgress(launch, posMs, durMs)
                     },
-                    onClose = { activeDirectPlayback = null },
+                    onClose = {
+                        viewModel.stopLiveSourceResolution()
+                        activeDirectPlayback = null
+                    },
                     seriesKey = launch.content.tmdbId?.takeIf { it > 0 }?.let { "tmdb:$it" }
                         ?: launch.content.id.takeIf { it.isNotBlank() },
                     onTrackPreferenceChanged = { audio, subtitle ->
@@ -834,27 +1006,31 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun TvFloatingSidebar(
+    destinations: List<StreamFlowDestination>,
     currentRoute: String,
+    isOpen: Boolean,
+    focusedIndex: Int,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
     onSelectDestination: (StreamFlowDestination) -> Unit,
     modifier: Modifier = Modifier,
     hasUpdateAvailable: Boolean = false,
-    onExpanded: () -> Unit = {},
+    safeStartPadding: androidx.compose.ui.unit.Dp = 10.dp,
+    safeVerticalPadding: androidx.compose.ui.unit.Dp = 12.dp,
+    collapsedWidth: androidx.compose.ui.unit.Dp = 52.dp,
 ) {
-    var isExpanded by remember { mutableStateOf(false) }
-    LaunchedEffect(isExpanded) {
-        if (isExpanded) onExpanded()
-    }
-    // Instant width switch avoids per-frame relayout of the whole rail; only the scrim alpha animates in the draw phase.
-    val sidebarWidth = if (isExpanded) 232.dp else 64.dp
+    val sidebarWidth by animateDpAsState(
+        targetValue = if (isOpen) 210.dp else collapsedWidth,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "tvSidebarWidth",
+    )
     val scrimAlpha = animateFloatAsState(
-        targetValue = if (isExpanded) 1f else 0f,
-        animationSpec = tween(durationMillis = 120),
+        targetValue = if (isOpen) 1f else 0f,
+        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
         label = "tvSidebarScrim",
     )
-    val labelAlpha = if (isExpanded) 1f else 0f
 
     val timeFormatter = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
     var clockText by remember { mutableStateOf(timeFormatter.format(Date())) }
@@ -865,89 +1041,84 @@ private fun TvFloatingSidebar(
         }
     }
 
-    val sidebarShape = RoundedCornerShape(26.dp)
+    val sidebarShape = RoundedCornerShape(24.dp)
+    val scrimInteraction = remember { MutableInteractionSource() }
 
     Box(modifier = modifier) {
-        // Crisp dim overlay while the rail is expanded, zero blur cost on Mali-470.
-        // Alpha is read inside drawBehind so the fade never recomposes the sidebar.
+        // Draw-phase dimming scrim behind the open sidebar (zero blur overhead on Mali-470).
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    val alpha = 0.56f * scrimAlpha.value
+                    val alpha = 0.58f * scrimAlpha.value
                     if (alpha > 0.005f) drawRect(color = Color.Black, alpha = alpha)
-                },
+                }
+                .then(
+                    if (isOpen) {
+                        Modifier.clickable(
+                            interactionSource = scrimInteraction,
+                            indication = null,
+                            onClick = onDismiss,
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
         )
         Column(
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .padding(start = 14.dp, top = 20.dp, bottom = 20.dp)
+                .padding(start = safeStartPadding, top = safeVerticalPadding, bottom = safeVerticalPadding)
                 .width(sidebarWidth)
                 .wrapContentHeight()
-                .onFocusChanged { isExpanded = it.hasFocus }
                 .clip(sidebarShape)
-                .background(if (isExpanded) Color(0xFF131318) else Color(0xFF121217).copy(alpha = 0.97f))
+                // AMOLED Black Glass surface matching Apple TV dark floating overlay
+                .background(Color(0xFF050507).copy(alpha = if (isOpen) 0.94f else 0.72f))
                 .border(
                     width = 1.dp,
-                    color = Color.White.copy(alpha = if (isExpanded) 0.16f else 0.10f),
+                    color = Color.White.copy(alpha = if (isOpen) 0.14f else 0.10f),
                     shape = sidebarShape,
                 )
-                .padding(horizontal = if (isExpanded) 12.dp else 8.dp, vertical = 18.dp)
-                .verticalScroll(rememberScrollState())
-                .focusRestorer(),
-            horizontalAlignment = if (isExpanded) Alignment.Start else Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                .focusProperties { canFocus = false }
+                .padding(horizontal = if (isOpen) 8.dp else 5.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
-            // Header row: compact mark when collapsed, brand + live clock when expanded
-            if (labelAlpha > 0.01f) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { alpha = labelAlpha }
-                        .padding(horizontal = 6.dp)
-                        .padding(bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    StreamFlowBrandHeader(
-                        iconSize = 26.dp,
-                        fontSize = 15.sp,
-                    )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .padding(horizontal = if (isOpen) 8.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (isOpen) Arrangement.SpaceBetween else Arrangement.Center,
+            ) {
+                StreamFlowBrandHeader(
+                    iconSize = 24.dp,
+                    fontSize = 14.sp,
+                    showWordmark = isOpen,
+                )
+                if (isOpen) {
                     Text(
                         text = clockText,
                         color = Color.White.copy(alpha = 0.58f),
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                     )
                 }
             }
-            if (labelAlpha < 0.99f) {
-                Box(
-                    modifier = Modifier
-                        .graphicsLayer { alpha = 1f - labelAlpha }
-                        .padding(bottom = 10.dp)
-                        .size(30.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    StreamFlowBrandHeader(
-                        iconSize = 26.dp,
-                        fontSize = 0.sp,
-                        showWordmark = false,
-                    )
-                }
-            }
 
-            // Primary navigation items
-            StreamFlowDestination.entries.forEach { destination ->
+            destinations.forEachIndexed { idx, destination ->
                 TvSidebarItem(
                     label = destination.label,
                     icon = destination.icon(),
                     selected = currentRoute == destination.route,
-                    expanded = isExpanded,
-                    labelAlpha = labelAlpha,
+                    highlighted = isOpen && idx == focusedIndex,
+                    expanded = isOpen,
                     showBadgeDot = hasUpdateAvailable && destination == StreamFlowDestination.SETTINGS,
-                    onClick = { onSelectDestination(destination) },
+                    onClick = {
+                        if (isOpen) onSelectDestination(destination) else onOpen()
+                    },
                 )
             }
         }
@@ -959,47 +1130,47 @@ private fun TvSidebarItem(
     label: String,
     icon: ImageVector,
     selected: Boolean,
+    highlighted: Boolean,
     expanded: Boolean,
-    labelAlpha: Float,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     showBadgeDot: Boolean = false,
 ) {
-    var isFocused by remember { mutableStateOf(false) }
     val containerColor = when {
-        isFocused -> Color(0xFFF2F2F7)
-        selected -> Color.White.copy(alpha = 0.15f)
+        highlighted -> Color(0xFFF2F2F7)
+        selected -> Color.White.copy(alpha = 0.16f)
         else -> Color.Transparent
     }
     val contentColor = when {
-        isFocused -> Color.Black
+        highlighted -> Color.Black
         selected -> Color.White
         else -> Color.White.copy(alpha = 0.80f)
     }
     val iconCircleColor = when {
-        isFocused -> Color.Black.copy(alpha = 0.08f)
+        highlighted -> Color.Black.copy(alpha = 0.08f)
         selected -> Color.White.copy(alpha = 0.14f)
         else -> Color.White.copy(alpha = 0.08f)
     }
+    val rowShape = RoundedCornerShape(12.dp)
+    val interactionSource = remember { MutableInteractionSource() }
 
     Row(
-        modifier = Modifier
-            .height(44.dp)
-            .then(if (expanded) Modifier.fillMaxWidth() else Modifier)
-            .onFocusChanged { isFocused = it.isFocused }
-            .tvFocusEffect(
-                focused = isFocused,
-                cornerRadius = 14.dp,
-                focusedScale = 1.03f,
-                ringWidth = 0.dp,
-            )
-            .clip(RoundedCornerShape(14.dp))
+        modifier = modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(rowShape)
             .background(containerColor)
-            .tvClickable(onClick = onClick)
-            .padding(horizontal = if (expanded) 10.dp else 8.dp),
+            .focusProperties { canFocus = false }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (expanded) Arrangement.spacedBy(12.dp) else Arrangement.Center,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(modifier = Modifier.size(28.dp)) {
+        Box(modifier = Modifier.size(26.dp)) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1024,15 +1195,14 @@ private fun TvSidebarItem(
                 )
             }
         }
-        if (expanded && labelAlpha > 0.01f) {
+        if (expanded) {
             Text(
                 text = label,
                 color = contentColor,
                 fontSize = 15.sp,
-                fontWeight = if (selected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = if (selected || highlighted) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.graphicsLayer { alpha = labelAlpha },
             )
         }
     }
@@ -1040,6 +1210,7 @@ private fun TvSidebarItem(
 
 private fun StreamFlowDestination.icon(): ImageVector = when (this) {
     StreamFlowDestination.DISCOVER -> Icons.Filled.Explore
+    StreamFlowDestination.SEARCH -> Icons.Filled.Search
     StreamFlowDestination.LIBRARY -> Icons.Filled.Language
     StreamFlowDestination.SOURCES -> Icons.Filled.Extension
     StreamFlowDestination.FAVORITES -> Icons.Filled.Favorite

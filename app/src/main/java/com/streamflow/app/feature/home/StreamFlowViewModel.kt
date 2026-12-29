@@ -178,6 +178,15 @@ class StreamFlowViewModel(
     private var catalogLoadJob: Job? = null
     private var catalogRefreshToken: Long = 0L
 
+    // Live background source resolution while video playback is active.
+    private val _livePlaybackCandidates = MutableStateFlow<List<ResolvedStreamCandidate>>(emptyList())
+    val livePlaybackCandidates: StateFlow<List<ResolvedStreamCandidate>> = _livePlaybackCandidates
+    private val _isResolvingMoreSources = MutableStateFlow(false)
+    val isResolvingMoreSources: StateFlow<Boolean> = _isResolvingMoreSources
+    private val _liveBetterSourceNotice = MutableStateFlow<String?>(null)
+    val liveBetterSourceNotice: StateFlow<String?> = _liveBetterSourceNotice
+    private var liveSourceJob: Job? = null
+
     private val nativeSnapshotFlow = if (nativeCatalogRepository != null) {
         combine(
             nativeCatalogRepository.observeWatchlist(),
@@ -659,6 +668,82 @@ class StreamFlowViewModel(
         }
         val fallback = resolveDirectPlayback(content, season, episode)
         return fallback to ordered
+    }
+
+    /**
+     * Keeps resolving slower providers in the background after playback starts,
+     * merging any newly discovered or higher-ranked streams into [livePlaybackCandidates]
+     * without interrupting the active stream.
+     */
+    fun startLiveSourceResolution(
+        content: StreamContent,
+        season: Int?,
+        episode: Int?,
+        initialCandidates: List<ResolvedStreamCandidate>,
+        activeUrl: String,
+    ) {
+        liveSourceJob?.cancel()
+        _livePlaybackCandidates.value = initialCandidates
+        _liveBetterSourceNotice.value = null
+        val initialTopScore = initialCandidates
+            .filter { it.url == activeUrl }
+            .maxOfOrNull { it.priorityScore }
+            ?: initialCandidates.firstOrNull()?.priorityScore
+            ?: Int.MIN_VALUE
+
+        liveSourceJob = viewModelScope.launch {
+            _isResolvingMoreSources.value = true
+            try {
+                resolveStreamsForContent(
+                    content = content,
+                    season = season ?: 1,
+                    episode = episode ?: 1,
+                ).collect { update ->
+                    val current = _livePlaybackCandidates.value
+                    val mergedByUrl = LinkedHashMap<String, ResolvedStreamCandidate>()
+                    current.forEach { mergedByUrl[it.url] = it }
+                    update.candidates.forEach { cand ->
+                        val prev = mergedByUrl[cand.url]
+                        if (prev == null || cand.priorityScore > prev.priorityScore) {
+                            mergedByUrl[cand.url] = cand
+                        }
+                    }
+                    val activeCand = mergedByUrl[activeUrl]
+                    val rest = mergedByUrl.values
+                        .filterNot { it.url == activeUrl }
+                        .sortedByDescending { it.priorityScore }
+                    val merged = buildList {
+                        if (activeCand != null) add(activeCand)
+                        addAll(rest)
+                    }
+                    _livePlaybackCandidates.value = merged
+                    _isResolvingMoreSources.value = update.isSearching
+
+                    val bestNew = rest.firstOrNull()
+                    if (bestNew != null && bestNew.priorityScore > initialTopScore + 15) {
+                        val badge = buildString {
+                            bestNew.qualityLabel?.let { append("$it ") }
+                            if (bestNew.hasMultiAudio) append("Multi-Audio ")
+                        }.trim().ifEmpty { bestNew.sourceName }
+                        _liveBetterSourceNotice.value = "Better source found: $badge (Quality → Sources)"
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Non-fatal background update; current playback keeps running smoothly.
+            } finally {
+                _isResolvingMoreSources.value = false
+            }
+        }
+    }
+
+    fun stopLiveSourceResolution() {
+        liveSourceJob?.cancel()
+        liveSourceJob = null
+        _isResolvingMoreSources.value = false
+        _liveBetterSourceNotice.value = null
+        _livePlaybackCandidates.value = emptyList()
     }
 
     suspend fun resolveCandidatePlayback(

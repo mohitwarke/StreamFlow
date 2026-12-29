@@ -4,8 +4,10 @@ import android.content.Context
 import android.provider.Settings
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.staticCompositionLocalOf
 
 /**
@@ -32,10 +34,19 @@ fun resolveScreenTransitionsEnabled(
 ): Boolean = preferenceEnabled && areSystemAnimationsEnabled(context)
 
 /**
- * Single-screen fade-in: the outgoing screen is removed immediately (ExitTransition.None)
- * so two full Lazy screens are never composited/drawn together on low-end TV GPUs.
+ * Symmetric overlapping crossfade matching v0.16.3's smooth feel without dipping to black.
+ * Equal enter/exit durations keep combined opacity balanced on both mobile and TV.
  */
 fun screenEnterTransition(enabled: Boolean): EnterTransition =
-    if (enabled) fadeIn(animationSpec = tween(durationMillis = 160)) else EnterTransition.None
+    if (enabled) {
+        fadeIn(animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing))
+    } else {
+        EnterTransition.None
+    }
 
-fun screenExitTransition(): ExitTransition = ExitTransition.None
+fun screenExitTransition(enabled: Boolean = true): ExitTransition =
+    if (enabled) {
+        fadeOut(animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing))
+    } else {
+        ExitTransition.None
+    }

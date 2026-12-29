@@ -65,6 +65,7 @@ fun TvSettingsScreen(
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenHistory: (() -> Unit)? = null,
     isCheckingUpdate: Boolean = false,
     hasUpdateAvailable: Boolean = false,
     updateDownloadState: AppUpdateDownloadState = AppUpdateDownloadState.Idle,
@@ -326,6 +327,16 @@ fun TvSettingsScreen(
 
         item(key = "section-privacy") {
             SettingsSectionHeader("Privacy & Storage")
+        }
+        if (onOpenHistory != null) {
+            item(key = "setting-open-history") {
+                TvSettingsRow(
+                    title = "Browsing History",
+                    subtitle = "View or reopen $historyCount recently visited page(s)",
+                    badgeText = "Open",
+                    onClick = onOpenHistory,
+                )
+            }
         }
         item(key = "setting-clear-history") {
             TvSettingsRow(

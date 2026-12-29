@@ -122,14 +122,14 @@ class CloudStreamPluginRuntime(
                 return@mapNotNull null
             }
             val headers = LinkedHashMap<String, String>()
-            headers.putAll(link.headers.orEmpty())
-            link.referer?.trim()?.takeIf { it.isNotEmpty() }?.let { referer ->
+            headers.putAll(link.headers)
+            link.referer.trim().takeIf { it.isNotEmpty() }?.let { referer ->
                 if (headers.keys.none { it.equals("Referer", ignoreCase = true) }) headers["Referer"] = referer
             }
             ScraperResult(
-                title = link.name?.trim()?.takeIf { it.isNotEmpty() }
+                title = link.name.trim().takeIf { it.isNotEmpty() }
                     ?: safeLoadTitle(loaded, match),
-                name = link.source?.trim()?.takeIf { it.isNotEmpty() } ?: descriptor.name,
+                name = link.source.trim().takeIf { it.isNotEmpty() } ?: descriptor.name,
                 url = url,
                 quality = qualityLabel(link.quality),
                 language = null,
@@ -146,8 +146,8 @@ class CloudStreamPluginRuntime(
     }
 
     private fun safeLoadTitle(loaded: com.lagradost.cloudstream3.LoadResponse, match: SearchResponse): String =
-        loaded.name?.trim()?.takeIf { it.isNotEmpty() }
-            ?: match.name?.trim()?.takeIf { it.isNotEmpty() }
+        loaded.name.trim().takeIf { it.isNotEmpty() }
+            ?: match.name.trim().takeIf { it.isNotEmpty() }
             ?: "Unknown"
 
     private fun selectEpisodeData(

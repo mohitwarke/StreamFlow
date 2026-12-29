@@ -30,7 +30,7 @@ import com.streamflow.app.core.common.LocalDeviceFormFactor
 fun Modifier.tvFocusEffect(
     focused: Boolean,
     cornerRadius: Dp = 14.dp,
-    focusedScale: Float = 1.045f,
+    focusedScale: Float = 1.04f,
     ringWidth: Dp = 2.dp,
     ringColor: Color = Color.White,
 ): Modifier {
@@ -39,7 +39,7 @@ fun Modifier.tvFocusEffect(
     // so focus animations never recompose this item per frame (draw-phase only).
     val progress = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
-        animationSpec = tween(durationMillis = if (isTv) 85 else 110, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = if (isTv) 120 else 130, easing = FastOutSlowInEasing),
         label = "tvFocusProgress",
     )
     return this

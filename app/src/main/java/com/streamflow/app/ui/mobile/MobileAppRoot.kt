@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -76,6 +77,7 @@ import com.streamflow.app.ui.components.AppUpdateEffects
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
+import com.streamflow.app.ui.search.SearchScreen
 import com.streamflow.app.ui.sources.SourcesHubScreen
 import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
@@ -157,6 +159,9 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     val transitionsEnabled = remember(context, uiState.preferences.screenTransitions) {
         resolveScreenTransitionsEnabled(context, uiState.preferences.screenTransitions)
     }
+    val liveCandidates by viewModel.livePlaybackCandidates.collectAsState()
+    val isResolvingMoreSources by viewModel.isResolvingMoreSources.collectAsState()
+    val liveBetterSourceNotice by viewModel.liveBetterSourceNotice.collectAsState()
 
     CompositionLocalProvider(LocalScreenTransitionsEnabled provides transitionsEnabled) {
     Box(
@@ -168,9 +173,9 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
             navController = navController,
             startDestination = StreamFlowDestination.DISCOVER.route,
             enterTransition = { screenEnterTransition(transitionsEnabled) },
-            exitTransition = { screenExitTransition() },
+            exitTransition = { screenExitTransition(transitionsEnabled) },
             popEnterTransition = { screenEnterTransition(transitionsEnabled) },
-            popExitTransition = { screenExitTransition() },
+            popExitTransition = { screenExitTransition(transitionsEnabled) },
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
@@ -244,6 +249,20 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                     onLoadCategory = { category -> viewModel.fetchCategoryCatalog(category) },
                     onLoadCategoryResult = { category, type, page -> viewModel.fetchCategoryCatalogResult(category, type, page) },
                     recommendations = uiState.recommendations,
+                    onOpenSearch = { navigateTo(StreamFlowDestination.SEARCH) },
+                )
+            }
+            composable(StreamFlowDestination.SEARCH.route) {
+                SearchScreen(
+                    catalog = uiState.nativeCatalog,
+                    hasTmdbKey = uiState.preferences.hasTmdbApiKey,
+                    isOnline = uiState.isOnline,
+                    searchHistory = uiState.preferences.searchHistory,
+                    onSearchTmdb = { query -> viewModel.searchTmdbOnline(query) },
+                    onSaveSearchQuery = { query -> viewModel.recordSearchQuery(query) },
+                    onRemoveSearchQuery = { query -> viewModel.removeSearchQuery(query) },
+                    onClearSearchHistory = { viewModel.clearSearchHistory() },
+                    onSelectContent = { nativeContentStack.add(it) },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                 )
             }
@@ -355,6 +374,7 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                     onRequestClearCookies = {
                         pendingConfirmation = MobilePendingConfirmation.ClearCookies
                     },
+                    onOpenHistory = { navigateTo(StreamFlowDestination.HISTORY) },
                     isCheckingUpdate = uiState.isCheckingUpdate,
                     hasUpdateAvailable = uiState.availableUpdate != null || uiState.isUpdateReadyToInstall,
                     updateDownloadState = uiState.updateDownload,
@@ -599,18 +619,39 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
         }
 
         activeDirectPlayback?.let { launch ->
+            LaunchedEffect(launch.stream.url) {
+                if (launch.content.tmdbId != null || !launch.content.imdbId.isNullOrBlank()) {
+                    viewModel.startLiveSourceResolution(
+                        content = launch.content,
+                        season = launch.seasonNumber,
+                        episode = launch.episodeNumber,
+                        initialCandidates = launch.candidates,
+                        activeUrl = launch.stream.url,
+                    )
+                }
+            }
+            val effectiveCandidates = if (liveCandidates.size >= launch.candidates.size && liveCandidates.isNotEmpty()) {
+                liveCandidates
+            } else {
+                launch.candidates
+            }
             Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
                 NativeVideoPlayerScreen(
                     title = launch.displayTitle,
                     stream = launch.stream,
                     preferences = uiState.preferences,
                     initialPositionMs = launch.resumePositionMs,
-                    candidates = launch.candidates,
+                    candidates = effectiveCandidates,
                     initialCandidateIndex = launch.initialCandidateIndex,
+                    isSearchingMoreSources = isResolvingMoreSources,
+                    liveSourceNotice = liveBetterSourceNotice,
                     onProgressSaved = { posMs, durMs ->
                         viewModel.saveNativePlaybackProgress(launch, posMs, durMs)
                     },
-                    onClose = { activeDirectPlayback = null },
+                    onClose = {
+                        viewModel.stopLiveSourceResolution()
+                        activeDirectPlayback = null
+                    },
                     seriesKey = launch.content.tmdbId?.takeIf { it > 0 }?.let { "tmdb:$it" }
                         ?: launch.content.id.takeIf { it.isNotBlank() },
                     onTrackPreferenceChanged = { audio, subtitle ->
@@ -761,13 +802,7 @@ private fun MobileFloatingTabBar(
     modifier: Modifier = Modifier,
     hasUpdateAvailable: Boolean = false,
 ) {
-    val destinations = listOf(
-        StreamFlowDestination.DISCOVER,
-        StreamFlowDestination.LIBRARY,
-        StreamFlowDestination.SOURCES,
-        StreamFlowDestination.HISTORY,
-        StreamFlowDestination.SETTINGS,
-    )
+    val destinations = StreamFlowDestination.mobileTabItems
     val barShape = RoundedCornerShape(30.dp)
 
     Row(
@@ -857,6 +892,7 @@ private fun MobileTabBarItem(
 
 private fun StreamFlowDestination.icon(): ImageVector = when (this) {
     StreamFlowDestination.DISCOVER -> Icons.Filled.Explore
+    StreamFlowDestination.SEARCH -> Icons.Filled.Search
     StreamFlowDestination.LIBRARY -> Icons.Filled.Language
     StreamFlowDestination.SOURCES -> Icons.Filled.Extension
     StreamFlowDestination.FAVORITES -> Icons.Filled.Favorite

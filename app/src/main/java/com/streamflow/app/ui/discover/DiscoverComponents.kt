@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocalMovies
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
@@ -110,16 +111,21 @@ import kotlinx.coroutines.launch
 private const val PosterAspectRatio = 2f / 3f
 
 /**
- * Lightweight Apple TV-style featured spotlight: a single backdrop layer that rotates every 8s
- * with no pager/composition duplication. Rotation pauses while focused or covered by an overlay.
+ * Full-bleed Apple TV-style hero banner matching the reference layout:
+ * edge-to-edge artwork fading smoothly into AMOLED black at the bottom,
+ * lower-left title/meta/actions (Play capsule + icon buttons), and centered pagination dots.
  */
 @Composable
-internal fun FeaturedSpotlightRow(
+internal fun AppleTvHeroBanner(
     items: List<StreamContent>,
     isTv: Boolean,
     autoRotate: Boolean,
-    onSelectContent: (StreamContent) -> Unit,
+    startPadding: Dp,
+    endPadding: Dp,
+    onPlay: (StreamContent) -> Unit,
+    onSelectDetails: (StreamContent) -> Unit,
     modifier: Modifier = Modifier,
+    topBarOverlay: (@Composable () -> Unit)? = null,
 ) {
     val uniqueItems = remember(items) {
         items.distinctBy { TmdbCatalogClient.stableContentKey(it) }.take(6)
@@ -149,107 +155,175 @@ internal fun FeaturedSpotlightRow(
                 .placeholderMemoryCacheKey(url)
                 .size(1280, 720)
                 .allowHardware(true)
-                .crossfade(false)
+                .crossfade(260)
                 .build()
         }
     }
-    val bannerShape = RoundedCornerShape(22.dp)
+    val metaLine = remember(item.contentType, item.genres, item.releaseYear, item.rating) {
+        listOfNotNull(
+            item.contentType.label,
+            item.genres.firstOrNull(),
+            item.releaseYear?.toString(),
+            item.rating?.takeIf { it > 0.0 }?.let { "★ ${String.format(java.util.Locale.US, "%.1f", it)}" },
+        ).joinToString("  •  ")
+    }
+
+    val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    val heroHeight = if (isTv) {
+        (screenHeightDp * 0.56f).dp.coerceIn(270.dp, 360.dp)
+    } else {
+        (screenHeightDp * 0.38f).dp.coerceIn(230.dp, 300.dp)
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(if (isTv) 196.dp else 150.dp)
-            .onFocusChanged { isFocused = it.isFocused }
-            .tvFocusEffect(
-                focused = isFocused,
-                cornerRadius = 22.dp,
-                focusedScale = 1.015f,
-                ringWidth = 2.dp,
-            )
-            .clip(bannerShape)
-            .background(StreamFlowColors.SurfaceVariant)
-            .tvClickable { onSelectContent(item) },
+            .height(heroHeight)
+            .onFocusChanged { isFocused = it.hasFocus }
+            .background(StreamFlowColors.Background),
     ) {
         if (imageRequest != null) {
             AsyncImage(
                 model = imageRequest,
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 modifier = Modifier.fillMaxSize(),
             )
         }
+        // Subtle left scrim keeps typography legible while leaving the right side bright & cinematic.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
-                        listOf(Color.Black.copy(alpha = 0.84f), Color.Black.copy(alpha = 0.30f), Color.Transparent),
+                        colorStops = arrayOf(
+                            0f to Color.Black.copy(alpha = 0.72f),
+                            0.38f to Color.Black.copy(alpha = 0.34f),
+                            0.72f to Color.Transparent,
+                            1f to Color.Transparent,
+                        ),
                     ),
                 ),
         )
+        // Smooth bottom fade into pure AMOLED black so Continue Watching peeks cleanly below.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                        colorStops = arrayOf(
+                            0f to Color.Black.copy(alpha = 0.44f),
+                            0.22f to Color.Black.copy(alpha = 0.10f),
+                            0.45f to Color.Transparent,
+                            0.76f to StreamFlowColors.Background.copy(alpha = 0.74f),
+                            1f to StreamFlowColors.Background,
+                        ),
                     ),
                 ),
         )
+        if (topBarOverlay != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .padding(start = startPadding, end = endPadding, top = if (isTv) 16.dp else 12.dp),
+            ) {
+                topBarOverlay()
+            }
+        }
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(
-                    start = if (isTv) 22.dp else 16.dp,
-                    end = if (isTv) 80.dp else 60.dp,
-                    bottom = if (isTv) 16.dp else 12.dp,
-                ),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+                    start = startPadding,
+                    end = endPadding,
+                    bottom = if (isTv) 34.dp else 26.dp,
+                )
+                .fillMaxWidth(if (isTv) 0.56f else 0.90f),
+            verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp),
         ) {
             Text(
-                text = "FEATURED",
-                color = StreamFlowColors.Primary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.2.sp,
-            )
-            Text(
                 text = item.title,
-                style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
+                style = if (isTv) StreamFlowType.heroTitle else StreamFlowType.heroTitleMobile,
                 color = Color.White,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            val meta = listOfNotNull(
-                item.releaseYear?.toString(),
-                item.contentType.label,
-                item.rating?.takeIf { it > 0.0 }?.let { String.format(java.util.Locale.US, "%.1f", it) },
-            ).joinToString("  \u2022  ")
-            if (meta.isNotBlank()) {
+            if (metaLine.isNotEmpty()) {
                 Text(
-                    text = meta,
-                    color = Color.White.copy(alpha = 0.78f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    text = metaLine,
+                    color = Color.White.copy(alpha = 0.84f),
+                    fontSize = if (isTv) 13.sp else 12.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            item.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                Text(
+                    text = desc.trim(),
+                    color = Color.White.copy(alpha = 0.76f),
+                    fontSize = if (isTv) 13.sp else 12.sp,
+                    lineHeight = if (isTv) 18.sp else 16.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                modifier = Modifier.padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                var playFocused by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier
+                        .height(if (isTv) 42.dp else 38.dp)
+                        .onFocusChanged { playFocused = it.isFocused }
+                        .tvFocusEffect(focused = playFocused, cornerRadius = 21.dp, focusedScale = 1.04f, ringWidth = 0.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White)
+                        .tvClickable { onPlay(item) }
+                        .padding(horizontal = if (isTv) 22.dp else 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.Black,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Text(
+                        text = "Play",
+                        color = Color.Black,
+                        fontSize = if (isTv) 14.sp else 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                UniversalIconButton(
+                    icon = Icons.Filled.Info,
+                    contentDescription = "Details",
+                    onClick = { onSelectDetails(item) },
                 )
             }
         }
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = if (isTv) 22.dp else 16.dp, bottom = if (isTv) 16.dp else 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            uniqueItems.indices.forEach { i ->
-                Box(
-                    modifier = Modifier
-                        .width(if (i == safeIndex) 18.dp else 6.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (i == safeIndex) Color.White else Color.White.copy(alpha = 0.38f)),
-                )
+        if (uniqueItems.size > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (isTv) 12.dp else 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                uniqueItems.indices.forEach { i ->
+                    Box(
+                        modifier = Modifier
+                            .size(width = if (i == safeIndex) 16.dp else 6.dp, height = 5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(if (i == safeIndex) Color.White else Color.White.copy(alpha = 0.36f)),
+                    )
+                }
             }
         }
     }
@@ -504,7 +578,9 @@ internal fun CategoriesShelf(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (isTv) 74.dp else 16.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -537,7 +613,12 @@ internal fun CategoriesShelf(
                 .fillMaxWidth()
                 .focusRestorer(),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 12.dp else 10.dp),
-            contentPadding = PaddingValues(horizontal = if (isTv) 8.dp else 2.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(
+                start = if (isTv) 74.dp else 16.dp,
+                end = if (isTv) 20.dp else 16.dp,
+                top = 6.dp,
+                bottom = 6.dp,
+            ),
         ) {
             items(
                 items = genres,
@@ -766,12 +847,18 @@ internal fun ContinueWatchingRow(
         Text(
             text = "Continue Watching",
             style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
+            modifier = Modifier.padding(horizontal = if (isTv) 74.dp else 16.dp),
         )
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRestorer(),
-            contentPadding = PaddingValues(horizontal = if (isTv) 10.dp else 2.dp, vertical = if (isTv) 12.dp else 4.dp),
+            contentPadding = PaddingValues(
+                start = if (isTv) 74.dp else 16.dp,
+                end = if (isTv) 20.dp else 16.dp,
+                top = if (isTv) 10.dp else 4.dp,
+                bottom = if (isTv) 10.dp else 4.dp,
+            ),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 12.dp),
         ) {
             items(items, key = { it.mediaKey }) { progress ->
@@ -802,6 +889,14 @@ private fun ContinueWatchingCard(
         0.15f
     }
 
+    val restCwBrush = remember {
+        Brush.verticalGradient(listOf(Color(0xFF282830), Color(0xFF17171C)))
+    }
+    val focusedCwBrush = remember {
+        Brush.verticalGradient(listOf(Color(0xFF3A3A44), Color(0xFF22222A)))
+    }
+    val cardShape = RoundedCornerShape(18.dp)
+
     Column(
         modifier = modifier
             .width(if (isTv) 250.dp else 210.dp)
@@ -809,18 +904,15 @@ private fun ContinueWatchingCard(
             .tvFocusEffect(
                 focused = isFocused,
                 cornerRadius = 18.dp,
-                focusedScale = 1.06f,
+                focusedScale = 1.045f,
                 ringWidth = 1.5.dp,
             )
-            .clip(RoundedCornerShape(18.dp))
-            .background(
-                Brush.verticalGradient(
-                    if (isFocused) {
-                        listOf(Color(0xFF3A3A42), Color(0xFF232329))
-                    } else {
-                        listOf(Color(0xFF2B2B32), Color(0xFF1B1B20))
-                    },
-                ),
+            .clip(cardShape)
+            .background(if (isFocused) focusedCwBrush else restCwBrush)
+            .border(
+                width = 1.dp,
+                color = Color.White.copy(alpha = if (isFocused) 0.34f else 0.09f),
+                shape = cardShape,
             )
             .tvClickable(onClick = onResume)
             .padding(if (isTv) 16.dp else 14.dp),
@@ -943,12 +1035,18 @@ internal fun NativePosterCarousel(
         Text(
             text = title,
             style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
+            modifier = Modifier.padding(horizontal = if (isTv) 74.dp else 16.dp),
         )
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRestorer(),
-            contentPadding = PaddingValues(horizontal = if (isTv) 10.dp else 2.dp, vertical = if (isTv) 12.dp else 4.dp),
+            contentPadding = PaddingValues(
+                start = if (isTv) 74.dp else 16.dp,
+                end = if (isTv) 20.dp else 16.dp,
+                top = if (isTv) 10.dp else 4.dp,
+                bottom = if (isTv) 10.dp else 4.dp,
+            ),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 12.dp),
         ) {
             itemsIndexed(
@@ -1021,7 +1119,7 @@ internal fun NativePosterCard(
             .tvClickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Artwork-only GPU focus scale + lift; text below stays sharp and aligned.
+        // Artwork-only GPU focus scale + subtle glass rim so dark posters stand out cleanly against black.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1030,10 +1128,11 @@ internal fun NativePosterCard(
                     focused = isFocused,
                     cornerRadius = 14.dp,
                     focusedScale = 1.045f,
-                    ringWidth = 2.5.dp,
+                    ringWidth = 2.dp,
                 )
                 .clip(RoundedCornerShape(14.dp))
-                .background(StreamFlowColors.SurfaceVariant),
+                .background(StreamFlowColors.SurfaceVariant)
+                .border(1.dp, Color.White.copy(alpha = if (isFocused) 0.0f else 0.08f), RoundedCornerShape(14.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -1075,42 +1174,59 @@ internal fun NativePosterCard(
                     )
                 }
             }
-        }
-        if (rankNumber != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                modifier = Modifier.padding(horizontal = 2.dp),
-            ) {
+            // Apple TV-style ranked poster (matches reference 3.jpg): bold translucent rank numeral top-left
+            // and title/genre softly grounded inside the card over a bottom gradient fade.
+            if (rankNumber != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.32f),
+                                0.32f to Color.Transparent,
+                                0.60f to Color.Transparent,
+                                1f to Color.Black.copy(alpha = 0.86f),
+                            ),
+                        ),
+                )
                 Text(
                     text = "$rankNumber",
-                    color = Color.White.copy(alpha = 0.42f),
-                    fontSize = 24.sp,
+                    color = Color.White.copy(alpha = 0.86f),
+                    fontSize = 36.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    lineHeight = 24.sp,
+                    lineHeight = 36.sp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 8.dp, top = 4.dp),
                 )
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     Text(
                         text = content.title,
                         color = Color.White,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = meta,
-                        color = StreamFlowColors.Muted,
-                        fontSize = 11.sp,
+                        text = content.genres.firstOrNull() ?: content.contentType.label,
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-        } else {
+        }
+        if (rankNumber == null) {
             Column(
                 modifier = Modifier.padding(horizontal = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(1.dp),

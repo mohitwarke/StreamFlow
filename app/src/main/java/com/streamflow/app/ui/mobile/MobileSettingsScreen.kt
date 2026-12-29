@@ -64,6 +64,7 @@ fun MobileSettingsScreen(
     onRequestClearCache: () -> Unit,
     onRequestClearCookies: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenHistory: (() -> Unit)? = null,
     isCheckingUpdate: Boolean = false,
     hasUpdateAvailable: Boolean = false,
     updateDownloadState: AppUpdateDownloadState = AppUpdateDownloadState.Idle,
@@ -301,6 +302,15 @@ fun MobileSettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 MobileSettingsHeader("Privacy & Storage")
                 MobileSettingsGroup {
+                    if (onOpenHistory != null) {
+                        MobileSettingsActionRow(
+                            title = "Browsing History",
+                            subtitle = "View or reopen $historyCount recently visited page(s)",
+                            trailingText = "Open",
+                            onClick = onOpenHistory,
+                        )
+                        MobileSettingsDivider()
+                    }
                     MobileSettingsActionRow(
                         title = "Clear Browsing History",
                         subtitle = "$historyCount history item(s) stored locally",
