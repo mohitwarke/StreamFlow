@@ -1,5 +1,6 @@
 package com.streamflow.app.ui.sources
 
+import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -38,6 +41,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +51,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,9 +76,24 @@ import com.streamflow.app.integrations.plugins.PluginRepositoryState
 import com.streamflow.app.integrations.scrapers.ScraperProviderInfo
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
+import com.streamflow.app.ui.discover.DiscoverFilterPill
+import com.streamflow.app.ui.discover.stepCarouselFocus
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
 import kotlinx.coroutines.launch
+
+private enum class SourcesCategory(val label: String) {
+    OVERVIEW("Overview"),
+    DEBRID("Debrid"),
+    SCRAPERS("Scrapers"),
+    PLUGINS("Plugins"),
+    ADDONS("Addons"),
+    M3U("M3U"),
+}
+
+private val SourcesCardShape = RoundedCornerShape(18.dp)
+private val SourcesCardBg = Color.White.copy(alpha = 0.065f)
+private val SourcesCardBorder = Color.White.copy(alpha = 0.08f)
 
 @Composable
 fun SourcesHubScreen(
@@ -116,23 +138,37 @@ fun SourcesHubScreen(
     var showAddM3uDialog by remember { mutableStateOf(false) }
     var showAddPluginDialog by remember { mutableStateOf(false) }
     var debridDialogProviderId by remember { mutableStateOf<String?>(null) }
+    var selectedCategoryName by rememberSaveable { mutableStateOf(SourcesCategory.OVERVIEW.name) }
+    val selectedCategory = SourcesCategory.entries.find { it.name == selectedCategoryName }
+        ?: SourcesCategory.OVERVIEW
     val probeResults = remember { mutableStateMapOf<String, AddonProbeResult>() }
     val probingIds = remember { mutableStateMapOf<String, Boolean>() }
+
+    val isTv = formFactor == DeviceFormFactor.TV
+    val tabListState = rememberLazyListState()
+    val headerListState = rememberLazyListState()
+    val tabRequesters = remember { List(SourcesCategory.entries.size) { FocusRequester() } }
+    val headerRequesters = remember { List(4) { FocusRequester() } }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            horizontal = if (formFactor == DeviceFormFactor.TV) 28.dp else 16.dp,
-            vertical = if (formFactor == DeviceFormFactor.TV) 20.dp else 14.dp,
+            start = if (isTv) 4.dp else 16.dp,
+            end = if (isTv) 4.dp else 16.dp,
+            top = if (isTv) 2.dp else 14.dp,
+            bottom = if (isTv) 40.dp else 28.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(key = "sources-header") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "Sources",
-                        style = if (formFactor == DeviceFormFactor.TV) {
+                        style = if (isTv) {
                             StreamFlowType.screenTitle
                         } else {
                             StreamFlowType.screenTitleMobile
@@ -145,45 +181,160 @@ fun SourcesHubScreen(
                     )
                 }
                 LazyRow(
+                    state = headerListState,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    item {
+                    item(key = "hdr-add-addon") {
                         UniversalActionButton(
                             label = "Add Addon",
                             icon = Icons.Filled.Extension,
                             isPrimary = true,
                             onClick = { showAddAddonDialog = true },
+                            modifier = Modifier
+                                .focusRequester(headerRequesters[0])
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (ev.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> false
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            stepCarouselFocus(scope, headerListState, 1) { headerRequesters[it] }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                },
                         )
                     }
-                    item {
+                    item(key = "hdr-add-m3u") {
                         UniversalActionButton(
                             label = "Add M3U",
                             icon = Icons.Filled.Add,
                             onClick = { showAddM3uDialog = true },
+                            modifier = Modifier
+                                .focusRequester(headerRequesters[1])
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (ev.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            stepCarouselFocus(scope, headerListState, 0) { headerRequesters[it] }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            stepCarouselFocus(scope, headerListState, 2) { headerRequesters[it] }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                },
                         )
                     }
-                    item {
+                    item(key = "hdr-add-plugin") {
                         UniversalActionButton(
                             label = "Add Plugin Repo",
                             icon = Icons.Filled.Extension,
                             onClick = { showAddPluginDialog = true },
+                            modifier = Modifier
+                                .focusRequester(headerRequesters[2])
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (ev.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            stepCarouselFocus(scope, headerListState, 1) { headerRequesters[it] }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            stepCarouselFocus(scope, headerListState, 3) { headerRequesters[it] }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                },
                         )
                     }
-                    item {
+                    item(key = "hdr-refresh") {
                         UniversalIconButton(
                             icon = Icons.Filled.Refresh,
                             contentDescription = "Refresh all sources",
                             onClick = onRefreshCatalog,
+                            modifier = Modifier
+                                .focusRequester(headerRequesters[3])
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (ev.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            stepCarouselFocus(scope, headerListState, 2) { headerRequesters[it] }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                        else -> false
+                                    }
+                                },
                         )
                     }
                 }
             }
         }
 
+        // Categorized Apple TV filter tabs (mirrors Settings/Websites) with explicit Left/Right navigation
+        item(key = "sources-category-tabs") {
+            LazyRow(
+                state = tabListState,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                itemsIndexed(
+                    items = SourcesCategory.entries,
+                    key = { _, it -> it.name },
+                ) { idx, category ->
+                    val label = when (category) {
+                        SourcesCategory.OVERVIEW -> category.label
+                        SourcesCategory.DEBRID -> "${category.label} ($configuredDebridCount)"
+                        SourcesCategory.SCRAPERS -> "${category.label} ($activeScraperCount)"
+                        SourcesCategory.PLUGINS -> "${category.label} (${pluginState.repositories.size})"
+                        SourcesCategory.ADDONS -> "${category.label} (${addons.size})"
+                        SourcesCategory.M3U -> "${category.label} (${m3uPlaylists.size})"
+                    }
+                    DiscoverFilterPill(
+                        label = label,
+                        selected = selectedCategory == category,
+                        onClick = { selectedCategoryName = category.name },
+                        modifier = Modifier
+                            .focusRequester(tabRequesters[idx])
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (ev.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        if (idx > 0) {
+                                            stepCarouselFocus(scope, tabListState, idx - 1) { tabRequesters[it] }
+                                            true
+                                        } else {
+                                            // Only leftmost tab opens the sidebar
+                                            false
+                                        }
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        if (idx < SourcesCategory.entries.lastIndex) {
+                                            stepCarouselFocus(scope, tabListState, idx + 1) { tabRequesters[it] }
+                                        }
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            },
+                    )
+                }
+            }
+        }
+
         // Built-in Provider Status Section
-        item(key = "built-in-section") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (selectedCategory == SourcesCategory.OVERVIEW) item(key = "built-in-section") {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = "Built-in Providers",
                     color = Color.White,
@@ -247,8 +398,12 @@ fun SourcesHubScreen(
         }
 
         // Debrid Provider Management
+        if (selectedCategory == SourcesCategory.DEBRID) {
         item(key = "debrid-header") {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
                 Text(
                     text = "Debrid Services ($configuredDebridCount connected)",
                     color = Color.White,
@@ -274,11 +429,15 @@ fun SourcesHubScreen(
                 onSelectPreferred = { onSelectPreferredDebrid(provider.id) },
             )
         }
+        }
 
         // Native Cloud Scraper Provider Management
-        if (scraperProviders.isNotEmpty()) {
+        if (selectedCategory == SourcesCategory.SCRAPERS && scraperProviders.isNotEmpty()) {
             item(key = "scrapers-header") {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
                     Text(
                         text = "Native Cloud Scrapers ($activeScraperCount active)",
                         color = Color.White,
@@ -303,8 +462,12 @@ fun SourcesHubScreen(
         }
 
         // Plugin Repository & Community Plugin Management
+        if (selectedCategory == SourcesCategory.PLUGINS) {
         item(key = "plugins-header") {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
                 Text(
                     text = "Plugin Repositories (${pluginState.repositories.size})",
                     color = Color.White,
@@ -325,13 +488,10 @@ fun SourcesHubScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
-                            ),
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 4.dp)
+                        .clip(SourcesCardShape)
+                        .background(SourcesCardBg)
+                        .border(1.dp, SourcesCardBorder, SourcesCardShape)
                         .padding(18.dp),
                 ) {
                     Text(
@@ -355,8 +515,10 @@ fun SourcesHubScreen(
                 )
             }
         }
+        }
 
         // Stremio-Compatible Addons Section
+        if (selectedCategory == SourcesCategory.ADDONS) {
         item(key = "addons-header") {
             Text(
                 text = "Stremio-Compatible Addons (${addons.size})",
@@ -364,6 +526,7 @@ fun SourcesHubScreen(
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.2).sp,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
 
@@ -372,13 +535,10 @@ fun SourcesHubScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
-                            ),
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 4.dp)
+                        .clip(SourcesCardShape)
+                        .background(SourcesCardBg)
+                        .border(1.dp, SourcesCardBorder, SourcesCardShape)
                         .padding(18.dp),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -421,8 +581,10 @@ fun SourcesHubScreen(
                 )
             }
         }
+        }
 
         // M3U Playlists Section
+        if (selectedCategory == SourcesCategory.M3U) {
         item(key = "m3u-header") {
             Text(
                 text = "M3U Playlists (${m3uPlaylists.size})",
@@ -430,6 +592,7 @@ fun SourcesHubScreen(
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.2).sp,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
 
@@ -438,13 +601,10 @@ fun SourcesHubScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
-                            ),
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 4.dp)
+                        .clip(SourcesCardShape)
+                        .background(SourcesCardBg)
+                        .border(1.dp, SourcesCardBorder, SourcesCardShape)
                         .padding(18.dp),
                 ) {
                     Text(
@@ -466,6 +626,7 @@ fun SourcesHubScreen(
                     onRemove = { onDeleteNativeSource(playlist) },
                 )
             }
+        }
         }
     }
 
@@ -537,17 +698,16 @@ private fun PluginRepositoryCard(
     onRemove: () -> Unit,
     onTogglePlugin: (String, Boolean) -> Unit,
 ) {
+    val refreshReq = remember(repository.url) { FocusRequester() }
+    val removeReq = remember(repository.url) { FocusRequester() }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
-                ),
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
-            .padding(14.dp),
+            .padding(horizontal = 4.dp)
+            .clip(SourcesCardShape)
+            .background(SourcesCardBg)
+            .border(1.dp, SourcesCardBorder, SourcesCardShape)
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
@@ -597,11 +757,36 @@ private fun PluginRepositoryCard(
                 icon = Icons.Filled.Refresh,
                 contentDescription = "Refresh plugin repository",
                 onClick = onRefresh,
+                modifier = Modifier
+                    .focusRequester(refreshReq)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.nativeKeyEvent.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                runCatching { removeReq.requestFocus() }
+                                true
+                            }
+                            else -> false
+                        }
+                    },
             )
             UniversalActionButton(
                 label = "Remove",
                 icon = Icons.Filled.Delete,
                 onClick = onRemove,
+                modifier = Modifier
+                    .focusRequester(removeReq)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.nativeKeyEvent.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                runCatching { refreshReq.requestFocus() }
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                            else -> false
+                        }
+                    },
             )
         }
         plugins.forEach { plugin ->
@@ -754,17 +939,17 @@ private fun DebridProviderCard(
     onClearKey: () -> Unit,
     onSelectPreferred: () -> Unit,
 ) {
+    val keyBtnReq = remember(provider.id) { FocusRequester() }
+    val clearBtnReq = remember(provider.id) { FocusRequester() }
+    val preferredBtnReq = remember(provider.id) { FocusRequester() }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
-                ),
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
-            .padding(14.dp),
+            .padding(horizontal = 4.dp)
+            .clip(SourcesCardShape)
+            .background(SourcesCardBg)
+            .border(1.dp, SourcesCardBorder, SourcesCardShape)
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
@@ -810,27 +995,73 @@ private fun DebridProviderCard(
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             UniversalActionButton(
                 label = if (isConfigured) "Update Key" else "Add Key",
                 icon = Icons.Filled.Key,
                 isPrimary = !isConfigured,
                 onClick = onOpenKey,
+                modifier = Modifier
+                    .focusRequester(keyBtnReq)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.nativeKeyEvent.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                when {
+                                    isConfigured -> runCatching { clearBtnReq.requestFocus() }
+                                }
+                                true
+                            }
+                            else -> false
+                        }
+                    },
             )
             if (isConfigured) {
                 UniversalActionButton(
                     label = "Clear",
                     icon = Icons.Filled.Delete,
                     onClick = onClearKey,
+                    modifier = Modifier
+                        .focusRequester(clearBtnReq)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (ev.nativeKeyEvent.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    runCatching { keyBtnReq.requestFocus() }
+                                    true
+                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    if (!isPreferred) runCatching { preferredBtnReq.requestFocus() }
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
                 )
             }
-        }
-        if (isConfigured && !isPreferred) {
-            UniversalActionButton(
-                label = "Use as Preferred",
-                icon = Icons.Filled.CheckCircle,
-                onClick = onSelectPreferred,
-            )
+            if (isConfigured && !isPreferred) {
+                UniversalActionButton(
+                    label = "Use as Preferred",
+                    icon = Icons.Filled.CheckCircle,
+                    onClick = onSelectPreferred,
+                    modifier = Modifier
+                        .focusRequester(preferredBtnReq)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (ev.nativeKeyEvent.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    runCatching { clearBtnReq.requestFocus() }
+                                    true
+                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                else -> false
+                            }
+                        },
+                )
+            }
         }
     }
 }
@@ -936,14 +1167,11 @@ private fun ScraperProviderCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
-                ),
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
-            .padding(14.dp),
+            .padding(horizontal = 4.dp)
+            .clip(SourcesCardShape)
+            .background(SourcesCardBg)
+            .border(1.dp, SourcesCardBorder, SourcesCardShape)
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
@@ -1041,16 +1269,15 @@ private fun InstalledSourceCard(
     onTest: (() -> Unit)?,
     onRemove: () -> Unit,
 ) {
+    val testBtnReq = remember(source.id) { FocusRequester() }
+    val removeBtnReq = remember(source.id) { FocusRequester() }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.085f), Color.White.copy(alpha = 0.04f)),
-                ),
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 4.dp)
+            .clip(SourcesCardShape)
+            .background(SourcesCardBg)
+            .border(1.dp, SourcesCardBorder, SourcesCardShape)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1111,12 +1338,41 @@ private fun InstalledSourceCard(
                     label = if (isTesting) "Testing…" else "Test",
                     icon = Icons.Filled.Refresh,
                     onClick = { if (!isTesting) onTest() },
+                    modifier = Modifier
+                        .focusRequester(testBtnReq)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (ev.nativeKeyEvent.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    runCatching { removeBtnReq.requestFocus() }
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
                 )
             }
             UniversalActionButton(
                 label = "Remove",
                 icon = Icons.Filled.Delete,
                 onClick = onRemove,
+                modifier = Modifier
+                    .focusRequester(removeBtnReq)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.nativeKeyEvent.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                if (onTest != null) {
+                                    runCatching { testBtnReq.requestFocus() }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                            else -> false
+                        }
+                    },
             )
         }
     }

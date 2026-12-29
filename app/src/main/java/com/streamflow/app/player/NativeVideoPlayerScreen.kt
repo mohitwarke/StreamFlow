@@ -2,6 +2,7 @@ package com.streamflow.app.player
 
 import android.app.Activity
 import android.content.Context
+import android.media.AudioManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.view.KeyEvent
@@ -10,7 +11,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -130,6 +131,9 @@ import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.theme.StreamFlowColors
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -156,6 +160,7 @@ private class PlayerProgressState(initialPositionMs: Long) {
     var durationMs by mutableLongStateOf(0L)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NativeVideoPlayerScreen(
     title: String,
@@ -262,6 +267,16 @@ fun NativeVideoPlayerScreen(
 
     val surfaceFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
+    val isTv = formFactor == DeviceFormFactor.TV
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    var brightnessLevel by remember {
+        mutableFloatStateOf(
+            activity?.window?.attributes?.screenBrightness?.takeIf { it in 0f..1f } ?: 0.55f,
+        )
+    }
+    var volumeDragFraction by remember { mutableFloatStateOf(0f) }
 
     DisposableEffect(activeStream.url, lifecycleOwner) {
         val created: NativePlaybackController = Media3PlaybackController(
@@ -488,6 +503,37 @@ fun NativeVideoPlayerScreen(
                     },
                 )
             }
+            .pointerInput(controlsLocked, isTv) {
+                if (isTv || controlsLocked) return@pointerInput
+                var isBrightnessSide = true
+                detectVerticalDragGestures(
+                    onDragStart = { offset ->
+                        isBrightnessSide = offset.x < size.width / 2f
+                        if (!isBrightnessSide && audioManager != null) {
+                            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            volumeDragFraction = curVol.toFloat() / maxVol.toFloat()
+                        }
+                    },
+                    onVerticalDrag = { _, dragAmount ->
+                        val delta = -dragAmount / (size.height.toFloat().coerceAtLeast(1f) * 0.72f)
+                        if (isBrightnessSide) {
+                            val win = activity?.window ?: return@detectVerticalDragGestures
+                            brightnessLevel = (brightnessLevel + delta).coerceIn(0.05f, 1f)
+                            val attrs = win.attributes
+                            attrs.screenBrightness = brightnessLevel
+                            win.attributes = attrs
+                            seekHudText = "Brightness ${(brightnessLevel * 100f).toInt()}%"
+                        } else if (audioManager != null) {
+                            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                            volumeDragFraction = (volumeDragFraction + delta).coerceIn(0f, 1f)
+                            val targetVol = (volumeDragFraction * maxVol).toInt().coerceIn(0, maxVol)
+                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                            seekHudText = "Volume ${(volumeDragFraction * 100f).toInt()}%"
+                        }
+                    },
+                )
+            }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || activeTrackDialog != null) {
                     return@onPreviewKeyEvent false
@@ -558,12 +604,21 @@ fun NativeVideoPlayerScreen(
         }
 
         if (isBuffering && errorMessage == null) {
-            CircularProgressIndicator(
-                color = StreamFlowColors.Primary,
+            Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(48.dp),
-            )
+                    .size(64.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), androidx.compose.foundation.shape.CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
         }
 
         seekHudText?.let { hud ->
@@ -767,6 +822,8 @@ fun NativeVideoPlayerScreen(
                                 icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 contentDescription = if (isPlaying) "Pause" else "Play",
                                 isPrimary = true,
+                                size = if (isTv) 56.dp else 52.dp,
+                                iconSize = if (isTv) 28.dp else 26.dp,
                                 onClick = { togglePlayPause() },
                                 modifier = Modifier.focusRequester(playPauseFocusRequester),
                             )
@@ -782,20 +839,16 @@ fun NativeVideoPlayerScreen(
                             )
                         }
 
-                        // Row 2: Player option pills (Quality & Sources combined, Audio, CC, Speed, Aspect, Next Server, External)
+                        // Row 2: Player option pills (concise Apple TV glass bar)
                         LazyRow(
                             modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         ) {
                             item(key = "opt-quality-sources") {
-                                val sourcesCountTag = if (candidates.isNotEmpty()) {
-                                    " • ${activeCandidate?.sourceName ?: "${candidates.size} Sources"}"
-                                } else {
-                                    ""
-                                }
+                                val badge = if (candidates.size > 1) "$selectedQualityLabel • ${candidates.size}" else selectedQualityLabel
                                 UniversalActionButton(
-                                    label = "Quality: $selectedQualityLabel$sourcesCountTag",
+                                    label = "Quality: $badge",
                                     icon = Icons.Filled.HighQuality,
                                     onClick = { activeTrackDialog = TrackDialogType.QUALITY_AND_SOURCES },
                                 )
@@ -853,6 +906,21 @@ fun NativeVideoPlayerScreen(
                                     label = "External",
                                     icon = Icons.AutoMirrored.Filled.OpenInNew,
                                     onClick = { openExternalPicker() },
+                                )
+                            }
+                        }
+                        if (isTv) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Text(
+                                    text = "OK Play/Pause  •  ◄► Seek 10s  •  ▲▼ Controls  •  Back Hide",
+                                    color = Color.White.copy(alpha = 0.44f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
                                 )
                             }
                         }
@@ -916,17 +984,19 @@ fun NativeVideoPlayerScreen(
             ) {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 520.dp)
-                        .background(StreamFlowColors.Surface, RoundedCornerShape(16.dp))
+                        .widthIn(min = 340.dp, max = 680.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF18181E).copy(alpha = 0.97f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
                         .padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
                         text = "Native Player Could Not Open Stream",
-                        color = StreamFlowColors.OnBackground,
+                        color = Color.White,
                         fontSize = 19.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = errorMessage,
@@ -940,87 +1010,71 @@ fun NativeVideoPlayerScreen(
                             fontSize = 12.sp,
                         )
                     }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 4.dp),
+                    ) {
                         when {
                             unsupportedFormat && preferredExternalPlayer != null -> {
-                                item {
-                                    UniversalActionButton(
-                                        label = "Open in ${preferredExternalLabel ?: "VLC"}",
-                                        icon = Icons.AutoMirrored.Filled.OpenInNew,
-                                        isPrimary = true,
-                                        onClick = { launchExternal(preferredExternalPlayer) },
-                                    )
-                                }
-                                item {
-                                    UniversalActionButton(
-                                        label = "Retry",
-                                        onClick = { controller?.retry() },
-                                    )
-                                }
+                                UniversalActionButton(
+                                    label = "Open in ${preferredExternalLabel ?: "VLC"}",
+                                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                    isPrimary = true,
+                                    onClick = { launchExternal(preferredExternalPlayer) },
+                                )
+                                UniversalActionButton(
+                                    label = "Retry",
+                                    onClick = { controller?.retry() },
+                                )
                             }
                             unsupportedFormat -> {
-                                item {
-                                    UniversalActionButton(
-                                        label = "Choose External App",
-                                        icon = Icons.AutoMirrored.Filled.OpenInNew,
-                                        isPrimary = true,
-                                        onClick = { openExternalPicker() },
-                                    )
-                                }
-                                item {
-                                    UniversalActionButton(
-                                        label = "Retry",
-                                        onClick = { controller?.retry() },
-                                    )
-                                }
+                                UniversalActionButton(
+                                    label = "Choose External App",
+                                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                    isPrimary = true,
+                                    onClick = { openExternalPicker() },
+                                )
+                                UniversalActionButton(
+                                    label = "Retry",
+                                    onClick = { controller?.retry() },
+                                )
                             }
                             else -> {
-                                item {
-                                    UniversalActionButton(
-                                        label = "Retry",
-                                        isPrimary = true,
-                                        onClick = { controller?.retry() },
-                                    )
-                                }
+                                UniversalActionButton(
+                                    label = "Retry",
+                                    isPrimary = true,
+                                    onClick = { controller?.retry() },
+                                )
                             }
                         }
                         if (candidates.size > 1) {
-                            item {
-                                UniversalActionButton(
-                                    label = "Switch Source (${candidates.size})",
-                                    onClick = { activeTrackDialog = TrackDialogType.QUALITY_AND_SOURCES },
-                                )
-                            }
-                        }
-                        if (onFallbackToWebPlayer != null) {
-                            item {
-                                UniversalActionButton(
-                                    label = "Use Web Player",
-                                    onClick = onFallbackToWebPlayer,
-                                )
-                            }
-                        }
-                        if (unsupportedFormat && preferredExternalPlayer != null) {
-                            item {
-                                UniversalActionButton(
-                                    label = "Other App",
-                                    onClick = { openExternalPicker() },
-                                )
-                            }
-                        } else if (!unsupportedFormat) {
-                            item {
-                                UniversalActionButton(
-                                    label = "External App",
-                                    onClick = { openExternalPicker() },
-                                )
-                            }
-                        }
-                        item {
                             UniversalActionButton(
-                                label = "Back to Site",
-                                onClick = onClose,
+                                label = "Switch Source (${candidates.size})",
+                                onClick = { activeTrackDialog = TrackDialogType.QUALITY_AND_SOURCES },
                             )
                         }
+                        if (onFallbackToWebPlayer != null) {
+                            UniversalActionButton(
+                                label = "Use Web Player",
+                                onClick = onFallbackToWebPlayer,
+                            )
+                        }
+                        if (unsupportedFormat && preferredExternalPlayer != null) {
+                            UniversalActionButton(
+                                label = "Other App",
+                                onClick = { openExternalPicker() },
+                            )
+                        } else if (!unsupportedFormat) {
+                            UniversalActionButton(
+                                label = "External App",
+                                onClick = { openExternalPicker() },
+                            )
+                        }
+                        UniversalActionButton(
+                            label = "Back to Site",
+                            onClick = onClose,
+                        )
                     }
                 }
             }
@@ -1285,25 +1339,13 @@ private fun PlayerSourceOptionRow(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color(0xFFF2F2F7)
-            isSelected -> Color.White.copy(alpha = 0.16f)
-            else -> Color.White.copy(alpha = 0.06f)
-        },
-        animationSpec = tween(150),
-        label = "playerSourceBg",
-    )
-    val titleColor by animateColorAsState(
-        targetValue = if (isFocused) Color.Black else Color.White,
-        animationSpec = tween(150),
-        label = "playerSourceTitle",
-    )
-    val subColor by animateColorAsState(
-        targetValue = if (isFocused) Color.Black.copy(alpha = 0.65f) else StreamFlowColors.Muted,
-        animationSpec = tween(150),
-        label = "playerSourceSub",
-    )
+    val bgColor = when {
+        isFocused -> Color.White
+        isSelected -> Color.White.copy(alpha = 0.16f)
+        else -> Color.White.copy(alpha = 0.06f)
+    }
+    val titleColor = if (isFocused) Color.Black else Color.White
+    val subColor = if (isFocused) Color.Black.copy(alpha = 0.65f) else StreamFlowColors.Muted
 
     val tags = remember(candidate) { StreamScoring.capabilityTags(candidate) }
     val isVerified = SourceHealthProbe.isKnownHealthy(candidate.url)
@@ -1432,6 +1474,7 @@ private fun TrackPickerDialog(
         runCatching { firstFocus.requestFocus() }
     }
 
+    val panelShape = RoundedCornerShape(22.dp)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1440,16 +1483,18 @@ private fun TrackPickerDialog(
             modifier = Modifier
                 .widthIn(min = 300.dp, max = 440.dp)
                 .padding(horizontal = 16.dp)
-                .background(StreamFlowColors.Surface, RoundedCornerShape(16.dp))
+                .clip(panelShape)
+                .background(Color(0xFF18181E).copy(alpha = 0.97f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), panelShape)
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = title,
-                color = StreamFlowColors.OnBackground,
+                color = Color.White,
                 fontSize = 19.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
             )
             items.forEachIndexed { index, item ->
                 UniversalDialogRow(
@@ -1543,6 +1588,14 @@ private fun PlayerTimelineSection(
         scrubFraction = scrubFraction,
     )
     val durationMs = progress.durationMs
+    val endClockText = remember(durationMs > 0L, timeline.remainingMs / 60_000L) {
+        if (durationMs > 0L) {
+            SimpleDateFormat("h:mm a", Locale.getDefault())
+                .format(Date(System.currentTimeMillis() + timeline.remainingMs))
+        } else {
+            null
+        }
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1555,8 +1608,8 @@ private fun PlayerTimelineSection(
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            text = if (durationMs > 0L) {
-                "-${formatMs(timeline.remainingMs)}  •  ${formatMs(durationMs)}"
+            text = if (endClockText != null) {
+                "-${formatMs(timeline.remainingMs)}  •  Ends $endClockText  •  ${formatMs(durationMs)}"
             } else {
                 "LIVE"
             },
@@ -1566,9 +1619,11 @@ private fun PlayerTimelineSection(
         )
     }
 
-    // Buffered track layer + Apple TV white scrubber
+    // Buffered track layer + Apple TV white scrubber (clean full track when duration is live/unknown)
     Box(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(24.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
@@ -1585,29 +1640,26 @@ private fun PlayerTimelineSection(
                     .background(Color.White.copy(alpha = 0.34f)),
             )
         }
-        Slider(
-            value = timeline.sliderFraction,
-            onValueChange = { fraction ->
-                if (durationMs > 0L) {
-                    onScrub(fraction)
-                }
-            },
-            onValueChangeFinished = {
-                val currentDuration = progress.durationMs
-                onScrubFinished(
-                    if (currentDuration > 0L) (scrubFraction * currentDuration).toLong() else null,
-                )
-            },
-            enabled = durationMs > 0L,
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = Color.White,
-                inactiveTrackColor = Color.Transparent,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .focusProperties { canFocus = !isTv },
-        )
+        if (durationMs > 0L) {
+            Slider(
+                value = timeline.sliderFraction,
+                onValueChange = { fraction -> onScrub(fraction) },
+                onValueChangeFinished = {
+                    val currentDuration = progress.durationMs
+                    onScrubFinished(
+                        if (currentDuration > 0L) (scrubFraction * currentDuration).toLong() else null,
+                    )
+                },
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = Color.White,
+                    inactiveTrackColor = Color.Transparent,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusProperties { canFocus = !isTv },
+            )
+        }
     }
 }
 

@@ -20,7 +20,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -70,6 +72,7 @@ import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.discover.DiscoverFilterPill
 import com.streamflow.app.ui.discover.NativePosterCard
 import com.streamflow.app.ui.discover.SearchSuggestionsPanel
+import com.streamflow.app.ui.discover.stepCarouselFocus
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
 import kotlinx.coroutines.CancellationException
@@ -118,6 +121,12 @@ fun SearchScreen(
     var isSearching by remember { mutableStateOf(false) }
     val searchFieldFocus = remember { FocusRequester() }
     val firstFilterFocus = remember { FocusRequester() }
+    val filterRequesters = remember { List(SearchTypeFilter.entries.size) { FocusRequester() } }
+    val suggestionRequesters = remember { List(QuickSearchSuggestions.size) { FocusRequester() } }
+    val suggestionListState = rememberLazyListState()
+    val historyListState = rememberLazyListState()
+    val historyRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val rowScope = rememberCoroutineScope()
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
@@ -313,21 +322,40 @@ fun SearchScreen(
                     .fillMaxWidth()
                     .focusRestorer(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = if (isTv) 4.dp else 0.dp, vertical = 2.dp),
+                contentPadding = PaddingValues(horizontal = if (isTv) 10.dp else 4.dp, vertical = 6.dp),
             ) {
-                items(
+                itemsIndexed(
                     items = SearchTypeFilter.entries,
-                    key = { it.name },
-                ) { filter ->
+                    key = { _, it -> it.name },
+                ) { idx, filter ->
+                    val req = if (idx == 0) firstFilterFocus else filterRequesters[idx]
                     DiscoverFilterPill(
                         label = filter.label,
                         selected = selectedFilter == filter,
                         onClick = { selectedFilterName = filter.name },
-                        modifier = if (filter == SearchTypeFilter.ALL) {
-                            Modifier.focusRequester(firstFilterFocus)
-                        } else {
-                            Modifier
-                        },
+                        modifier = Modifier
+                            .focusRequester(req)
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (ev.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        if (idx > 0) {
+                                            val prev = if (idx - 1 == 0) firstFilterFocus else filterRequesters[idx - 1]
+                                            runCatching { prev.requestFocus() }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        if (idx < SearchTypeFilter.entries.lastIndex) {
+                                            runCatching { filterRequesters[idx + 1].requestFocus() }
+                                        }
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            },
                     )
                 }
             }
@@ -355,13 +383,14 @@ fun SearchScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     LazyRow(
+                        state = suggestionListState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRestorer(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        contentPadding = PaddingValues(horizontal = if (isTv) 10.dp else 4.dp, vertical = 4.dp),
                     ) {
-                        items(QuickSearchSuggestions, key = { "qs-$it" }) { term ->
+                        itemsIndexed(QuickSearchSuggestions, key = { _, it -> "qs-$it" }) { idx, term ->
                             DiscoverFilterPill(
                                 label = term,
                                 selected = false,
@@ -369,6 +398,32 @@ fun SearchScreen(
                                     query = term
                                     onSaveSearchQuery(term)
                                 },
+                                modifier = Modifier
+                                    .focusRequester(suggestionRequesters[idx])
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (ev.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                if (idx > 0) {
+                                                    stepCarouselFocus(rowScope, suggestionListState, idx - 1) {
+                                                        suggestionRequesters[it]
+                                                    }
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                if (idx < QuickSearchSuggestions.lastIndex) {
+                                                    stepCarouselFocus(rowScope, suggestionListState, idx + 1) {
+                                                        suggestionRequesters[it]
+                                                    }
+                                                }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    },
                             )
                         }
                     }
@@ -399,21 +454,53 @@ fun SearchScreen(
                         )
                     }
                     LazyRow(
+                        state = historyListState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRestorer(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        contentPadding = PaddingValues(horizontal = if (isTv) 10.dp else 4.dp, vertical = 4.dp),
                     ) {
-                        items(searchHistory, key = { "sh-$it" }) { past ->
+                        itemsIndexed(searchHistory, key = { _, it -> "sh-$it" }) { idx, past ->
                             var chipFocused by remember { mutableStateOf(false) }
+                            val chipReq = historyRequesters.getOrPut(past) { FocusRequester() }
                             Row(
                                 modifier = Modifier
                                     .height(34.dp)
+                                    .focusRequester(chipReq)
                                     .onFocusChanged { chipFocused = it.isFocused }
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (ev.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                if (idx > 0) {
+                                                    stepCarouselFocus(rowScope, historyListState, idx - 1) {
+                                                        historyRequesters.getOrPut(searchHistory[it]) { FocusRequester() }
+                                                    }
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                if (idx < searchHistory.lastIndex) {
+                                                    stepCarouselFocus(rowScope, historyListState, idx + 1) {
+                                                        historyRequesters.getOrPut(searchHistory[it]) { FocusRequester() }
+                                                    }
+                                                }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
                                     .tvFocusEffect(focused = chipFocused, cornerRadius = 17.dp, focusedScale = 1.04f, ringWidth = 0.dp)
                                     .clip(RoundedCornerShape(17.dp))
-                                    .background(if (chipFocused) Color.White else Color.White.copy(alpha = 0.09f))
+                                    .background(if (chipFocused) Color.White else Color(0xFF0E0E12).copy(alpha = 0.68f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (chipFocused) Color.Transparent else Color.White.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(17.dp),
+                                    )
                                     .tvClickable {
                                         query = past
                                         onSaveSearchQuery(past)

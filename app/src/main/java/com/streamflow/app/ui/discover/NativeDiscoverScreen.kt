@@ -1,8 +1,12 @@
 package com.streamflow.app.ui.discover
 
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +76,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -109,7 +118,7 @@ import kotlinx.coroutines.launch
 
 private const val PosterAspectRatio = 2f / 3f
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun NativeDiscoverScreen(
     catalog: List<StreamContent>,
@@ -161,9 +170,11 @@ fun NativeDiscoverScreen(
     val outerListState = rememberLazyListState()
     val initialFocusRequester = remember { FocusRequester() }
     val filterFocusRequester = remember { FocusRequester() }
+    val heroPlayFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
     var hasRequestedInitialFocus by rememberSaveable { mutableStateOf(false) }
-    var lastFocusedItemKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // Plain non-State holder so updating focus on D-pad moves triggers ZERO recompositions!
+    val focusMemory = remember { object { var key: String? = null } }
     val cardFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     val genreFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     var wasOverlayCovered by remember { mutableStateOf(false) }
@@ -238,19 +249,24 @@ fun NativeDiscoverScreen(
         }
     }
 
-    // Restore focus directly to the last card (or top filter pill when at top) when returning from the TV sidebar.
+    // Restore focus directly to the EXACT card/button the user was on before opening the TV sidebar.
     LaunchedEffect(isTv, restoreFocusSignal) {
         if (!isTv || restoreFocusSignal == 0 || isOverlayCovered) return@LaunchedEffect
-        val target = if (outerListState.firstVisibleItemIndex == 0 && lastFocusedItemKey == null) {
-            filterFocusRequester
-        } else {
-            lastFocusedItemKey?.let { cardFocusRequesters[it] } ?: filterFocusRequester
+        val key = focusMemory.key
+        val target = when {
+            key == "hero-play" || key == "hero" -> heroPlayFocusRequester
+            key != null && key.startsWith("genre-") -> genreFocusRequesters[key.removePrefix("genre-")] ?: filterFocusRequester
+            key != null && key.startsWith("filter-") -> {
+                if (key == "filter-0") filterFocusRequester else cardFocusRequesters[key] ?: filterFocusRequester
+            }
+            key != null -> cardFocusRequesters[key] ?: filterFocusRequester
+            else -> filterFocusRequester
         }
-        repeat(4) {
+        repeat(5) {
             if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
+            if (runCatching { heroPlayFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
             if (runCatching { filterFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
-            if (runCatching { initialFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
-            delay(32L)
+            delay(28L)
         }
     }
 
@@ -261,8 +277,8 @@ fun NativeDiscoverScreen(
         } else if (wasOverlayCovered) {
             wasOverlayCovered = false
             if (isTv) {
-                val targetRequester = lastFocusedItemKey?.let { cardFocusRequesters[it] }
-                    ?: initialFocusRequester
+                val targetRequester = focusMemory.key?.let { cardFocusRequesters[it] }
+                    ?: if (focusMemory.key == "hero-play") heroPlayFocusRequester else initialFocusRequester
                 repeat(5) {
                     if (runCatching { targetRequester.requestFocus() }.isSuccess) return@LaunchedEffect
                     delay(40L)
@@ -592,7 +608,7 @@ fun NativeDiscoverScreen(
                 .toList()
         }
     }
-    val shelfStartPad = if (isTv) 74.dp else 16.dp
+    val shelfStartPad = if (isTv) 66.dp else 16.dp
     val shelfEndPad = if (isTv) 20.dp else 16.dp
     val showFullBleedHero = heroItems.isNotEmpty() && !showSkeleton
 
@@ -621,11 +637,160 @@ fun NativeDiscoverScreen(
         }
     }
 
+    // Fast artwork lookup so Continue Watching displays real 16:9 movie/show backdrops with no Room migration.
+    val artworkByTmdbId = remember(catalog, watchlist) {
+        buildMap<Int, String> {
+            (catalog + watchlist).forEach { item ->
+                val id = item.tmdbId ?: return@forEach
+                val art = item.backdropUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl?.takeIf { it.isNotBlank() }
+                if (art != null && !containsKey(id)) put(id, art)
+            }
+        }
+    }
+    val artworkByTitle = remember(catalog, watchlist) {
+        buildMap<String, String> {
+            (catalog + watchlist).forEach { item ->
+                val art = item.backdropUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl?.takeIf { it.isNotBlank() }
+                val key = item.title.trim().lowercase()
+                if (art != null && key.isNotEmpty() && !containsKey(key)) put(key, art)
+            }
+        }
+    }
+    val artworkForProgress: (PlaybackProgress) -> String? = remember(artworkByTmdbId, artworkByTitle) {
+        { progress ->
+            val rawTitle = progress.title.substringBefore(" • ").trim().lowercase()
+            val strippedTitle = rawTitle.trimEnd('*', '!', '?', '.', ':').trim()
+            progress.tmdbId?.let { artworkByTmdbId[it] }
+                ?: artworkByTitle[rawTitle]
+                ?: artworkByTitle[strippedTitle]
+        }
+    }
+
+    // Explicit top-bar focus chain so pressing LEFT on any top-bar item (Refresh, Search, pills)
+    // strictly moves across the top bar and NEVER accidentally opens the sidebar.
+    val topBarRequesters = remember { List(DiscoverFilter.entries.size + 2) { FocusRequester() } }
+    val topBarContent: @Composable () -> Unit = {
+        val searchIdx = DiscoverFilter.entries.size
+        val refreshIdx = searchIdx + 1
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    // Focus-safe padding prevents the left/right scaled edge of "All" or pills from getting clipped!
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DiscoverFilter.entries.forEachIndexed { idx, filter ->
+                    val label = if (filter == DiscoverFilter.WATCHLIST && watchlist.isNotEmpty()) {
+                        "${filter.label} (${watchlist.size})"
+                    } else {
+                        filter.label
+                    }
+                    val req = if (idx == 0) filterFocusRequester else topBarRequesters[idx]
+                    DiscoverFilterPill(
+                        label = label,
+                        selected = selectedFilter == filter,
+                        onClick = { selectedFilterName = filter.name },
+                        modifier = Modifier
+                            .focusRequester(req)
+                            .onFocusChanged {
+                                if (it.hasFocus) {
+                                    focusMemory.key = "filter-$idx"
+                                    if (outerListState.firstVisibleItemIndex > 0 || outerListState.firstVisibleItemScrollOffset > 0) {
+                                        uiScope.launch { runCatching { outerListState.scrollToItem(0, 0) } }
+                                    }
+                                }
+                            }
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (ev.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        if (idx > 0) {
+                                            val prevReq = if (idx - 1 == 0) filterFocusRequester else topBarRequesters[idx - 1]
+                                            runCatching { prevReq.requestFocus() }
+                                            true
+                                        } else {
+                                            // Pressing LEFT on "All" opens the left sidebar!
+                                            false
+                                        }
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        val nextReq = topBarRequesters[idx + 1]
+                                        runCatching { nextReq.requestFocus() }
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            },
+                    )
+                }
+            }
+            UniversalIconButton(
+                icon = Icons.Filled.Search,
+                contentDescription = "Search",
+                onClick = {
+                    if (onOpenSearch != null) {
+                        onOpenSearch()
+                    } else {
+                        showSearch = true
+                    }
+                },
+                modifier = Modifier
+                    .focusRequester(topBarRequesters[searchIdx])
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.nativeKeyEvent.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                runCatching { topBarRequesters[searchIdx - 1].requestFocus() }
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                runCatching { topBarRequesters[refreshIdx].requestFocus() }
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+            )
+            UniversalIconButton(
+                icon = Icons.Filled.Refresh,
+                contentDescription = "Refresh catalog",
+                onClick = onRefresh,
+                modifier = Modifier
+                    .focusRequester(topBarRequesters[refreshIdx])
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.nativeKeyEvent.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                runCatching { topBarRequesters[searchIdx].requestFocus() }
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                            else -> false
+                        }
+                    },
+            )
+        }
+    }
+
+    val showContinueWatchingOnHome = selectedFilter == DiscoverFilter.ALL &&
+        searchQuery.isBlank() &&
+        selectedCategoryName == null &&
+        continueWatching.isNotEmpty()
+    val blendContinueWatchingIntoHero = showFullBleedHero && showContinueWatchingOnHome
+
+    val bringIntoViewSpec = if (isTv) TvKeepVisibleBringIntoViewSpec else LocalBringIntoViewSpec.current
+    CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
     LazyColumn(
         state = outerListState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = if (isTv) 44.dp else 32.dp),
-        verticalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 14.dp),
     ) {
         if (showFullBleedHero) {
             item(key = "discover-apple-hero", contentType = "hero") {
@@ -636,112 +801,66 @@ fun NativeDiscoverScreen(
                     startPadding = shelfStartPad,
                     endPadding = shelfEndPad,
                     onPlay = { item ->
-                        lastFocusedItemKey = "hero"
+                        focusMemory.key = "hero-play"
                         onSelectContent(item)
                     },
                     onSelectDetails = { item ->
-                        lastFocusedItemKey = "hero"
+                        focusMemory.key = "hero-play"
                         onSelectContent(item)
                     },
-                    topBarOverlay = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            LazyRow(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRestorer(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                contentPadding = PaddingValues(vertical = 2.dp),
-                            ) {
-                                items(
-                                    items = DiscoverFilter.entries,
-                                    key = { "hero-filter-${it.name}" },
-                                    contentType = { "filter-pill" },
-                                ) { filter ->
-                                    val label = if (filter == DiscoverFilter.WATCHLIST && watchlist.isNotEmpty()) {
-                                        "${filter.label} (${watchlist.size})"
-                                    } else {
-                                        filter.label
-                                    }
-                                    DiscoverFilterPill(
-                                        label = label,
-                                        selected = selectedFilter == filter,
-                                        onClick = { selectedFilterName = filter.name },
-                                        modifier = if (filter == DiscoverFilter.ALL) {
-                                            Modifier.focusRequester(filterFocusRequester)
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
-                                }
-                            }
-                            UniversalIconButton(
-                                icon = Icons.Filled.Search,
-                                contentDescription = "Search",
-                                onClick = {
-                                    if (onOpenSearch != null) {
-                                        onOpenSearch()
-                                    } else {
-                                        showSearch = true
-                                    }
+                    playFocusRequester = heroPlayFocusRequester,
+                    onControlFocused = {
+                        focusMemory.key = "hero-play"
+                        // Keep the entire Hero banner + top bar pinned whenever focus is on or stepping inside Hero
+                        if (outerListState.firstVisibleItemIndex > 0 || outerListState.firstVisibleItemScrollOffset > 0) {
+                            uiScope.launch { runCatching { outerListState.scrollToItem(0, 0) } }
+                        }
+                    },
+                    topBarOverlay = topBarContent,
+                    bottomContent = if (blendContinueWatchingIntoHero) {
+                        {
+                            ContinueWatchingRow(
+                                items = continueWatching,
+                                isTv = isTv,
+                                focusRequesterForKey = { key ->
+                                    cardFocusRequesters.getOrPut(key) { FocusRequester() }
                                 },
-                            )
-                            UniversalIconButton(
-                                icon = Icons.Filled.Refresh,
-                                contentDescription = "Refresh catalog",
-                                onClick = onRefresh,
+                                artworkFor = artworkForProgress,
+                                onItemFocused = { key -> focusMemory.key = key },
+                                onResume = { progress ->
+                                    focusMemory.key = "cw-${progress.mediaKey}"
+                                    onResumeContinueWatching(progress)
+                                },
+                                onRemove = onRemoveContinueWatching,
                             )
                         }
+                    } else {
+                        null
                     },
                 )
             }
+        } else if (showSkeleton) {
+            // Startup shows the exact same top bar + lightweight Hero placeholder (no old "Discover" header flash!)
+            item(key = "discover-hero-skeleton", contentType = "hero-skeleton") {
+                HeroSkeletonBanner(
+                    isTv = isTv,
+                    startPadding = shelfStartPad,
+                    endPadding = shelfEndPad,
+                    topBarOverlay = topBarContent,
+                )
+            }
         } else {
-            item(key = "discover-header") {
-                Row(
+            item(key = "discover-top-bar", contentType = "filters") {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
                             start = shelfStartPad,
                             end = shelfEndPad,
-                            top = if (isTv) 12.dp else 10.dp,
+                            top = if (isTv) 16.dp else 12.dp,
                         ),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "Discover",
-                        style = if (isTv) StreamFlowType.screenTitle else StreamFlowType.screenTitleMobile,
-                    )
-                    if (isSearchingTmdb) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
-                    UniversalIconButton(
-                        icon = if (showSearch && onOpenSearch == null) Icons.Filled.Close else Icons.Filled.Search,
-                        contentDescription = if (showSearch && onOpenSearch == null) "Close search" else "Search",
-                        onClick = {
-                            if (onOpenSearch != null) {
-                                onOpenSearch()
-                            } else if (showSearch) {
-                                showSearch = false
-                                searchQuery = ""
-                            } else {
-                                showSearch = true
-                            }
-                        },
-                    )
-                    UniversalIconButton(
-                        icon = Icons.Filled.Refresh,
-                        contentDescription = "Refresh catalog",
-                        onClick = onRefresh,
-                    )
+                    topBarContent()
                 }
             }
         }
@@ -779,39 +898,7 @@ fun NativeDiscoverScreen(
             }
         }
 
-        if (!showFullBleedHero) {
-            item(key = "discover-filters", contentType = "filters") {
-                LazyRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRestorer(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(start = shelfStartPad, end = shelfEndPad, top = 2.dp, bottom = 2.dp),
-                ) {
-                    items(
-                        items = DiscoverFilter.entries,
-                        key = { it.name },
-                        contentType = { "filter-pill" },
-                    ) { filter ->
-                        val label = if (filter == DiscoverFilter.WATCHLIST && watchlist.isNotEmpty()) {
-                            "${filter.label} (${watchlist.size})"
-                        } else {
-                            filter.label
-                        }
-                        DiscoverFilterPill(
-                            label = label,
-                            selected = selectedFilter == filter,
-                            onClick = { selectedFilterName = filter.name },
-                            modifier = if (filter == DiscoverFilter.ALL) {
-                                Modifier.focusRequester(filterFocusRequester)
-                            } else {
-                                Modifier
-                            },
-                        )
-                    }
-                }
-            }
-        }
+        // Unified top bar is always rendered inside Hero / HeroSkeleton / discover-top-bar above.
 
         if (!isOnline) {
             item(key = "discover-offline-banner", contentType = "banner") {
@@ -859,21 +946,25 @@ fun NativeDiscoverScreen(
             var sectionsRendered = 0
             var categoriesInserted = false
 
-            if (selectedFilter == DiscoverFilter.ALL && searchQuery.isBlank() && selectedCategoryName == null && continueWatching.isNotEmpty()) {
+            if (showContinueWatchingOnHome) {
                 sectionsRendered++
-                item(key = "discover-continue-watching", contentType = "cw-row") {
-                    ContinueWatchingRow(
-                        items = continueWatching,
-                        isTv = isTv,
-                        focusRequesterForKey = { key ->
-                            cardFocusRequesters.getOrPut(key) { FocusRequester() }
-                        },
-                        onResume = { progress ->
-                            lastFocusedItemKey = "cw-${progress.mediaKey}"
-                            onResumeContinueWatching(progress)
-                        },
-                        onRemove = onRemoveContinueWatching,
-                    )
+                if (!blendContinueWatchingIntoHero) {
+                    item(key = "discover-continue-watching", contentType = "cw-row") {
+                        ContinueWatchingRow(
+                            items = continueWatching,
+                            isTv = isTv,
+                            focusRequesterForKey = { key ->
+                                cardFocusRequesters.getOrPut(key) { FocusRequester() }
+                            },
+                            artworkFor = artworkForProgress,
+                            onItemFocused = { key -> focusMemory.key = key },
+                            onResume = { progress ->
+                                focusMemory.key = "cw-${progress.mediaKey}"
+                                onResumeContinueWatching(progress)
+                            },
+                            onRemove = onRemoveContinueWatching,
+                        )
+                    }
                 }
             }
 
@@ -892,8 +983,9 @@ fun NativeDiscoverScreen(
                         focusRequesterForKey = { key ->
                             cardFocusRequesters.getOrPut(key) { FocusRequester() }
                         },
+                        onItemFocused = { key -> focusMemory.key = key },
                         onSelectContent = { item ->
-                            lastFocusedItemKey = "Watchlist-${item.id}"
+                            focusMemory.key = "Watchlist-${item.id}"
                             onSelectContent(item)
                         },
                     )
@@ -909,6 +1001,7 @@ fun NativeDiscoverScreen(
                             focusRequesterForGenre = { genre ->
                                 genreFocusRequesters.getOrPut(genre) { FocusRequester() }
                             },
+                            onItemFocused = { key -> focusMemory.key = key },
                             onSelectCategory = { category -> selectCategory(category) },
                             onClear = { restoreHomeFromCategory() },
                         )
@@ -940,6 +1033,7 @@ fun NativeDiscoverScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(start = shelfStartPad, end = shelfEndPad)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(StreamFlowColors.DangerSurface.copy(alpha = 0.82f))
                                 .border(1.dp, StreamFlowColors.Danger.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
@@ -961,20 +1055,45 @@ fun NativeDiscoverScreen(
                             )
                         }
                     } else {
-                        Text(
-                            text = if (selectedFilter == DiscoverFilter.WATCHLIST) {
-                                "Your watchlist is empty. Open any title to save it here."
-                            } else if (!isOnline) {
-                                "Catalog is offline right now — cached items will appear once reconnected."
-                            } else if (selectedCategoryName != null) {
-                                "No titles found in $selectedCategoryName."
-                            } else {
-                                "No matching titles found."
-                            },
-                            color = StreamFlowColors.Muted,
-                            fontSize = 15.sp,
-                            modifier = Modifier.padding(vertical = 18.dp),
-                        )
+                        val (emptyTitle, emptySubtitle) = when {
+                            selectedFilter == DiscoverFilter.WATCHLIST ->
+                                "Your Watchlist is Empty" to "Open any movie or show to save it here for later."
+                            selectedFilter == DiscoverFilter.LIVE ->
+                                "No Live TV Channels Yet" to "Add an M3U playlist under Sources to browse live channels."
+                            !isOnline ->
+                                "You're Offline" to "Cached items will appear once your internet reconnects."
+                            selectedCategoryName != null ->
+                                "Nothing in $selectedCategoryName" to "Try another genre or refresh the catalog."
+                            else ->
+                                "No Matching Titles" to "Try another filter or search for a movie or show."
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = shelfStartPad, end = shelfEndPad, top = 8.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color.White.copy(alpha = 0.05f))
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
+                                .padding(horizontal = 24.dp, vertical = 28.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = emptyTitle,
+                                    color = Color.White,
+                                    fontSize = if (isTv) 18.sp else 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = emptySubtitle,
+                                    color = StreamFlowColors.Muted,
+                                    fontSize = if (isTv) 14.sp else 13.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             } else if (selectedCategoryName != null && searchQuery.isBlank()) {
@@ -1029,9 +1148,14 @@ fun NativeDiscoverScreen(
                                 rankNumber = null,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .onKeyEvent { ev ->
+                                        ev.type == KeyEventType.KeyDown &&
+                                            ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT &&
+                                            colIdx > 0
+                                    }
                                     .focusRequester(cardReq),
                                 onClick = {
-                                    lastFocusedItemKey = cardKey
+                                    focusMemory.key = cardKey
                                     onSelectContent(content)
                                 },
                             )
@@ -1092,9 +1216,10 @@ fun NativeDiscoverScreen(
                             focusRequesterForKey = { key ->
                                 cardFocusRequesters.getOrPut(key) { FocusRequester() }
                             },
+                            onItemFocused = { key -> focusMemory.key = key },
                             onSelectContent = { item ->
                                 if (searchQuery.isNotBlank()) onSaveSearchQuery(searchQuery)
-                                lastFocusedItemKey = "$categoryTitle-${item.id}"
+                                focusMemory.key = "$categoryTitle-${item.id}"
                                 onSelectContent(item)
                             },
                         )
@@ -1130,8 +1255,9 @@ fun NativeDiscoverScreen(
                                 focusRequesterForKey = { key ->
                                     cardFocusRequesters.getOrPut(key) { FocusRequester() }
                                 },
+                                onItemFocused = { key -> focusMemory.key = key },
                                 onSelectContent = { item ->
-                                    lastFocusedItemKey = "$recommendedShelfTitle-${item.id}"
+                                    focusMemory.key = "$recommendedShelfTitle-${item.id}"
                                     onSelectContent(item)
                                 },
                             )
@@ -1183,5 +1309,24 @@ fun NativeDiscoverScreen(
                 }
             }
         }
+    }
+    }
+}
+
+/**
+ * Prevents Android TV's default PivotBringIntoViewSpec from scrolling the Hero off the top of the screen
+ * whenever a focused control is already completely visible inside the viewport (e.g. All -> Down -> Play).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private val TvKeepVisibleBringIntoViewSpec = object : BringIntoViewSpec {
+    override fun calculateScrollDistance(
+        offset: Float,
+        size: Float,
+        containerSize: Float,
+    ): Float = when {
+        offset >= 0f && offset + size <= containerSize -> 0f
+        offset <= 0f && offset + size >= containerSize -> 0f
+        offset < 0f -> offset
+        else -> (offset + size) - containerSize
     }
 }

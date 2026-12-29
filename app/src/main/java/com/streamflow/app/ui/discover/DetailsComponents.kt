@@ -1,5 +1,6 @@
 package com.streamflow.app.ui.discover
 
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -14,7 +15,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +38,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +78,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -307,6 +315,9 @@ internal fun RelatedSection(
 ) {
     if (!isLoading && items.isEmpty()) return
     val posterWidth: Dp = if (isTv) 142.dp else 118.dp
+    val density = LocalDensity.current
+    val posterWidthPx = with(density) { posterWidth.roundToPx() }
+    val posterHeightPx = with(density) { (posterWidth * 1.5f).roundToPx() }
     Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp)) {
         Text(
             text = "You May Also Like",
@@ -342,11 +353,24 @@ internal fun RelatedSection(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
                     ) {
-                        rowItems.forEach { item ->
-                            RelatedPosterCard(
-                                item = item,
-                                posterWidth = posterWidth,
-                                modifier = Modifier.weight(1f),
+                        rowItems.forEachIndexed { colIdx, item ->
+                            // Reuse Homescreen NativePosterCard so ALL thumbnails match Apple TV style uniformly!
+                            NativePosterCard(
+                                content = item,
+                                posterWidth = null,
+                                posterWidthPx = posterWidthPx,
+                                posterHeightPx = posterHeightPx,
+                                rankNumber = null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (ev.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> colIdx == 0
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> colIdx == rowItems.lastIndex
+                                            else -> false
+                                        }
+                                    },
                                 onClick = { onSelectRelated(item) },
                             )
                         }
@@ -356,121 +380,6 @@ internal fun RelatedSection(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun RelatedPosterCard(
-    item: StreamContent,
-    posterWidth: Dp,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    var isFocused by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val widthPx = with(density) { posterWidth.roundToPx() }
-    val heightPx = with(density) { (posterWidth * 1.5f).roundToPx() }
-    val imageModel = remember(item.posterUrl, item.id, widthPx, heightPx) {
-        item.posterUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            ImageRequest.Builder(context)
-                .data(url)
-                .memoryCacheKey(url)
-                .diskCacheKey(url)
-                .placeholderMemoryCacheKey(url)
-                .size(widthPx, heightPx)
-                .allowHardware(true)
-                .crossfade(false)
-                .build()
-        }
-    }
-    val meta = remember(item.releaseYear, item.contentType) {
-        listOfNotNull(
-            item.releaseYear?.toString(),
-            item.contentType.label,
-        ).joinToString("  •  ")
-    }
-
-    Column(
-        modifier = modifier
-            .onFocusChanged { isFocused = it.isFocused }
-            .tvClickable(onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(2f / 3f)
-                .tvFocusEffect(
-                    focused = isFocused,
-                    cornerRadius = 14.dp,
-                    focusedScale = 1.045f,
-                    ringWidth = 2.dp,
-                )
-                .clip(RoundedCornerShape(14.dp))
-                .background(StreamFlowColors.SurfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Movie,
-                contentDescription = null,
-                tint = StreamFlowColors.Muted.copy(alpha = 0.5f),
-                modifier = Modifier.size(34.dp),
-            )
-            if (imageModel != null) {
-                AsyncImage(
-                    model = imageModel,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-            item.rating?.takeIf { it > 0.0 }?.let { rating ->
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.Black.copy(alpha = 0.68f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Star,
-                        contentDescription = null,
-                        tint = StreamFlowColors.FavoriteGold,
-                        modifier = Modifier.size(10.dp),
-                    )
-                    Text(
-                        text = "%.1f".format(rating),
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        }
-        Column(
-            modifier = Modifier.padding(horizontal = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
-        ) {
-            Text(
-                text = item.title,
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = meta,
-                color = StreamFlowColors.Muted,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -490,20 +399,66 @@ internal fun EpisodesSection(
     onBrowseSources: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-            text = "Episodes",
-            style = StreamFlowType.sectionTitle,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 4.dp),
+        ) {
+            Text(
+                text = "Episodes",
+                style = StreamFlowType.sectionTitle,
+            )
+            if (episodes.isNotEmpty()) {
+                Text(
+                    text = "•  ${episodes.size}",
+                    color = Color.White.copy(alpha = 0.45f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
         if (seasons.isNotEmpty()) {
+            val seasonListState = rememberLazyListState()
+            val seasonScope = rememberCoroutineScope()
+            val seasonRequesters = remember(seasons) { List(seasons.size) { FocusRequester() } }
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                state = seasonListState,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(seasons, key = { it.seasonNumber }) { season ->
-                    UniversalActionButton(
+                itemsIndexed(
+                    items = seasons,
+                    key = { _, it -> it.seasonNumber },
+                ) { sIdx, season ->
+                    AppleTvSeasonTab(
                         label = season.name,
-                        isHighlighted = season.seasonNumber == selectedSeason,
+                        selected = season.seasonNumber == selectedSeason,
                         onClick = { onSelectSeason(season.seasonNumber) },
+                        modifier = Modifier
+                            .focusRequester(seasonRequesters[sIdx])
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (ev.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        if (sIdx > 0) {
+                                            stepCarouselFocus(seasonScope, seasonListState, sIdx - 1) {
+                                                seasonRequesters[it]
+                                            }
+                                        }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        if (sIdx < seasons.lastIndex) {
+                                            stepCarouselFocus(seasonScope, seasonListState, sIdx + 1) {
+                                                seasonRequesters[it]
+                                            }
+                                        }
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            },
                     )
                 }
             }
@@ -534,16 +489,46 @@ internal fun EpisodesSection(
         }
 
         if (episodes.isNotEmpty()) {
+            val epListState = rememberLazyListState()
+            val epScope = rememberCoroutineScope()
             LazyRow(
+                state = epListState,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
             ) {
-                items(episodes, key = { "${it.seasonNumber}-${it.episodeNumber}" }) { ep ->
+                itemsIndexed(
+                    items = episodes,
+                    key = { _, it -> "${it.seasonNumber}-${it.episodeNumber}" },
+                    contentType = { _, _ -> "episode" },
+                ) { idx, ep ->
                     EpisodeCard(
                         episode = ep,
                         isSelected = ep.episodeNumber == selectedEpisode,
                         isStarting = ep.episodeNumber == loadingEpisode,
-                        modifier = Modifier.focusRequester(focusRequesterForEpisode(ep.episodeNumber)),
+                        modifier = Modifier
+                            .focusRequester(focusRequesterForEpisode(ep.episodeNumber))
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (ev.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        if (idx > 0) {
+                                            stepCarouselFocus(epScope, epListState, idx - 1) { target ->
+                                                focusRequesterForEpisode(episodes[target].episodeNumber)
+                                            }
+                                        }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        if (idx < episodes.lastIndex) {
+                                            stepCarouselFocus(epScope, epListState, idx + 1) { target ->
+                                                focusRequesterForEpisode(episodes[target].episodeNumber)
+                                            }
+                                        }
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            },
                         onClick = { onSelectEpisodeAndPlay(ep.episodeNumber) },
                     )
                 }
@@ -551,6 +536,76 @@ internal fun EpisodesSection(
         }
     }
 }
+
+private val SeasonTabShape = RoundedCornerShape(50)
+
+@Composable
+private fun AppleTvSeasonTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val bgColor = when {
+        isFocused -> Color(0xFFF5F5F7)
+        selected -> Color.White.copy(alpha = 0.14f)
+        else -> Color.Transparent
+    }
+    val textColor = when {
+        isFocused -> Color.Black
+        selected -> Color.White
+        else -> Color.White.copy(alpha = 0.42f)
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier,
+    ) {
+        Box(
+            modifier = Modifier
+                .heightIn(min = 36.dp)
+                .onFocusChanged { isFocused = it.isFocused }
+                .tvFocusEffect(
+                    focused = isFocused,
+                    cornerRadius = 18.dp,
+                    focusedScale = 1.055f,
+                    ringWidth = 0.dp,
+                )
+                .clip(SeasonTabShape)
+                .background(bgColor)
+                .tvClickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                color = textColor,
+                fontSize = 14.sp,
+                fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        // Subtle Apple TV underline bar under the active season when unfocused
+        Box(
+            modifier = Modifier
+                .width(if (selected && !isFocused) 24.dp else 0.dp)
+                .height(2.dp)
+                .clip(SeasonTabShape)
+                .background(Color.White.copy(alpha = if (selected && !isFocused) 0.90f else 0f)),
+        )
+    }
+}
+
+private val EpisodeThumbShape = RoundedCornerShape(14.dp)
+private val EpisodePillShape = RoundedCornerShape(50)
+private val EpisodeRuntimeShape = RoundedCornerShape(6.dp)
+private val EpisodeScrimBrush = Brush.verticalGradient(
+    0f to Color.Transparent,
+    0.58f to Color.Transparent,
+    1f to Color.Black.copy(alpha = 0.62f),
+)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -565,10 +620,8 @@ private fun EpisodeCard(
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
     var isFocused by remember { mutableStateOf(false) }
     var isLongPressedExpanded by remember { mutableStateOf(false) }
-    val showFullContext = (isTv && isFocused) || isLongPressedExpanded
-    val cardWidth = if (isTv) 300.dp else 256.dp
-    val thumbShape = RoundedCornerShape(14.dp)
-    val cardShape = RoundedCornerShape(16.dp)
+    val showExpandedOverview = (isTv && isFocused) || isLongPressedExpanded
+    val cardWidth = if (isTv) 308.dp else 256.dp
     val interactionSource = remember { MutableInteractionSource() }
     val stillDensity = LocalDensity.current
     val stillWidthPx = with(stillDensity) { cardWidth.roundToPx() }.coerceAtLeast(512)
@@ -587,63 +640,41 @@ private fun EpisodeCard(
                 .build()
         }
     }
-    val borderColor = when {
-        isSelected && !isFocused -> Color.White.copy(alpha = 0.55f)
-        isFocused -> Color.White.copy(alpha = 0.42f)
-        else -> Color.White.copy(alpha = 0.08f)
+    val episodeEyebrow = remember(episode.episodeNumber, episode.runtimeMinutes, episode.voteAverage) {
+        listOfNotNull(
+            "EPISODE ${episode.episodeNumber}",
+            episode.runtimeMinutes?.let { "${it}m" },
+            episode.voteAverage?.takeIf { it > 0.0 }?.let { "★ ${String.format(Locale.US, "%.1f", it)}" },
+        ).joinToString("  •  ")
     }
-    val playCircleColor = if (isFocused || isStarting) Color.White.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.6f)
-    val playIconTint = if (isFocused) Color.Black else Color.White
-    val badgeBg = if (isSelected) Color.White else Color.Black.copy(alpha = 0.72f)
-    val badgeText = if (isSelected) Color.Black else Color.White
-    val contextMetaColor = if (isFocused || isSelected) Color.White.copy(alpha = 0.82f) else StreamFlowColors.Muted
-    val titleColor = if (isFocused) Color.White else StreamFlowColors.OnBackground
-    val expandedCardBg = if (showFullContext) Color.White.copy(alpha = 0.11f) else Color.Transparent
 
+    // Apple TV-style episode card: clean borderless 16:9 still that lifts on focus (artwork-only transform,
+    // zero expanding outer box/padding jitter), with crisp left-aligned typography underneath.
     Column(
         modifier = modifier
             .width(cardWidth)
             .onFocusChanged { isFocused = it.isFocused }
-            .tvFocusEffect(
-                focused = showFullContext,
-                cornerRadius = 16.dp,
-                focusedScale = 1.045f,
-                ringWidth = 0.dp,
-            )
-            .clip(cardShape)
-            .background(expandedCardBg)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
                 onLongClick = { isLongPressedExpanded = !isLongPressedExpanded },
-            )
-            .padding(if (showFullContext) 8.dp else 0.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            ),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Apple TV-style 16:9 thumbnail
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .clip(thumbShape)
-                .background(StreamFlowColors.SurfaceVariant)
-                .border(
-                    width = if (isSelected && !isFocused) 1.5.dp else 1.dp,
-                    color = borderColor,
-                    shape = thumbShape,
-                ),
+                .tvFocusEffect(
+                    focused = isFocused,
+                    cornerRadius = 14.dp,
+                    focusedScale = 1.06f,
+                    softSheen = true,
+                )
+                .clip(EpisodeThumbShape)
+                .background(StreamFlowColors.SurfaceVariant),
         ) {
-            // Layered fallback icon when stillUrl is absent or loading
-            Icon(
-                imageVector = Icons.Filled.Movie,
-                contentDescription = null,
-                tint = StreamFlowColors.Muted.copy(alpha = 0.4f),
-                modifier = Modifier
-                    .size(34.dp)
-                    .align(Alignment.Center),
-            )
-
             if (imageRequest != null) {
                 AsyncImage(
                     model = imageRequest,
@@ -651,29 +682,32 @@ private fun EpisodeCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Movie,
+                    contentDescription = null,
+                    tint = StreamFlowColors.Muted.copy(alpha = 0.42f),
+                    modifier = Modifier
+                        .size(34.dp)
+                        .align(Alignment.Center),
+                )
             }
 
-            // Bottom gradient scrim for legible badges
+            // Soft lower vignette so runtime / active state stay crisp without hiding artwork
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.55f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.72f),
-                        ),
-                    ),
+                    .background(EpisodeScrimBrush),
             )
 
-            // Play indicator or starting spinner on focus/selection
-            if (isStarting || isFocused || isSelected) {
+            // Play indicator or starting spinner only when focused or actively launching (calm unfocused stills)
+            if (isStarting || isFocused) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(46.dp)
                         .align(Alignment.Center)
                         .clip(CircleShape)
-                        .background(playCircleColor),
+                        .background(Color.White.copy(alpha = 0.94f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isStarting) {
@@ -686,80 +720,75 @@ private fun EpisodeCard(
                         Icon(
                             imageVector = Icons.Filled.PlayArrow,
                             contentDescription = "Play episode ${episode.episodeNumber}",
-                            tint = playIconTint,
-                            modifier = Modifier.size(26.dp),
+                            tint = Color.Black,
+                            modifier = Modifier.size(28.dp),
                         )
                     }
                 }
             }
 
-            // Episode badge (bottom-left)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(10.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(badgeBg)
-                    .padding(horizontal = 9.dp, vertical = 3.dp),
-            ) {
+            // Top-left minimal pill only for the currently selected episode
+            if (isSelected) {
                 Text(
                     text = "S${episode.seasonNumber} E${episode.episodeNumber}",
-                    color = badgeText,
-                    fontSize = 11.sp,
+                    color = Color.Black,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                        .clip(EpisodePillShape)
+                        .background(Color.White.copy(alpha = 0.94f))
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
                 )
             }
 
-            // Runtime badge (bottom-right)
+            // Bottom-right minimal runtime pill
             episode.runtimeMinutes?.let { runtime ->
-                Box(
+                Text(
+                    text = "${runtime}m",
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(10.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(EpisodeRuntimeShape)
                         .background(Color.Black.copy(alpha = 0.72f))
                         .padding(horizontal = 7.dp, vertical = 3.dp),
-                ) {
-                    Text(
-                        text = "${runtime}m",
-                        color = Color.White.copy(alpha = 0.92f),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
+                )
             }
         }
 
-        // Context metadata below thumbnail
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            val contextMeta = listOfNotNull(
-                "EPISODE ${episode.episodeNumber}",
-                episode.voteAverage?.takeIf { it > 0.0 }?.let { "★ ${String.format(Locale.US, "%.1f", it)}" },
-                episode.airDate?.takeIf { it.isNotBlank() },
-            ).joinToString("  •  ")
+        // Apple TV clean typography hierarchy below artwork
+        Column(
+            modifier = Modifier.padding(horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
             Text(
-                text = contextMeta,
-                color = contextMetaColor,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
+                text = episodeEyebrow,
+                color = if (isFocused || isSelected) Color.White.copy(alpha = 0.80f) else Color.White.copy(alpha = 0.50f),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = episode.name,
-                color = titleColor,
+                color = if (isFocused) Color.White else StreamFlowColors.OnBackground.copy(alpha = 0.94f),
                 fontSize = if (isTv) 15.sp else 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = if (showFullContext) 2 else 1,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!episode.overview.isNullOrBlank()) {
                 Text(
                     text = episode.overview,
-                    color = if (showFullContext) Color.White.copy(alpha = 0.85f) else StreamFlowColors.Muted,
+                    color = if (isFocused) Color.White.copy(alpha = 0.74f) else StreamFlowColors.Muted.copy(alpha = 0.82f),
                     fontSize = 12.sp,
-                    lineHeight = if (showFullContext) 17.sp else 16.sp,
-                    maxLines = if (showFullContext) Int.MAX_VALUE else 2,
+                    lineHeight = 16.sp,
+                    maxLines = if (showExpandedOverview) 4 else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1050,6 +1079,8 @@ internal fun ContentInfoDialog(
     onDismiss: () -> Unit,
 ) {
     val closeFocusRequester = remember { FocusRequester() }
+    val infoScrollState = rememberScrollState()
+    val infoScope = rememberCoroutineScope()
     val context = LocalContext.current
     LaunchedEffect(Unit) {
         repeat(4) {
@@ -1108,6 +1139,21 @@ internal fun ContentInfoDialog(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.78f))
                 .clickable(onClick = onDismiss)
+                // Allow TV D-pad UP/DOWN to smoothly scroll the Info dialog even with non-focusable text content.
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (ev.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            infoScope.launch { infoScrollState.scrollBy(180f) }
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            infoScope.launch { infoScrollState.scrollBy(-180f) }
+                            true
+                        }
+                        else -> false
+                    }
+                }
                 .padding(horizontal = if (isTv) 48.dp else 16.dp, vertical = if (isTv) 28.dp else 24.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -1217,12 +1263,12 @@ internal fun ContentInfoDialog(
                     )
                 }
 
-                // Scrollable structured detail cards
+                // Scrollable structured detail cards (driven by D-pad UP/DOWN on TV or touch swipe on mobile)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = if (isTv) 390.dp else 460.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(infoScrollState),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     if (synopsis.isNotEmpty()) {

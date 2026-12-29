@@ -69,8 +69,8 @@ android {
         applicationId = "com.streamflow.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 46
-        versionName = "0.17.1"
+        versionCode = 47
+        versionName = "0.17.2"
 
         buildConfigField("String", "TMDB_API_KEY", "\"$tmdbApiKey\"")
 

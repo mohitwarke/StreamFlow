@@ -1051,6 +1051,46 @@ class StreamFlowViewModel(
         }
     }
 
+    /**
+     * One-tap Performance & Quality preset cycling cleanly across:
+     * Smoothness (Low-RAM TV) -> Balanced -> Max Quality.
+     */
+    fun cyclePerformanceProfile() {
+        viewModelScope.launch {
+            val prefs = uiState.value.preferences
+            val isSmoothness = prefs.tvPerformanceMode && prefs.lowRenderMode &&
+                prefs.clearCacheOnExit && prefs.defaultVideoQuality == DefaultVideoQuality.Q_720P
+            val isQuality = !prefs.tvPerformanceMode && !prefs.lowRenderMode &&
+                prefs.screenTransitions && prefs.defaultVideoQuality == DefaultVideoQuality.AUTO
+            when {
+                isSmoothness -> {
+                    preferencesRepository.setTvPerformanceMode(true)
+                    preferencesRepository.setLowRenderMode(false)
+                    preferencesRepository.setScreenTransitions(true)
+                    preferencesRepository.setClearCacheOnExit(false)
+                    preferencesRepository.setDefaultVideoQuality(DefaultVideoQuality.AUTO)
+                    statusMessage.value = "Profile: Balanced (smooth UI & Auto quality)"
+                }
+                isQuality -> {
+                    preferencesRepository.setTvPerformanceMode(true)
+                    preferencesRepository.setLowRenderMode(true)
+                    preferencesRepository.setScreenTransitions(true)
+                    preferencesRepository.setClearCacheOnExit(true)
+                    preferencesRepository.setDefaultVideoQuality(DefaultVideoQuality.Q_720P)
+                    statusMessage.value = "Profile: Smoothness (Low-RAM TV, 720p cap)"
+                }
+                else -> {
+                    preferencesRepository.setTvPerformanceMode(false)
+                    preferencesRepository.setLowRenderMode(false)
+                    preferencesRepository.setScreenTransitions(true)
+                    preferencesRepository.setClearCacheOnExit(false)
+                    preferencesRepository.setDefaultVideoQuality(DefaultVideoQuality.AUTO)
+                    statusMessage.value = "Profile: Max Quality (full effects & Auto quality)"
+                }
+            }
+        }
+    }
+
     fun markSidebarHintShown() {
         if (uiState.value.preferences.sidebarHintShown) return
         viewModelScope.launch {

@@ -31,12 +31,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
@@ -112,6 +112,23 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 
+private val DetailsVerticalScrim = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0f to Color.Black.copy(alpha = 0.38f),
+        0.35f to Color.Transparent,
+        0.58f to StreamFlowColors.Background.copy(alpha = 0.45f),
+        0.80f to StreamFlowColors.Background.copy(alpha = 0.84f),
+        1f to StreamFlowColors.Background,
+    ),
+)
+private val DetailsHorizontalScrim = Brush.horizontalGradient(
+    colorStops = arrayOf(
+        0f to Color.Black.copy(alpha = 0.36f),
+        0.48f to Color.Transparent,
+        1f to Color.Transparent,
+    ),
+)
+
 @Composable
 fun NativeContentDetailsScreen(
     content: StreamContent,
@@ -139,7 +156,7 @@ fun NativeContentDetailsScreen(
     val context = LocalContext.current
     val primaryFocusRequester = remember { FocusRequester() }
     val sourcesButtonFocusRequester = remember { FocusRequester() }
-    val scrollState = rememberScrollState()
+    val listState = rememberLazyListState()
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
 
     var isSourcesDrawerOpen by remember(content.id) { mutableStateOf(false) }
@@ -153,7 +170,7 @@ fun NativeContentDetailsScreen(
     var wasOffline by remember(content.id) { mutableStateOf(!isOnline) }
 
     LaunchedEffect(content.id) {
-        scrollState.scrollTo(0)
+        listState.scrollToItem(0)
         if (!isOverlayCovered) {
             runCatching { primaryFocusRequester.requestFocus() }
         }
@@ -199,6 +216,11 @@ fun NativeContentDetailsScreen(
     var episodes by remember(content.id) { mutableStateOf<List<TmdbEpisodeDetails>>(emptyList()) }
     var relatedItems by remember(content.id) { mutableStateOf<List<StreamContent>>(emptyList()) }
     var isLoadingRelated by remember(content.id) { mutableStateOf(false) }
+    var showBelowFold by remember(content.id) { mutableStateOf(false) }
+    LaunchedEffect(content.id) {
+        delay(32L)
+        showBelowFold = true
+    }
     var streamUpdate by remember(content.id) { mutableStateOf(SourceResolutionUpdate()) }
     var selectedStreamFilter by remember(content.id) { mutableStateOf("All") }
     var resolveNonce by remember(content.id) { mutableIntStateOf(0) }
@@ -438,28 +460,21 @@ fun NativeContentDetailsScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-    Column(
+    LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .background(StreamFlowColors.Background)
-            .verticalScroll(scrollState),
+            .background(StreamFlowColors.Background),
+        contentPadding = PaddingValues(bottom = if (isTv) 48.dp else 32.dp),
     ) {
-        // Edge-to-edge cinematic backdrop sized naturally to its foreground Column (no IntrinsicSize,
-        // which is forbidden around SubcomposeLayout children like LazyRow) so Episodes follow right below Play.
+        item(key = "details-hero", contentType = "details-hero") {
+        // Edge-to-edge cinematic backdrop sized naturally to its foreground Column (no IntrinsicSize).
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = if (isTv) 380.dp else 300.dp)
                 .background(StreamFlowColors.SurfaceVariant),
         ) {
-            Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Filled.Movie,
-                    contentDescription = null,
-                    tint = StreamFlowColors.Muted.copy(alpha = 0.35f),
-                    modifier = Modifier.size(if (isTv) 68.dp else 52.dp),
-                )
-            }
             if (heroImageRequest != null) {
                 AsyncImage(
                     model = heroImageRequest,
@@ -467,38 +482,19 @@ fun NativeContentDetailsScreen(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.matchParentSize(),
                 )
+            } else {
+                Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Movie,
+                        contentDescription = null,
+                        tint = StreamFlowColors.Muted.copy(alpha = 0.35f),
+                        modifier = Modifier.size(if (isTv) 68.dp else 52.dp),
+                    )
+                }
             }
 
-            // Lighter top scrim keeps the upper banner artwork clearly visible while keeping Back crisp.
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0f to Color.Black.copy(alpha = 0.38f),
-                                0.35f to Color.Transparent,
-                                0.58f to StreamFlowColors.Background.copy(alpha = 0.45f),
-                                0.80f to StreamFlowColors.Background.copy(alpha = 0.84f),
-                                1f to StreamFlowColors.Background,
-                            ),
-                        ),
-                    ),
-            )
-            // Soft left-side scrim for crisp typography without darkening the right side of the banner.
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            colorStops = arrayOf(
-                                0f to Color.Black.copy(alpha = 0.36f),
-                                0.48f to Color.Transparent,
-                                1f to Color.Transparent,
-                            ),
-                        ),
-                    ),
-            )
+            Box(modifier = Modifier.matchParentSize().background(DetailsVerticalScrim))
+            Box(modifier = Modifier.matchParentSize().background(DetailsHorizontalScrim))
 
             Column(
                 modifier = Modifier
@@ -573,144 +569,160 @@ fun NativeContentDetailsScreen(
                     )
                 }
 
-                // Single clean primary action bar with safe padding so focus scaling never clips Play or edge buttons.
-                LazyRow(
+                // Plain Row for 5 fixed action buttons (eliminates LazyRow subcomposition overhead).
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = if (isTv) 6.dp else 4.dp),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        .padding(start = 2.dp, end = 2.dp, top = if (isTv) 8.dp else 6.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    item {
-                        UniversalActionButton(
-                            label = primaryPlayLabel,
-                            icon = Icons.Filled.PlayArrow,
-                            isPrimary = true,
-                            isLoading = isPlayBusy,
-                            onClick = primaryPlayAction,
-                            modifier = Modifier.focusRequester(primaryFocusRequester),
-                        )
+                    UniversalActionButton(
+                        label = primaryPlayLabel,
+                        icon = Icons.Filled.PlayArrow,
+                        isPrimary = true,
+                        isLoading = isPlayBusy,
+                        onClick = primaryPlayAction,
+                        modifier = Modifier.focusRequester(primaryFocusRequester),
+                    )
+                    val sourcesLabel = if (!streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty()) {
+                        "Sources (${streamUpdate.candidates.size})"
+                    } else {
+                        "Sources"
                     }
-                    item {
-                        val sourcesLabel = if (!streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty()) {
-                            "Sources (${streamUpdate.candidates.size})"
-                        } else {
-                            "Sources"
-                        }
-                        UniversalActionButton(
-                            label = sourcesLabel,
-                            icon = Icons.AutoMirrored.Filled.List,
-                            isHighlighted = isSourcesDrawerOpen,
-                            onClick = {
-                                hasOpenedSourcesDrawer = true
-                                isSourcesDrawerOpen = true
-                            },
-                            modifier = Modifier.focusRequester(sourcesButtonFocusRequester),
-                        )
-                    }
-                    item {
-                        UniversalActionButton(
-                            label = if (isInWatchlist) "Saved" else "Watchlist",
-                            icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                            isHighlighted = isInWatchlist,
-                            onClick = onToggleWatchlist,
-                            expandable = true,
-                        )
-                    }
+                    UniversalActionButton(
+                        label = sourcesLabel,
+                        icon = Icons.AutoMirrored.Filled.List,
+                        isHighlighted = isSourcesDrawerOpen,
+                        onClick = {
+                            hasOpenedSourcesDrawer = true
+                            isSourcesDrawerOpen = true
+                        },
+                        modifier = Modifier.focusRequester(sourcesButtonFocusRequester),
+                    )
+                    UniversalActionButton(
+                        label = if (isInWatchlist) "Saved" else "Watchlist",
+                        icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        isHighlighted = isInWatchlist,
+                        onClick = onToggleWatchlist,
+                        expandable = true,
+                    )
                     if (effectiveContent.tmdbId != null) {
-                        item {
-                            UniversalActionButton(
-                                label = "Trailer",
-                                icon = Icons.Filled.SmartDisplay,
-                                onClick = onWatchTrailer,
-                                expandable = true,
-                            )
-                        }
-                    }
-                    item {
                         UniversalActionButton(
-                            label = "Info",
-                            icon = Icons.Filled.Info,
-                            isHighlighted = isInfoDialogOpen,
-                            onClick = {
-                                hasOpenedInfoDialog = true
-                                isInfoDialogOpen = true
-                            },
+                            label = "Trailer",
+                            icon = Icons.Filled.SmartDisplay,
+                            onClick = onWatchTrailer,
                             expandable = true,
-                            modifier = Modifier.focusRequester(infoButtonFocusRequester),
                         )
                     }
+                    UniversalActionButton(
+                        label = "Info",
+                        icon = Icons.Filled.Info,
+                        isHighlighted = isInfoDialogOpen,
+                        onClick = {
+                            hasOpenedInfoDialog = true
+                            isInfoDialogOpen = true
+                        },
+                        expandable = true,
+                        modifier = Modifier.focusRequester(infoButtonFocusRequester),
+                    )
+                }
+            }
+        }
+        }
+
+        if (!isOnline) {
+            item(key = "details-offline", contentType = "banner") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = if (isTv) 40.dp else 16.dp,
+                            end = if (isTv) 40.dp else 16.dp,
+                            top = 10.dp,
+                        ),
+                ) {
+                    OfflineStatusBanner(compact = true)
                 }
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(
-                    start = if (isTv) 40.dp else 16.dp,
-                    end = if (isTv) 40.dp else 16.dp,
-                    top = if (isTv) 10.dp else 8.dp,
-                    bottom = if (isTv) 48.dp else 32.dp,
-                ),
-            verticalArrangement = Arrangement.spacedBy(if (isTv) 22.dp else 16.dp),
-        ) {
-            if (!isOnline) {
-                OfflineStatusBanner(compact = true)
-            }
-
-            // Episodes first (for series), then related titles. Detailed Genres/Creators/Cast live in the ⓘ Info panel.
-            if (isSeriesLike) {
-                EpisodesSection(
-                    seasons = richDetails?.seasons.orEmpty(),
-                    episodes = episodes,
-                    selectedSeason = selectedSeason,
-                    selectedEpisode = selectedEpisode,
-                    loadingEpisode = pendingAutoPlayEpisode ?: if (isPreparingPlayback) selectedEpisode else null,
-                    focusRequesterForEpisode = { epNum ->
-                        episodeFocusRequesters.getOrPut(epNum) { FocusRequester() }
-                    },
-                    onSelectSeason = { seasonNum ->
-                        selectedSeason = seasonNum
-                        selectedEpisode = 1
-                        pendingAutoPlayEpisode = null
-                        pendingPlayMovie = false
-                    },
-                    onSelectEpisodeAndPlay = { epNum ->
-                        lastFocusedActionKey = "ep-$epNum"
-                        if (!isPreparingPlayback) {
-                            if (epNum == selectedEpisode && !streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty()) {
-                                launchCandidates(streamUpdate.candidates, null)
-                            } else {
-                                selectedEpisode = epNum
-                                pendingAutoPlayEpisode = epNum
-                            }
-                        }
-                    },
-                    onStepSeason = { delta ->
-                        val next = (selectedSeason + delta).coerceAtLeast(1)
-                        if (next != selectedSeason) {
-                            selectedSeason = next
+        // Episodes first (for series), then related titles. Detailed Genres/Creators/Cast live in the ⓘ Info panel.
+        if (isSeriesLike) {
+            item(key = "details-episodes", contentType = "episodes") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = if (isTv) 40.dp else 16.dp,
+                            end = if (isTv) 40.dp else 16.dp,
+                            top = if (isTv) 12.dp else 10.dp,
+                        ),
+                ) {
+                    EpisodesSection(
+                        seasons = richDetails?.seasons.orEmpty(),
+                        episodes = episodes,
+                        selectedSeason = selectedSeason,
+                        selectedEpisode = selectedEpisode,
+                        loadingEpisode = pendingAutoPlayEpisode ?: if (isPreparingPlayback) selectedEpisode else null,
+                        focusRequesterForEpisode = { epNum ->
+                            episodeFocusRequesters.getOrPut(epNum) { FocusRequester() }
+                        },
+                        onSelectSeason = { seasonNum ->
+                            selectedSeason = seasonNum
                             selectedEpisode = 1
                             pendingAutoPlayEpisode = null
-                        }
-                    },
-                    onStepEpisode = { delta ->
-                        selectedEpisode = (selectedEpisode + delta).coerceAtLeast(1)
-                        pendingAutoPlayEpisode = null
-                    },
-                    onBrowseSources = primaryPlayAction,
-                )
+                            pendingPlayMovie = false
+                        },
+                        onSelectEpisodeAndPlay = { epNum ->
+                            lastFocusedActionKey = "ep-$epNum"
+                            if (!isPreparingPlayback) {
+                                if (epNum == selectedEpisode && !streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty()) {
+                                    launchCandidates(streamUpdate.candidates, null)
+                                } else {
+                                    selectedEpisode = epNum
+                                    pendingAutoPlayEpisode = epNum
+                                }
+                            }
+                        },
+                        onStepSeason = { delta ->
+                            val next = (selectedSeason + delta).coerceAtLeast(1)
+                            if (next != selectedSeason) {
+                                selectedSeason = next
+                                selectedEpisode = 1
+                                pendingAutoPlayEpisode = null
+                            }
+                        },
+                        onStepEpisode = { delta ->
+                            selectedEpisode = (selectedEpisode + delta).coerceAtLeast(1)
+                            pendingAutoPlayEpisode = null
+                        },
+                        onBrowseSources = primaryPlayAction,
+                    )
+                }
             }
+        }
 
-            RelatedSection(
-                items = relatedItems,
-                isLoading = isLoadingRelated,
-                isTv = isTv,
-                onSelectRelated = onSelectRelated,
-            )
+        if (showBelowFold) {
+            item(key = "details-related", contentType = "related") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(
+                            start = if (isTv) 40.dp else 16.dp,
+                            end = if (isTv) 40.dp else 16.dp,
+                            top = if (isTv) 22.dp else 16.dp,
+                        ),
+                ) {
+                    RelatedSection(
+                        items = relatedItems,
+                        isLoading = isLoadingRelated,
+                        isTv = isTv,
+                        onSelectRelated = onSelectRelated,
+                    )
+                }
+            }
         }
     }
 

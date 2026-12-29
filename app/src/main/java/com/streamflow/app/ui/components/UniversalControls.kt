@@ -2,6 +2,7 @@ package com.streamflow.app.ui.components
 
 import android.view.KeyEvent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -40,8 +41,11 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.streamflow.app.core.common.DeviceFormFactor
+import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
 import kotlinx.coroutines.delay
@@ -49,10 +53,16 @@ import kotlinx.coroutines.launch
 
 private val FocusedFill = Color.White
 private val FocusedContent = Color.Black
+private val ObsidianGlassFill = Color(0xFF0E0E12).copy(alpha = 0.72f)
+private val ObsidianPrimaryFill = Color.Black.copy(alpha = 0.72f)
+private val ObsidianGlassBorder = Color.White.copy(alpha = 0.14f)
+private val ObsidianPrimaryBorder = Color.White.copy(alpha = 0.28f)
+private val PillCapsuleShape = RoundedCornerShape(50)
 
 /**
- * tvOS-style capsule button that responds to BOTH touch clicks (smartphones) and D-pad OK/Enter focus.
- * Primary actions are white filled with black text; secondary actions are translucent glass.
+ * Unified Apple TV-style capsule button for BOTH TV D-pad focus and mobile touch:
+ * - On TV, ALL unfocused buttons stay dark/obsidian glass so only the currently focused button pops pure white.
+ * - On mobile touch (no D-pad focus), primary actions retain crisp white fill for clear visual hierarchy.
  */
 @Composable
 fun UniversalActionButton(
@@ -65,6 +75,7 @@ fun UniversalActionButton(
     isLoading: Boolean = false,
     expandable: Boolean = false,
 ) {
+    val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
     var isFocused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -72,16 +83,22 @@ fun UniversalActionButton(
     val isActive = isFocused || isHovered || (expandable && isPressed)
     val isExpanded = !expandable || isActive
 
+    val showSolidWhite = isActive || (!isTv && isPrimary)
     val containerColor = when {
-        isPrimary -> Color.White
-        isActive -> FocusedFill
-        isHighlighted -> Color.White.copy(alpha = 0.22f)
-        else -> Color.White.copy(alpha = 0.11f)
+        showSolidWhite -> FocusedFill
+        isPrimary -> ObsidianPrimaryFill
+        isHighlighted -> Color.White.copy(alpha = 0.20f)
+        else -> ObsidianGlassFill
     }
     val contentColor = when {
-        isPrimary -> Color.Black
-        isActive -> FocusedContent
-        else -> Color.White
+        showSolidWhite -> FocusedContent
+        else -> Color.White.copy(alpha = 0.94f)
+    }
+    val borderColor = when {
+        showSolidWhite -> Color.Transparent
+        isPrimary -> ObsidianPrimaryBorder
+        isHighlighted -> Color.White.copy(alpha = 0.30f)
+        else -> ObsidianGlassBorder
     }
 
     Row(
@@ -92,11 +109,12 @@ fun UniversalActionButton(
             .tvFocusEffect(
                 focused = isActive,
                 cornerRadius = 24.dp,
-                focusedScale = 1.05f,
+                focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
-            .clip(RoundedCornerShape(50))
+            .clip(PillCapsuleShape)
             .background(containerColor)
+            .border(1.dp, borderColor, PillCapsuleShape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -142,32 +160,41 @@ fun UniversalIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isPrimary: Boolean = false,
+    size: Dp = 44.dp,
+    iconSize: Dp = 21.dp,
 ) {
+    val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
     var isFocused by remember { mutableStateOf(false) }
 
+    val showSolidWhite = isFocused || (!isTv && isPrimary)
     val containerColor = when {
-        isFocused -> FocusedFill
-        isPrimary -> StreamFlowColors.Primary
-        else -> Color.White.copy(alpha = 0.12f)
+        showSolidWhite -> FocusedFill
+        isPrimary -> ObsidianPrimaryFill
+        else -> ObsidianGlassFill
     }
     val contentColor = when {
-        isFocused -> FocusedContent
-        isPrimary -> Color.White
-        else -> Color.White.copy(alpha = 0.92f)
+        showSolidWhite -> FocusedContent
+        else -> Color.White.copy(alpha = 0.94f)
+    }
+    val borderColor = when {
+        showSolidWhite -> Color.Transparent
+        isPrimary -> ObsidianPrimaryBorder
+        else -> ObsidianGlassBorder
     }
 
     Box(
         modifier = modifier
-            .size(44.dp)
+            .size(size)
             .onFocusChanged { isFocused = it.isFocused }
             .tvFocusEffect(
                 focused = isFocused,
-                cornerRadius = 22.dp,
+                cornerRadius = size / 2,
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
             .clip(CircleShape)
             .background(containerColor)
+            .border(1.dp, borderColor, CircleShape)
             .tvClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -175,7 +202,7 @@ fun UniversalIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = contentColor,
-            modifier = Modifier.size(21.dp),
+            modifier = Modifier.size(iconSize),
         )
     }
 }
@@ -196,8 +223,10 @@ fun UniversalRepeatableIconButton(
     val latestOnStep by rememberUpdatedState(onStep)
     val scope = rememberCoroutineScope()
 
-    val containerColor = if (isPressed || isFocused) FocusedFill else Color.White.copy(alpha = 0.12f)
-    val contentColor = if (isPressed || isFocused) FocusedContent else Color.White.copy(alpha = 0.92f)
+    val isActive = isPressed || isFocused
+    val containerColor = if (isActive) FocusedFill else ObsidianGlassFill
+    val contentColor = if (isActive) FocusedContent else Color.White.copy(alpha = 0.92f)
+    val borderColor = if (isActive) Color.Transparent else ObsidianGlassBorder
 
     Box(
         modifier = modifier
@@ -211,6 +240,7 @@ fun UniversalRepeatableIconButton(
             )
             .clip(CircleShape)
             .background(containerColor)
+            .border(1.dp, borderColor, CircleShape)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 val code = keyEvent.nativeKeyEvent.keyCode

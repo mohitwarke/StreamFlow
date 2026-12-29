@@ -14,14 +14,15 @@ data class DevicePerformanceProfile(
 ) {
     val coilMemoryCacheBytes: Int
         get() = when (tier) {
-            // Keep enough decoded posters in RAM to avoid janky re-decodes while scrolling rails.
-            DeviceMemoryTier.LOW_RAM -> 20 * 1024 * 1024
-            DeviceMemoryTier.STANDARD -> 40 * 1024 * 1024
+            // Lean decoded-poster cache on <= 2.5 GB RAM TVs (Hisense A71F) to reduce memory pressure
+            // while still keeping visible carousels hot with zero re-decode stutter.
+            DeviceMemoryTier.LOW_RAM -> 16 * 1024 * 1024
+            DeviceMemoryTier.STANDARD -> 36 * 1024 * 1024
         }
 
     val coilDiskCacheBytes: Long
         get() = when (tier) {
-            DeviceMemoryTier.LOW_RAM -> 64L * 1024 * 1024
+            DeviceMemoryTier.LOW_RAM -> 48L * 1024 * 1024
             DeviceMemoryTier.STANDARD -> 128L * 1024 * 1024
         }
 

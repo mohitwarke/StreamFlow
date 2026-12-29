@@ -442,16 +442,20 @@ fun TvChipButton(
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(50)
     val containerColor = when {
-        isFocused -> Color(0xFFF2F2F7)
-        selected -> Color.White.copy(alpha = 0.18f)
-        else -> Color.White.copy(alpha = 0.07f)
+        isFocused -> Color.White
+        selected -> Color.White.copy(alpha = 0.20f)
+        else -> Color(0xFF0E0E12).copy(alpha = 0.68f)
     }
     val contentColor = when {
         isFocused -> Color.Black
         selected -> Color.White
-        else -> Color.White.copy(alpha = 0.76f)
+        else -> Color.White.copy(alpha = 0.80f)
     }
-    val borderColor = Color.White.copy(alpha = if (selected) 0.32f else 0.07f)
+    val borderColor = when {
+        isFocused -> Color.Transparent
+        selected -> Color.White.copy(alpha = 0.34f)
+        else -> Color.White.copy(alpha = 0.14f)
+    }
 
     Box(
         modifier = modifier
@@ -492,14 +496,20 @@ fun TvActionButton(
     val shape = RoundedCornerShape(50)
     val containerColor = when {
         isDanger -> if (isFocused) StreamFlowColors.Danger else StreamFlowColors.Danger.copy(alpha = 0.20f)
-        isPrimary -> if (isFocused) Color(0xFFF2F2F7) else Color.White
-        isFocused -> Color(0xFFF2F2F7)
-        else -> Color.White.copy(alpha = 0.13f)
+        isFocused -> Color.White
+        isPrimary -> Color.Black.copy(alpha = 0.72f)
+        else -> Color(0xFF0E0E12).copy(alpha = 0.68f)
     }
     val contentColor = when {
         isDanger -> Color.White
-        isPrimary || isFocused -> Color.Black
-        else -> Color.White
+        isFocused -> Color.Black
+        else -> Color.White.copy(alpha = 0.94f)
+    }
+    val borderColor = when {
+        isFocused -> Color.Transparent
+        isDanger -> StreamFlowColors.Danger.copy(alpha = 0.40f)
+        isPrimary -> Color.White.copy(alpha = 0.28f)
+        else -> Color.White.copy(alpha = 0.14f)
     }
 
     Box(
@@ -513,6 +523,7 @@ fun TvActionButton(
             )
             .clip(shape)
             .background(containerColor)
+            .border(1.dp, borderColor, shape)
             .tvClickable(onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,

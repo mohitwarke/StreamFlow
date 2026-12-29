@@ -81,9 +81,9 @@ import com.streamflow.app.ui.search.SearchScreen
 import com.streamflow.app.ui.sources.SourcesHubScreen
 import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
+import com.streamflow.app.ui.theme.mobileEnterTransition
+import com.streamflow.app.ui.theme.mobileExitTransition
 import com.streamflow.app.ui.theme.resolveScreenTransitionsEnabled
-import com.streamflow.app.ui.theme.screenEnterTransition
-import com.streamflow.app.ui.theme.screenExitTransition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -172,10 +172,10 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
         NavHost(
             navController = navController,
             startDestination = StreamFlowDestination.DISCOVER.route,
-            enterTransition = { screenEnterTransition(transitionsEnabled) },
-            exitTransition = { screenExitTransition(transitionsEnabled) },
-            popEnterTransition = { screenEnterTransition(transitionsEnabled) },
-            popExitTransition = { screenExitTransition(transitionsEnabled) },
+            enterTransition = { mobileEnterTransition(transitionsEnabled) },
+            exitTransition = { mobileExitTransition(transitionsEnabled) },
+            popEnterTransition = { mobileEnterTransition(transitionsEnabled) },
+            popExitTransition = { mobileExitTransition(transitionsEnabled) },
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()

@@ -1,5 +1,6 @@
 package com.streamflow.app.ui.discover
 
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +22,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -29,6 +32,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
@@ -72,6 +77,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -110,10 +119,62 @@ import kotlinx.coroutines.launch
 
 private const val PosterAspectRatio = 2f / 3f
 
+// Hoisted shared shapes & gradients avoid allocating objects on every card/frame during TV scrolling.
+private val PosterCardShape = RoundedCornerShape(14.dp)
+private val PosterBadgeShape = RoundedCornerShape(6.dp)
+private val CwCardShape = RoundedCornerShape(18.dp)
+private val GenreCardShape = RoundedCornerShape(18.dp)
+private val PillShape = RoundedCornerShape(15.dp)
+private val RankedPosterGradient = Brush.verticalGradient(
+    0f to Color.Black.copy(alpha = 0.30f),
+    0.32f to Color.Transparent,
+    0.60f to Color.Transparent,
+    1f to Color.Black.copy(alpha = 0.86f),
+)
+private val HeroHorizontalScrim = Brush.horizontalGradient(
+    colorStops = arrayOf(
+        0f to Color.Black.copy(alpha = 0.78f),
+        0.38f to Color.Black.copy(alpha = 0.38f),
+        0.72f to Color.Transparent,
+        1f to Color.Transparent,
+    ),
+)
+private val HeroVerticalScrim = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0f to Color.Black.copy(alpha = 0.44f),
+        0.22f to Color.Black.copy(alpha = 0.10f),
+        0.46f to Color.Transparent,
+        0.76f to StreamFlowColors.Background.copy(alpha = 0.76f),
+        1f to StreamFlowColors.Background,
+    ),
+)
+private val HeroBlendedVerticalScrim = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0f to Color.Black.copy(alpha = 0.48f),
+        0.16f to Color.Black.copy(alpha = 0.10f),
+        0.38f to Color.Transparent,
+        0.60f to StreamFlowColors.Background.copy(alpha = 0.46f),
+        0.82f to StreamFlowColors.Background.copy(alpha = 0.86f),
+        1f to StreamFlowColors.Background,
+    ),
+)
+private val HeroPlayGlassBg = Color.Black.copy(alpha = 0.72f)
+private val HeroPlayGlassBorder = Color.White.copy(alpha = 0.28f)
+private val HeroNextGlassBg = Color(0xFF0E0E12).copy(alpha = 0.72f)
+private val HeroNextGlassBorder = Color.White.copy(alpha = 0.16f)
+private val RestCwBrush = Brush.verticalGradient(listOf(Color(0xFF282830), Color(0xFF17171C)))
+private val FocusedCwBrush = Brush.verticalGradient(listOf(Color(0xFF3A3A44), Color(0xFF22222A)))
+private val ActiveGenreBrush = Brush.linearGradient(listOf(Color(0xFFF5F5F7), Color(0xFFE5E5EA)))
+private val RatingBadgeBg = Color.Black.copy(alpha = 0.72f)
+private val HeroDotInactive = Color.White.copy(alpha = 0.36f)
+private val HeroPlayShape = RoundedCornerShape(50)
+private val HeroDotShape = RoundedCornerShape(3.dp)
+
 /**
- * Full-bleed Apple TV-style hero banner matching the reference layout:
+ * Full-bleed Apple TV-style hero banner matching the reference layout (1.1.jpg / 2.jpg):
  * edge-to-edge artwork fading smoothly into AMOLED black at the bottom,
- * lower-left title/meta/actions (Play capsule + icon buttons), and centered pagination dots.
+ * scrollable via touch swipe (HorizontalPager), D-pad Left/Right on controls, arrow buttons, or clickable dots.
+ * On TV, Left on slide 0 opens the sidebar; Left on slides > 0 steps back to the previous featured title.
  */
 @Composable
 internal fun AppleTvHeroBanner(
@@ -125,40 +186,50 @@ internal fun AppleTvHeroBanner(
     onPlay: (StreamContent) -> Unit,
     onSelectDetails: (StreamContent) -> Unit,
     modifier: Modifier = Modifier,
+    playFocusRequester: FocusRequester? = null,
+    onControlFocused: (() -> Unit)? = null,
     topBarOverlay: (@Composable () -> Unit)? = null,
+    bottomContent: (@Composable () -> Unit)? = null,
 ) {
     val uniqueItems = remember(items) {
         items.distinctBy { TmdbCatalogClient.stableContentKey(it) }.take(6)
     }
     if (uniqueItems.isEmpty()) return
-    var index by remember(uniqueItems) { mutableIntStateOf(0) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { uniqueItems.size })
+    val scope = rememberCoroutineScope()
     var isFocused by remember { mutableStateOf(false) }
-    val safeIndex = index.coerceIn(0, uniqueItems.lastIndex)
+    val safeIndex = pagerState.currentPage.coerceIn(0, uniqueItems.lastIndex)
+    val fallbackPlayRequester = remember { FocusRequester() }
+    val internalPlayRequester = playFocusRequester ?: fallbackPlayRequester
+    val infoFocusRequester = remember { FocusRequester() }
+    val nextFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(uniqueItems, autoRotate, isFocused) {
-        if (!autoRotate || isFocused || uniqueItems.size <= 1) return@LaunchedEffect
+    fun goToPage(target: Int) {
+        val clamped = target.coerceIn(0, uniqueItems.lastIndex)
+        if (clamped == pagerState.currentPage) return
+        onControlFocused?.invoke()
+        scope.launch {
+            if (isTv) pagerState.scrollToPage(clamped) else pagerState.animateScrollToPage(clamped)
+            onControlFocused?.invoke()
+        }
+    }
+
+    // Keep parent LazyColumn pinned at (0,0) when advancing slides while Hero has focus (prevents halving).
+    LaunchedEffect(safeIndex, isFocused) {
+        if (isFocused) onControlFocused?.invoke()
+    }
+
+    LaunchedEffect(uniqueItems, autoRotate, isFocused, pagerState.isScrollInProgress) {
+        if (!autoRotate || isFocused || pagerState.isScrollInProgress || uniqueItems.size <= 1) return@LaunchedEffect
         while (true) {
             delay(8_000L)
-            index = (index + 1) % uniqueItems.size
+            val next = (pagerState.currentPage + 1) % uniqueItems.size
+            if (isTv) pagerState.scrollToPage(next) else pagerState.animateScrollToPage(next)
         }
     }
 
     val item = uniqueItems[safeIndex]
     val context = LocalContext.current
-    val imageUrl = item.backdropUrl ?: item.posterUrl
-    val imageRequest = remember(imageUrl, context) {
-        imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            ImageRequest.Builder(context)
-                .data(url)
-                .memoryCacheKey(url)
-                .diskCacheKey(url)
-                .placeholderMemoryCacheKey(url)
-                .size(1280, 720)
-                .allowHardware(true)
-                .crossfade(260)
-                .build()
-        }
-    }
     val metaLine = remember(item.contentType, item.genres, item.releaseYear, item.rating) {
         listOfNotNull(
             item.contentType.label,
@@ -169,162 +240,323 @@ internal fun AppleTvHeroBanner(
     }
 
     val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    val hasBottomContent = bottomContent != null
     val heroHeight = if (isTv) {
-        (screenHeightDp * 0.56f).dp.coerceIn(270.dp, 360.dp)
+        (screenHeightDp * 0.68f).dp.coerceIn(340.dp, 382.dp)
     } else {
-        (screenHeightDp * 0.38f).dp.coerceIn(230.dp, 300.dp)
+        (screenHeightDp * 0.42f).dp.coerceIn(250.dp, 330.dp)
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(heroHeight)
+            .then(if (hasBottomContent) Modifier else Modifier.height(heroHeight))
             .onFocusChanged { isFocused = it.hasFocus }
             .background(StreamFlowColors.Background),
     ) {
-        if (imageRequest != null) {
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = item.title,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter,
-                modifier = Modifier.fillMaxSize(),
-            )
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = !isTv && uniqueItems.size > 1,
+            beyondViewportPageCount = 1,
+            key = { page -> TmdbCatalogClient.stableContentKey(uniqueItems[page]) },
+            modifier = Modifier.matchParentSize(),
+        ) { page ->
+            val pageItem = uniqueItems[page]
+            val imageUrl = pageItem.backdropUrl ?: pageItem.posterUrl
+            val imageRequest = remember(imageUrl, context, isTv) {
+                imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    ImageRequest.Builder(context)
+                        .data(url)
+                        .memoryCacheKey(url)
+                        .diskCacheKey(url)
+                        .placeholderMemoryCacheKey(url)
+                        .size(1280, 720)
+                        .allowHardware(true)
+                        .crossfade(if (isTv) 0 else 220)
+                        .build()
+                }
+            }
+            if (imageRequest != null) {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = pageItem.title,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
-        // Subtle left scrim keeps typography legible while leaving the right side bright & cinematic.
+        // Remembered scrim gradients (zero per-frame allocation)
+        Box(modifier = Modifier.matchParentSize().background(HeroHorizontalScrim))
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0f to Color.Black.copy(alpha = 0.72f),
-                            0.38f to Color.Black.copy(alpha = 0.34f),
-                            0.72f to Color.Transparent,
-                            1f to Color.Transparent,
-                        ),
-                    ),
-                ),
+                .matchParentSize()
+                .background(if (hasBottomContent) HeroBlendedVerticalScrim else HeroVerticalScrim),
         )
-        // Smooth bottom fade into pure AMOLED black so Continue Watching peeks cleanly below.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0f to Color.Black.copy(alpha = 0.44f),
-                            0.22f to Color.Black.copy(alpha = 0.10f),
-                            0.45f to Color.Transparent,
-                            0.76f to StreamFlowColors.Background.copy(alpha = 0.74f),
-                            1f to StreamFlowColors.Background,
-                        ),
-                    ),
-                ),
-        )
-        if (topBarOverlay != null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .padding(start = startPadding, end = endPadding, top = if (isTv) 16.dp else 12.dp),
+
+        @Composable
+        fun HeroDetailsAndControls(controlsModifier: Modifier = Modifier) {
+            Column(
+                modifier = controlsModifier
+                    .padding(
+                        start = startPadding,
+                        end = endPadding,
+                    )
+                    .fillMaxWidth(if (isTv) 0.56f else 0.90f),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp),
             ) {
-                topBarOverlay()
-            }
-        }
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(
-                    start = startPadding,
-                    end = endPadding,
-                    bottom = if (isTv) 34.dp else 26.dp,
-                )
-                .fillMaxWidth(if (isTv) 0.56f else 0.90f),
-            verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp),
-        ) {
-            Text(
-                text = item.title,
-                style = if (isTv) StreamFlowType.heroTitle else StreamFlowType.heroTitleMobile,
-                color = Color.White,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (metaLine.isNotEmpty()) {
                 Text(
-                    text = metaLine,
-                    color = Color.White.copy(alpha = 0.84f),
-                    fontSize = if (isTv) 13.sp else 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            item.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                Text(
-                    text = desc.trim(),
-                    color = Color.White.copy(alpha = 0.76f),
-                    fontSize = if (isTv) 13.sp else 12.sp,
-                    lineHeight = if (isTv) 18.sp else 16.sp,
+                    text = item.title,
+                    style = if (isTv) StreamFlowType.heroTitle else StreamFlowType.heroTitleMobile,
+                    color = Color.White,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-            Row(
-                modifier = Modifier.padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                var playFocused by remember { mutableStateOf(false) }
-                Row(
-                    modifier = Modifier
-                        .height(if (isTv) 42.dp else 38.dp)
-                        .onFocusChanged { playFocused = it.isFocused }
-                        .tvFocusEffect(focused = playFocused, cornerRadius = 21.dp, focusedScale = 1.04f, ringWidth = 0.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.White)
-                        .tvClickable { onPlay(item) }
-                        .padding(horizontal = if (isTv) 22.dp else 18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.Black,
-                        modifier = Modifier.size(19.dp),
-                    )
+                if (metaLine.isNotEmpty()) {
                     Text(
-                        text = "Play",
-                        color = Color.Black,
-                        fontSize = if (isTv) 14.sp else 13.sp,
-                        fontWeight = FontWeight.Bold,
+                        text = metaLine,
+                        color = Color.White.copy(alpha = 0.86f),
+                        fontSize = if (isTv) 13.sp else 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                UniversalIconButton(
-                    icon = Icons.Filled.Info,
-                    contentDescription = "Details",
-                    onClick = { onSelectDetails(item) },
-                )
-            }
-        }
-        if (uniqueItems.size > 1) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = if (isTv) 12.dp else 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                uniqueItems.indices.forEach { i ->
+                item.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                    Text(
+                        text = desc.trim(),
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = if (isTv) 13.sp else 12.sp,
+                        lineHeight = if (isTv) 18.sp else 16.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    modifier = Modifier.padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    var playFocused by remember { mutableStateOf(false) }
+                    val playSolidWhite = playFocused || !isTv
+                    Row(
+                        modifier = Modifier
+                            .height(if (isTv) 42.dp else 38.dp)
+                            .focusRequester(internalPlayRequester)
+                            .onFocusChanged {
+                                playFocused = it.isFocused
+                                if (it.isFocused) onControlFocused?.invoke()
+                            }
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (ev.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        if (safeIndex > 0) {
+                                            goToPage(safeIndex - 1)
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        runCatching { infoFocusRequester.requestFocus() }
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                            .tvFocusEffect(focused = playFocused, cornerRadius = 21.dp, focusedScale = 1.06f, ringWidth = 0.dp)
+                            .clip(HeroPlayShape)
+                            .background(if (playSolidWhite) Color.White else HeroPlayGlassBg)
+                            .border(
+                                width = 1.dp,
+                                color = if (playSolidWhite) Color.Transparent else HeroPlayGlassBorder,
+                                shape = HeroPlayShape,
+                            )
+                            .tvClickable { onPlay(item) }
+                            .padding(horizontal = if (isTv) 24.dp else 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            tint = if (playSolidWhite) Color.Black else Color.White,
+                            modifier = Modifier.size(19.dp),
+                        )
+                        Text(
+                            text = "Play",
+                            color = if (playSolidWhite) Color.Black else Color.White,
+                            fontSize = if (isTv) 14.sp else 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                     Box(
                         modifier = Modifier
-                            .size(width = if (i == safeIndex) 16.dp else 6.dp, height = 5.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(if (i == safeIndex) Color.White else Color.White.copy(alpha = 0.36f)),
+                            .onFocusChanged { if (it.hasFocus) onControlFocused?.invoke() },
+                    ) {
+                        UniversalIconButton(
+                            icon = Icons.Filled.Info,
+                            contentDescription = "Details",
+                            onClick = { onSelectDetails(item) },
+                            modifier = Modifier
+                                .focusRequester(infoFocusRequester)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (ev.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            runCatching { internalPlayRequester.requestFocus() }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            if (uniqueItems.size > 1) {
+                                                runCatching { nextFocusRequester.requestFocus() }
+                                            }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                },
+                        )
+                    }
+                    if (uniqueItems.size > 1) {
+                        var nextFocused by remember { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier
+                                .size(if (isTv) 42.dp else 38.dp)
+                                .focusRequester(nextFocusRequester)
+                                .onFocusChanged {
+                                    nextFocused = it.isFocused
+                                    if (it.isFocused) onControlFocused?.invoke()
+                                }
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (ev.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            runCatching { infoFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            goToPage(if (safeIndex < uniqueItems.lastIndex) safeIndex + 1 else 0)
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                                .tvFocusEffect(
+                                    focused = nextFocused,
+                                    cornerRadius = 21.dp,
+                                    focusedScale = 1.07f,
+                                    ringWidth = 0.dp,
+                                )
+                                .clip(CircleShape)
+                                .background(if (nextFocused) Color.White else HeroNextGlassBg)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (nextFocused) Color.Transparent else HeroNextGlassBorder,
+                                    shape = CircleShape,
+                                )
+                                .tvClickable { goToPage(if (safeIndex < uniqueItems.lastIndex) safeIndex + 1 else 0) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ChevronRight,
+                                contentDescription = "Next featured",
+                                tint = if (nextFocused) Color.Black else Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        @Composable
+        fun HeroDotsRow(dotsModifier: Modifier = Modifier) {
+            if (uniqueItems.size <= 1) return
+            Row(
+                modifier = dotsModifier,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isTv) {
+                    Icon(
+                        imageVector = Icons.Filled.ChevronLeft,
+                        contentDescription = "Previous featured",
+                        tint = Color.White.copy(alpha = if (safeIndex > 0) 0.72f else 0.22f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    uniqueItems.indices.forEach { i ->
+                        val isActive = i == safeIndex
+                        Box(
+                            modifier = Modifier
+                                .size(width = if (isActive) 18.dp else 6.dp, height = 5.dp)
+                                .clip(HeroDotShape)
+                                .background(if (isActive) Color.White else HeroDotInactive)
+                                .then(if (!isTv) Modifier.tvClickable { goToPage(i) } else Modifier),
+                        )
+                    }
+                }
+                if (isTv) {
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = "Next featured",
+                        tint = Color.White.copy(alpha = if (safeIndex < uniqueItems.lastIndex) 0.72f else 0.22f),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
+        }
+
+        if (hasBottomContent) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (topBarOverlay != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = startPadding, end = endPadding, top = if (isTv) 16.dp else 12.dp),
+                    ) {
+                        topBarOverlay()
+                    }
+                }
+                Spacer(modifier = Modifier.height(if (isTv) 62.dp else 52.dp))
+                HeroDetailsAndControls()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (isTv) 10.dp else 8.dp, bottom = if (isTv) 12.dp else 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HeroDotsRow()
+                }
+                bottomContent.invoke()
+            }
+        } else {
+            if (topBarOverlay != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .padding(start = startPadding, end = endPadding, top = if (isTv) 16.dp else 12.dp),
+                ) {
+                    topBarOverlay()
+                }
+            }
+            HeroDetailsAndControls(
+                controlsModifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(bottom = if (isTv) 30.dp else 24.dp),
+            )
+            HeroDotsRow(
+                dotsModifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (isTv) 10.dp else 8.dp),
+            )
         }
     }
 }
@@ -565,6 +797,34 @@ internal fun SearchSuggestionsPanel(
     }
 }
 
+internal fun stepCarouselFocus(
+    scope: kotlinx.coroutines.CoroutineScope,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    targetIndex: Int,
+    requesterAt: (Int) -> FocusRequester,
+) {
+    // Fast synchronous path when the target item is already composed (zero coroutine / 1-frame hitch!).
+    if (runCatching { requesterAt(targetIndex).requestFocus() }.isSuccess) {
+        val info = listState.layoutInfo
+        val itemInfo = info.visibleItemsInfo.find { it.index == targetIndex }
+        if (itemInfo != null) {
+            val outRight = itemInfo.offset + itemInfo.size > info.viewportEndOffset
+            val outLeft = itemInfo.offset < info.viewportStartOffset
+            if (outRight || outLeft) {
+                scope.launch { runCatching { listState.scrollToItem(targetIndex) } }
+            }
+        }
+        return
+    }
+    scope.launch {
+        runCatching { listState.scrollToItem(targetIndex) }
+        repeat(4) {
+            if (runCatching { requesterAt(targetIndex).requestFocus() }.isSuccess) return@launch
+            delay(16L)
+        }
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun CategoriesShelf(
@@ -575,12 +835,16 @@ internal fun CategoriesShelf(
     focusRequesterForGenre: (String) -> FocusRequester,
     onSelectCategory: (String) -> Unit,
     onClear: () -> Unit,
+    onItemFocused: (String) -> Unit = {},
 ) {
+    val rowListState = rememberLazyListState()
+    val rowScope = rememberCoroutineScope()
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (isTv) 74.dp else 16.dp),
+                .padding(horizontal = if (isTv) 66.dp else 16.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -609,27 +873,54 @@ internal fun CategoriesShelf(
             }
         }
         LazyRow(
+            state = rowListState,
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRestorer(),
-            horizontalArrangement = Arrangement.spacedBy(if (isTv) 12.dp else 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
             contentPadding = PaddingValues(
-                start = if (isTv) 74.dp else 16.dp,
+                start = if (isTv) 66.dp else 16.dp,
                 end = if (isTv) 20.dp else 16.dp,
-                top = 6.dp,
-                bottom = 6.dp,
+                top = 8.dp,
+                bottom = 10.dp,
             ),
         ) {
-            items(
+            itemsIndexed(
                 items = genres,
-                key = { "category-chip-$it" },
-                contentType = { "genre-card" },
-            ) { category ->
+                key = { _, it -> "category-chip-$it" },
+                contentType = { _, _ -> "genre-card" },
+            ) { idx, category ->
                 AppleTvGenreCard(
                     genre = category,
                     selected = selectedCategory == category,
                     isTv = isTv,
-                    modifier = Modifier.focusRequester(focusRequesterForGenre(category)),
+                    modifier = Modifier
+                        .focusRequester(focusRequesterForGenre(category))
+                        .onFocusChanged { if (it.hasFocus) onItemFocused("genre-$category") }
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (ev.nativeKeyEvent.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    if (idx > 0) {
+                                        stepCarouselFocus(rowScope, rowListState, idx - 1) {
+                                            focusRequesterForGenre(genres[it])
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    if (idx < genres.lastIndex) {
+                                        stepCarouselFocus(rowScope, rowListState, idx + 1) {
+                                            focusRequesterForGenre(genres[it])
+                                        }
+                                    }
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
                     onClick = { onSelectCategory(category) },
                 )
             }
@@ -637,6 +928,11 @@ internal fun CategoriesShelf(
     }
 }
 
+/**
+ * Redesigned Apple TV Editorial Glass Genre Tile:
+ * calm matte obsidian-slate surface with a restrained curated tint wash (no garish rainbow blocks),
+ * crisp icon inside a frosted top-left badge, bold title bottom-left, and soft white lift on focus.
+ */
 @Composable
 private fun AppleTvGenreCard(
     genre: String,
@@ -646,79 +942,87 @@ private fun AppleTvGenreCard(
     onClick: () -> Unit,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(16.dp)
     val style = remember(genre) { genreVisualStyle(genre) }
-    val restBrush = remember(style.startColor, style.endColor, selected) {
+    val restBrush = remember(style.startColor, selected) {
         Brush.linearGradient(
             listOf(
-                style.startColor.copy(alpha = if (selected) 1f else 0.92f),
-                style.endColor.copy(alpha = if (selected) 1f else 0.95f),
+                style.startColor.copy(alpha = if (selected) 0.48f else 0.28f),
+                Color(0xFF15151A),
             ),
         )
     }
-    val activeBrush = remember {
-        Brush.linearGradient(listOf(Color(0xFFF5F5F7), Color(0xFFE5E5EA)))
-    }
 
-    val borderColor = when {
-        isFocused -> Color.White
-        selected -> Color.White.copy(alpha = 0.85f)
-        else -> Color.White.copy(alpha = 0.18f)
-    }
     val textColor = if (isFocused) Color.Black else Color.White
+    val iconBg = when {
+        isFocused -> Color.Black.copy(alpha = 0.08f)
+        selected -> style.startColor.copy(alpha = 0.45f)
+        else -> style.startColor.copy(alpha = 0.26f)
+    }
+    val iconTint = if (isFocused) Color.Black else Color.White.copy(alpha = 0.92f)
 
     Box(
         modifier = modifier
-            .width(if (isTv) 168.dp else 142.dp)
-            .height(if (isTv) 76.dp else 64.dp)
+            .width(if (isTv) 186.dp else 148.dp)
+            .height(if (isTv) 92.dp else 72.dp)
             .onFocusChanged { isFocused = it.isFocused }
             .tvFocusEffect(
                 focused = isFocused,
                 cornerRadius = 18.dp,
-                focusedScale = 1.045f,
+                focusedScale = 1.065f,
+                softSheen = !isFocused,
                 ringWidth = 0.dp,
             )
-            .clip(RoundedCornerShape(18.dp))
-            .background(if (isFocused) activeBrush else restBrush)
+            .clip(GenreCardShape)
+            .background(if (isFocused) ActiveGenreBrush else restBrush)
             .border(
-                width = if (isFocused || selected) 2.dp else 1.dp,
-                color = borderColor,
-                shape = RoundedCornerShape(18.dp),
+                width = 1.dp,
+                color = when {
+                    isFocused -> Color.Transparent
+                    selected -> style.startColor.copy(alpha = 0.72f)
+                    else -> Color.White.copy(alpha = 0.09f)
+                },
+                shape = GenreCardShape,
             )
-            .tvClickable(onClick = onClick),
+            .tvClickable(onClick = onClick)
+            .padding(horizontal = if (isTv) 16.dp else 12.dp, vertical = if (isTv) 13.dp else 10.dp),
     ) {
-        Icon(
-            imageVector = style.icon,
-            contentDescription = null,
-            tint = if (isFocused) Color.Black.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.28f),
-            modifier = Modifier
-                .padding(end = 10.dp, bottom = 8.dp)
-                .size(if (isTv) 38.dp else 30.dp)
-                .align(Alignment.BottomEnd),
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+        Row(
+            modifier = Modifier.align(Alignment.TopStart),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = genre,
-                color = textColor,
-                fontSize = if (isTv) 15.sp else 14.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (selected && !isFocused) {
+            Box(
+                modifier = Modifier
+                    .size(if (isTv) 28.dp else 24.dp)
+                    .clip(CircleShape)
+                    .background(iconBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = style.icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(if (isTv) 15.dp else 13.dp),
+                )
+            }
+            if (selected) {
                 Text(
                     text = "Active",
-                    color = Color.White.copy(alpha = 0.90f),
+                    color = if (isFocused) Color.Black.copy(alpha = 0.65f) else style.startColor,
                     fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                 )
             }
         }
+        Text(
+            text = genre,
+            color = textColor,
+            fontSize = if (isTv) 16.sp else 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.BottomStart),
+        )
     }
 }
 
@@ -760,12 +1064,17 @@ internal fun DiscoverFilterPill(
     val bgColor = when {
         isFocused -> Color.White
         selected -> Color.White.copy(alpha = 0.20f)
-        else -> Color.White.copy(alpha = 0.07f)
+        else -> Color(0xFF0E0E12).copy(alpha = 0.68f)
     }
     val textColor = when {
         isFocused -> Color.Black
         selected -> Color.White
-        else -> Color.White.copy(alpha = 0.72f)
+        else -> Color.White.copy(alpha = 0.80f)
+    }
+    val borderColor = when {
+        isFocused -> Color.Transparent
+        selected -> Color.White.copy(alpha = 0.34f)
+        else -> Color.White.copy(alpha = 0.14f)
     }
 
     Box(
@@ -778,8 +1087,9 @@ internal fun DiscoverFilterPill(
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
-            .clip(RoundedCornerShape(15.dp))
+            .clip(PillShape)
             .background(bgColor)
+            .border(1.dp, borderColor, PillShape)
             .tvClickable(onClick = onClick)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
@@ -809,30 +1119,111 @@ private fun DesktopSkeletonBox(width: Dp, height: Dp, radius: Dp) {
 }
 
 @Composable
-internal fun DiscoverSkeleton(isTv: Boolean, posterWidth: Dp) {
-    val posterHeight = posterWidth * 1.5f
-    Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 16.dp)) {
-        repeat(3) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+internal fun HeroSkeletonBanner(
+    isTv: Boolean,
+    startPadding: Dp,
+    endPadding: Dp,
+    topBarOverlay: @Composable () -> Unit,
+) {
+    val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    val heroHeight = if (isTv) {
+        (screenHeightDp * 0.72f).dp.coerceIn(360.dp, 405.dp)
+    } else {
+        (screenHeightDp * 0.42f).dp.coerceIn(250.dp, 330.dp)
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(heroHeight)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF141418), Color(0xFF0A0A0D), StreamFlowColors.Background),
+                ),
+            ),
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .padding(start = startPadding, end = endPadding, top = if (isTv) 16.dp else 12.dp),
+        ) {
+            topBarOverlay()
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = startPadding, end = endPadding, bottom = if (isTv) 38.dp else 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(if (isTv) 310.dp else 220.dp)
+                    .height(if (isTv) 36.dp else 28.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White.copy(alpha = 0.08f)),
+            )
+            Box(
+                modifier = Modifier
+                    .width(if (isTv) 200.dp else 150.dp)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color.White.copy(alpha = 0.05f)),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
                 Box(
                     modifier = Modifier
-                        .width(if (isTv) 190.dp else 130.dp)
-                        .height(20.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.White.copy(alpha = 0.08f)),
+                        .width(if (isTv) 104.dp else 88.dp)
+                        .height(if (isTv) 42.dp else 38.dp)
+                        .clip(HeroPlayShape)
+                        .background(Color.White.copy(alpha = 0.12f)),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    repeat(if (isTv) 7 else 4) {
-                        DesktopSkeletonBox(width = posterWidth, height = posterHeight, radius = 13.dp)
-                    }
+                CircularProgressIndicator(
+                    color = Color.White.copy(alpha = 0.5f),
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DiscoverSkeleton(isTv: Boolean, posterWidth: Dp) {
+    val posterHeight = posterWidth * 1.5f
+    Column(
+        modifier = Modifier.padding(horizontal = if (isTv) 66.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 18.dp else 14.dp),
+    ) {
+        // Keep initial loading ultra-light (1 crisp row below the Hero skeleton)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                modifier = Modifier
+                    .width(if (isTv) 160.dp else 120.dp)
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.White.copy(alpha = 0.08f)),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                repeat(if (isTv) 6 else 3) {
+                    DesktopSkeletonBox(width = posterWidth, height = posterHeight, radius = 14.dp)
                 }
             }
         }
     }
 }
+
+private val CwThumbScrim = Brush.verticalGradient(
+    0f to Color.Transparent,
+    0.48f to Color.Transparent,
+    1f to Color.Black.copy(alpha = 0.78f),
+)
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -840,32 +1231,69 @@ internal fun ContinueWatchingRow(
     items: List<PlaybackProgress>,
     isTv: Boolean,
     focusRequesterForKey: (String) -> FocusRequester,
+    artworkFor: (PlaybackProgress) -> String? = { null },
     onResume: (PlaybackProgress) -> Unit,
     onRemove: (PlaybackProgress) -> Unit,
+    onItemFocused: (String) -> Unit = {},
 ) {
+    val rowListState = rememberLazyListState()
+    val rowScope = rememberCoroutineScope()
+
     Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp)) {
         Text(
             text = "Continue Watching",
             style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
-            modifier = Modifier.padding(horizontal = if (isTv) 74.dp else 16.dp),
+            modifier = Modifier.padding(horizontal = if (isTv) 66.dp else 16.dp),
         )
         LazyRow(
+            state = rowListState,
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRestorer(),
             contentPadding = PaddingValues(
-                start = if (isTv) 74.dp else 16.dp,
+                start = if (isTv) 66.dp else 16.dp,
                 end = if (isTv) 20.dp else 16.dp,
-                top = if (isTv) 10.dp else 4.dp,
-                bottom = if (isTv) 10.dp else 4.dp,
+                top = if (isTv) 10.dp else 6.dp,
+                bottom = if (isTv) 10.dp else 6.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 12.dp),
         ) {
-            items(items, key = { it.mediaKey }) { progress ->
+            itemsIndexed(
+                items = items,
+                key = { _, it -> it.mediaKey },
+                contentType = { _, _ -> "cw-card" },
+            ) { idx, progress ->
                 ContinueWatchingCard(
                     progress = progress,
+                    artworkUrl = artworkFor(progress),
                     isTv = isTv,
-                    modifier = Modifier.focusRequester(focusRequesterForKey("cw-${progress.mediaKey}")),
+                    modifier = Modifier
+                        .focusRequester(focusRequesterForKey("cw-${progress.mediaKey}"))
+                        .onFocusChanged { if (it.hasFocus) onItemFocused("cw-${progress.mediaKey}") }
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (ev.nativeKeyEvent.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    if (idx > 0) {
+                                        stepCarouselFocus(rowScope, rowListState, idx - 1) {
+                                            focusRequesterForKey("cw-${items[it].mediaKey}")
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    if (idx < items.lastIndex) {
+                                        stepCarouselFocus(rowScope, rowListState, idx + 1) {
+                                            focusRequesterForKey("cw-${items[it].mediaKey}")
+                                        }
+                                    }
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
                     onResume = { onResume(progress) },
                     onRemove = { onRemove(progress) },
                 )
@@ -877,140 +1305,159 @@ internal fun ContinueWatchingRow(
 @Composable
 private fun ContinueWatchingCard(
     progress: PlaybackProgress,
+    artworkUrl: String?,
     isTv: Boolean,
     onResume: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val cardWidth = if (isTv) 268.dp else 224.dp
+    val density = LocalDensity.current
+    val thumbWidthPx = with(density) { cardWidth.roundToPx() }.coerceAtLeast(448)
+    val thumbHeightPx = (thumbWidthPx * 9) / 16
     val fraction = if (progress.durationMs > 0L) {
-        (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0.03f, 1f)
+        (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0.04f, 1f)
     } else {
         0.15f
     }
-
-    val restCwBrush = remember {
-        Brush.verticalGradient(listOf(Color(0xFF282830), Color(0xFF17171C)))
+    val imageRequest = remember(artworkUrl, context, thumbWidthPx, thumbHeightPx) {
+        artworkUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .memoryCacheKey(url)
+                .diskCacheKey(url)
+                .placeholderMemoryCacheKey(url)
+                .size(thumbWidthPx, thumbHeightPx)
+                .allowHardware(true)
+                .crossfade(false)
+                .build()
+        }
     }
-    val focusedCwBrush = remember {
-        Brush.verticalGradient(listOf(Color(0xFF3A3A44), Color(0xFF22222A)))
+    val subtitle = remember(progress.isNextEpisode, progress.nextEpisodeLabel, progress.remainingMinutes, progress.positionMs, progress.displayHost) {
+        when {
+            progress.isNextEpisode -> "Up Next" + (progress.nextEpisodeLabel?.let { " • $it" } ?: "")
+            progress.remainingMinutes > 0 -> "${formatMinutesSeconds(progress.positionMs)} • ${progress.remainingMinutes}m left"
+            else -> progress.displayHost
+        }
     }
-    val cardShape = RoundedCornerShape(18.dp)
 
+    // Apple TV-style Continue Watching (matches reference 2.jpg / 3.jpg):
+    // full-bleed 16:9 artwork with crisp thin progress bar, remove button on focus, and clean title/meta below.
     Column(
         modifier = modifier
-            .width(if (isTv) 250.dp else 210.dp)
+            .width(cardWidth)
             .onFocusChanged { isFocused = it.isFocused }
-            .tvFocusEffect(
-                focused = isFocused,
-                cornerRadius = 18.dp,
-                focusedScale = 1.045f,
-                ringWidth = 1.5.dp,
-            )
-            .clip(cardShape)
-            .background(if (isFocused) focusedCwBrush else restCwBrush)
-            .border(
-                width = 1.dp,
-                color = Color.White.copy(alpha = if (isFocused) 0.34f else 0.09f),
-                shape = cardShape,
-            )
-            .tvClickable(onClick = onResume)
-            .padding(if (isTv) 16.dp else 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .tvClickable(onClick = onResume),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .tvFocusEffect(
+                    focused = isFocused,
+                    cornerRadius = 14.dp,
+                    focusedScale = 1.065f,
+                    softSheen = true,
+                )
+                .clip(PosterCardShape)
+                .background(if (isFocused) FocusedCwBrush else RestCwBrush),
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f),
-            ) {
+            if (imageRequest != null) {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = progress.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.28f),
+                    modifier = Modifier
+                        .size(38.dp)
+                        .align(Alignment.Center),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(CwThumbScrim),
+            )
+            if (isFocused) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(24.dp)
                         .clip(CircleShape)
-                        .background(Color.White),
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .tvClickable(onClick = onRemove),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.Black,
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Remove from Continue Watching",
+                        tint = Color.White.copy(alpha = 0.90f),
                         modifier = Modifier.size(14.dp),
                     )
                 }
+            }
+            if (!progress.isNextEpisode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                        .height(3.5.dp)
+                        .clip(HeroDotShape)
+                        .background(Color.White.copy(alpha = 0.28f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction)
+                            .height(3.5.dp)
+                            .clip(HeroDotShape)
+                            .background(Color.White),
+                    )
+                }
+            } else {
                 Text(
-                    text = if (progress.isNextEpisode) {
-                        "Up Next" + (progress.nextEpisodeLabel?.let { " • $it" } ?: "")
-                    } else {
-                        progress.displayHost
-                    },
-                    color = Color.White.copy(alpha = 0.66f),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    text = "UP NEXT",
+                    color = Color.Black,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                        .clip(PosterBadgeShape)
+                        .background(Color.White.copy(alpha = 0.94f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
                 )
             }
-            Icon(
-                imageVector = Icons.Filled.Close,
-                contentDescription = "Remove from Continue Watching",
-                tint = Color.White.copy(alpha = 0.55f),
-                modifier = Modifier
-                    .size(18.dp)
-                    .tvClickable(onClick = onRemove),
-            )
         }
-        Text(
-            text = progress.title,
-            color = Color.White,
-            fontSize = if (isTv) 15.sp else 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (progress.isNextEpisode) {
+        Column(
+            modifier = Modifier.padding(horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
             Text(
-                text = "Next episode ready • Open to play",
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
+                text = progress.title,
+                color = if (isFocused) Color.White else StreamFlowColors.OnBackground.copy(alpha = 0.94f),
+                fontSize = if (isTv) 14.sp else 13.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        } else {
-            LinearProgressIndicator(
-                progress = { fraction },
-                color = Color.White,
-                trackColor = Color.White.copy(alpha = 0.16f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
+            Text(
+                text = subtitle,
+                color = if (isFocused) Color.White.copy(alpha = 0.78f) else StreamFlowColors.Muted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "${formatMinutesSeconds(progress.positionMs)} watched",
-                    color = Color.White.copy(alpha = 0.55f),
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                )
-                if (progress.remainingMinutes > 0) {
-                    Text(
-                        text = "${progress.remainingMinutes} min left",
-                        color = Color.White.copy(alpha = 0.55f),
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                    )
-                }
-            }
         }
     }
 }
@@ -1028,24 +1475,37 @@ internal fun NativePosterCarousel(
     firstItemFocusRequester: FocusRequester?,
     focusRequesterForKey: (String) -> FocusRequester,
     onSelectContent: (StreamContent) -> Unit,
+    onItemFocused: (String) -> Unit = {},
 ) {
     val uniqueItems = remember(items) { items.distinctBy { it.id } }
+    val rowListState = rememberLazyListState()
+    val rowScope = rememberCoroutineScope()
+
+    fun requesterFor(idx: Int): FocusRequester {
+        val cardKey = "$title-${uniqueItems[idx].id}"
+        return if (idx == 0 && firstItemFocusRequester != null) {
+            firstItemFocusRequester
+        } else {
+            focusRequesterForKey(cardKey)
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 7.dp else 9.dp)) {
         Text(
             text = title,
             style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
-            modifier = Modifier.padding(horizontal = if (isTv) 74.dp else 16.dp),
+            modifier = Modifier.padding(horizontal = if (isTv) 66.dp else 16.dp),
         )
         LazyRow(
+            state = rowListState,
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRestorer(),
             contentPadding = PaddingValues(
-                start = if (isTv) 74.dp else 16.dp,
+                start = if (isTv) 66.dp else 16.dp,
                 end = if (isTv) 20.dp else 16.dp,
-                top = if (isTv) 10.dp else 4.dp,
-                bottom = if (isTv) 10.dp else 4.dp,
+                top = if (isTv) 12.dp else 6.dp,
+                bottom = if (isTv) 12.dp else 6.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 12.dp),
         ) {
@@ -1056,11 +1516,7 @@ internal fun NativePosterCarousel(
             ) { idx, content ->
                 val cardKey = "$title-${content.id}"
                 val cardRequester = remember(cardKey, idx, firstItemFocusRequester) {
-                    if (idx == 0 && firstItemFocusRequester != null) {
-                        firstItemFocusRequester
-                    } else {
-                        focusRequesterForKey(cardKey)
-                    }
+                    requesterFor(idx)
                 }
                 NativePosterCard(
                     content = content,
@@ -1068,7 +1524,30 @@ internal fun NativePosterCarousel(
                     posterWidthPx = posterWidthPx,
                     posterHeightPx = posterHeightPx,
                     rankNumber = if (ranked) idx + 1 else null,
-                    modifier = Modifier.focusRequester(cardRequester),
+                    modifier = Modifier
+                        .focusRequester(cardRequester)
+                        .onFocusChanged { if (it.hasFocus) onItemFocused(cardKey) }
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (ev.nativeKeyEvent.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    if (idx > 0) {
+                                        stepCarouselFocus(rowScope, rowListState, idx - 1, ::requesterFor)
+                                        true
+                                    } else {
+                                        // At item 0 -> let DPAD_LEFT bubble up to open the Apple TV sidebar
+                                        false
+                                    }
+                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    if (idx < uniqueItems.lastIndex) {
+                                        stepCarouselFocus(rowScope, rowListState, idx + 1, ::requesterFor)
+                                    }
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
                     onClick = { onSelectContent(content) },
                 )
             }
@@ -1109,7 +1588,7 @@ internal fun NativePosterCard(
         ).joinToString("  \u2022  ")
     }
     val ratingText = remember(content.rating) {
-        content.rating?.takeIf { it > 0.0 }?.let { String.format(java.util.Locale.US, "%.1f", it) }
+        content.rating?.takeIf { it > 0.0 }?.let { "★ ${String.format(java.util.Locale.US, "%.1f", it)}" }
     }
 
     Column(
@@ -1119,7 +1598,8 @@ internal fun NativePosterCard(
             .tvClickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Artwork-only GPU focus scale + subtle glass rim so dark posters stand out cleanly against black.
+        // Apple TV-style artwork card: soft floating pop-up lift (1.075x) with whisper-thin sheen
+        // instead of a harsh boxed white layout outline.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1127,20 +1607,13 @@ internal fun NativePosterCard(
                 .tvFocusEffect(
                     focused = isFocused,
                     cornerRadius = 14.dp,
-                    focusedScale = 1.045f,
-                    ringWidth = 2.dp,
+                    focusedScale = 1.075f,
+                    softSheen = true,
                 )
-                .clip(RoundedCornerShape(14.dp))
-                .background(StreamFlowColors.SurfaceVariant)
-                .border(1.dp, Color.White.copy(alpha = if (isFocused) 0.0f else 0.08f), RoundedCornerShape(14.dp)),
+                .clip(PosterCardShape)
+                .background(StreamFlowColors.SurfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Filled.Movie,
-                contentDescription = null,
-                tint = StreamFlowColors.Muted.copy(alpha = 0.5f),
-                modifier = Modifier.size(34.dp),
-            )
             if (imageModel != null) {
                 AsyncImage(
                     model = imageModel,
@@ -1148,46 +1621,35 @@ internal fun NativePosterCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Movie,
+                    contentDescription = null,
+                    tint = StreamFlowColors.Muted.copy(alpha = 0.5f),
+                    modifier = Modifier.size(34.dp),
+                )
             }
-            ratingText?.let { formatted ->
-                Row(
+            if (ratingText != null) {
+                Text(
+                    text = ratingText,
+                    color = if (isFocused) StreamFlowColors.FavoriteGold else Color.White.copy(alpha = 0.88f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.Black.copy(alpha = 0.68f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Star,
-                        contentDescription = null,
-                        tint = StreamFlowColors.FavoriteGold,
-                        modifier = Modifier.size(10.dp),
-                    )
-                    Text(
-                        text = formatted,
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+                        .clip(PosterBadgeShape)
+                        .background(if (isFocused) RatingBadgeBg else Color.Black.copy(alpha = 0.52f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                )
             }
-            // Apple TV-style ranked poster (matches reference 3.jpg): bold translucent rank numeral top-left
-            // and title/genre softly grounded inside the card over a bottom gradient fade.
+            // Apple TV-style ranked poster (matches reference 3.jpg): hoisted gradient + rank numeral + title
             if (rankNumber != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Black.copy(alpha = 0.32f),
-                                0.32f to Color.Transparent,
-                                0.60f to Color.Transparent,
-                                1f to Color.Black.copy(alpha = 0.86f),
-                            ),
-                        ),
+                        .background(RankedPosterGradient),
                 )
                 Text(
                     text = "$rankNumber",

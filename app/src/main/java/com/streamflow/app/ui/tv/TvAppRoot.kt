@@ -2,9 +2,7 @@ package com.streamflow.app.ui.tv
 
 import androidx.activity.compose.BackHandler
 import android.view.KeyEvent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -55,6 +53,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
@@ -99,6 +98,7 @@ import com.streamflow.app.playback.canonicalProgressKey
 import com.streamflow.app.player.NativeVideoPlayerScreen
 import com.streamflow.app.ui.components.AppUpdateDialog
 import com.streamflow.app.ui.components.AppUpdateEffects
+import com.streamflow.app.ui.components.AppleTvEaseOut
 import com.streamflow.app.ui.components.StreamFlowBrandHeader
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.components.tvFocusEffect
@@ -192,10 +192,10 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
     val liveBetterSourceNotice by viewModel.liveBetterSourceNotice.collectAsState()
 
     // Full-bleed edge-to-edge layout on TV (matching Apple TV 1.jpg/2.jpg):
-    // Discover stretches corner-to-corner behind the floating AMOLED glass rail.
+    // Discover stretches corner-to-corner behind a minimal translucent rail that expands into the Apple TV drawer.
     val tvSafeHorizontal = 10.dp
     val tvSafeVertical = 12.dp
-    val sidebarCollapsedWidth = 52.dp
+    val sidebarCollapsedWidth = 44.dp
     val contentStartInset = tvSafeHorizontal + sidebarCollapsedWidth + 12.dp
     val sidebarDestinations = StreamFlowDestination.tvSidebarItems
     var isSidebarOpen by remember { mutableStateOf(false) }
@@ -513,6 +513,7 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         onToggleTvPerformanceMode = { viewModel.toggleTvPerformanceMode() },
                         onToggleLowRenderMode = { viewModel.toggleLowRenderMode() },
                         onToggleScreenTransitions = { viewModel.toggleScreenTransitions() },
+                        onCyclePerformanceProfile = { viewModel.cyclePerformanceProfile() },
                         onToggleThemeMode = { viewModel.toggleThemeMode() },
                         onCycleDefaultQuality = { viewModel.cycleDefaultVideoQuality() },
                         onCyclePreferredAudio = { viewModel.cyclePreferredAudioLanguage() },
@@ -1021,16 +1022,16 @@ private fun TvFloatingSidebar(
     safeVerticalPadding: androidx.compose.ui.unit.Dp = 12.dp,
     collapsedWidth: androidx.compose.ui.unit.Dp = 52.dp,
 ) {
-    val sidebarWidth by animateDpAsState(
-        targetValue = if (isOpen) 210.dp else collapsedWidth,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "tvSidebarWidth",
-    )
-    val scrimAlpha = animateFloatAsState(
-        targetValue = if (isOpen) 1f else 0f,
-        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
-        label = "tvSidebarScrim",
-    )
+    val sidebarWidth = if (isOpen) 232.dp else collapsedWidth
+    val openAnim = remember { Animatable(if (isOpen) 1f else 0f) }
+    LaunchedEffect(isOpen) {
+        if (isOpen) {
+            openAnim.snapTo(0f)
+            openAnim.animateTo(1f, tween(durationMillis = 145, easing = AppleTvEaseOut))
+        } else {
+            openAnim.snapTo(0f)
+        }
+    }
 
     val timeFormatter = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
     var clockText by remember { mutableStateOf(timeFormatter.format(Date())) }
@@ -1041,74 +1042,99 @@ private fun TvFloatingSidebar(
         }
     }
 
-    val sidebarShape = RoundedCornerShape(24.dp)
+    val sidebarShape = remember { RoundedCornerShape(26.dp) }
     val scrimInteraction = remember { MutableInteractionSource() }
 
     Box(modifier = modifier) {
-        // Draw-phase dimming scrim behind the open sidebar (zero blur overhead on Mali-470).
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawBehind {
-                    val alpha = 0.58f * scrimAlpha.value
-                    if (alpha > 0.005f) drawRect(color = Color.Black, alpha = alpha)
-                }
-                .then(
-                    if (isOpen) {
-                        Modifier.clickable(
-                            interactionSource = scrimInteraction,
-                            indication = null,
-                            onClick = onDismiss,
-                        )
-                    } else {
-                        Modifier
-                    },
-                ),
-        )
+        // Static scrim avoids redrawing a full-screen 1080p rect every animation frame on Mali-470.
+        if (isOpen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind { drawRect(color = Color.Black, alpha = 0.56f) }
+                    .clickable(
+                        interactionSource = scrimInteraction,
+                        indication = null,
+                        onClick = onDismiss,
+                    ),
+            )
+        }
+        // Pivot expansion directly around the active/focused sidebar option beside the collapsed rail.
+        val focusedPivotY = if (destinations.isNotEmpty()) {
+            ((focusedIndex + 1f) / (destinations.size + 1.2f)).coerceIn(0.18f, 0.88f)
+        } else {
+            0.5f
+        }
         Column(
             modifier = Modifier
+                // Keep BOTH collapsed & expanded states anchored at CenterStart so icons never jump vertically!
                 .align(Alignment.CenterStart)
                 .padding(start = safeStartPadding, top = safeVerticalPadding, bottom = safeVerticalPadding)
+                .graphicsLayer {
+                    if (isOpen) {
+                        val p = openAnim.value
+                        val s = 0.94f + 0.06f * p
+                        scaleX = s
+                        scaleY = s
+                        transformOrigin = TransformOrigin(0f, focusedPivotY)
+                    } else {
+                        scaleX = 1f
+                        scaleY = 1f
+                    }
+                }
                 .width(sidebarWidth)
                 .wrapContentHeight()
                 .clip(sidebarShape)
-                // AMOLED Black Glass surface matching Apple TV dark floating overlay
-                .background(Color(0xFF050507).copy(alpha = if (isOpen) 0.94f else 0.72f))
+                // Apple TV floating matte dark glass drawer (matches reference 1.jpg)
+                .background(if (isOpen) Color(0xFF1C1C20).copy(alpha = 0.95f) else Color(0xFF0A0A0D).copy(alpha = 0.52f))
                 .border(
                     width = 1.dp,
-                    color = Color.White.copy(alpha = if (isOpen) 0.14f else 0.10f),
+                    color = Color.White.copy(alpha = if (isOpen) 0.14f else 0.07f),
                     shape = sidebarShape,
                 )
                 .focusProperties { canFocus = false }
-                .padding(horizontal = if (isOpen) 8.dp else 5.dp, vertical = 10.dp),
+                .padding(horizontal = if (isOpen) 10.dp else 4.dp, vertical = if (isOpen) 14.dp else 8.dp),
             horizontalAlignment = Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(if (isOpen) 4.dp else 3.dp, Alignment.CenterVertically),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(34.dp)
+                    .height(if (isOpen) 38.dp else 30.dp)
                     .padding(horizontal = if (isOpen) 8.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = if (isOpen) Arrangement.SpaceBetween else Arrangement.Center,
             ) {
                 StreamFlowBrandHeader(
-                    iconSize = 24.dp,
+                    iconSize = if (isOpen) 26.dp else 20.dp,
                     fontSize = 14.sp,
                     showWordmark = isOpen,
                 )
                 if (isOpen) {
                     Text(
                         text = clockText,
-                        color = Color.White.copy(alpha = 0.58f),
-                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.56f),
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                     )
                 }
             }
 
+            if (isOpen) {
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+
             destinations.forEachIndexed { idx, destination ->
+                if (isOpen && destination == StreamFlowDestination.SETTINGS && idx > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .height(1.dp)
+                            .background(Color.White.copy(alpha = 0.10f)),
+                    )
+                }
                 TvSidebarItem(
                     label = destination.label,
                     icon = destination.icon(),

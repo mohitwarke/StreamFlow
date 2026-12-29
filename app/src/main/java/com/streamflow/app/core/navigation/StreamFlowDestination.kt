@@ -13,13 +13,12 @@ enum class StreamFlowDestination(
     SETTINGS("settings", "Settings");
 
     companion object {
-        /** Primary TV sidebar items (History moved under Settings so Search sits right after Discover). */
+        /** Primary TV sidebar items (Favorites & History live under Websites & Settings). */
         val tvSidebarItems: List<StreamFlowDestination> = listOf(
             DISCOVER,
             SEARCH,
             LIBRARY,
             SOURCES,
-            FAVORITES,
             SETTINGS,
         )
 
