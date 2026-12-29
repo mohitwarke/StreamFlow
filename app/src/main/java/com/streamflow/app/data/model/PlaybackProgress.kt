@@ -13,7 +13,17 @@ data class PlaybackProgress(
     val positionMs: Long,
     val durationMs: Long,
     val updatedAt: Long,
+    val isNextEpisode: Boolean = false,
+    val tmdbId: Int? = null,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
 ) {
+    val hasNextEpisodeTaken: Boolean
+        get() = isNextEpisode && tmdbId != null && seasonNumber != null && episodeNumber != null
+
+    val nextEpisodeLabel: String?
+        get() = if (hasNextEpisodeTaken) "S${seasonNumber}E${episodeNumber}" else null
+
     val displayHost: String
         get() = if (pageUrl.startsWith("streamflow://", ignoreCase = true)) {
             streamUrl?.takeIf { it.isNotBlank() }?.let { UrlValidator.extractDisplayHost(it) }
@@ -37,8 +47,8 @@ data class PlaybackProgress(
         }
 
     val isInProgress: Boolean
-        get() = positionMs >= MIN_RESUME_POSITION_MS &&
-            (durationMs <= 0L || progressFraction < COMPLETED_THRESHOLD)
+        get() = isNextEpisode || (positionMs >= MIN_RESUME_POSITION_MS &&
+            (durationMs <= 0L || progressFraction < COMPLETED_THRESHOLD))
 
     companion object {
         const val MIN_RESUME_POSITION_MS = 10_000L

@@ -35,7 +35,7 @@ class StreamFlowApp : Application(), ImageLoaderFactory {
                     .build()
             }
             .allowHardware(true)
-            .allowRgb565(profile.aggressiveGpuSaver)
+            // Decode in full ARGB_8888: RGB565 caused visible banding/softness on low-RAM TVs.
             .respectCacheHeaders(false)
             .crossfade(false)
             .build()

@@ -109,6 +109,152 @@ import kotlinx.coroutines.launch
 
 private const val PosterAspectRatio = 2f / 3f
 
+/**
+ * Lightweight Apple TV-style featured spotlight: a single backdrop layer that rotates every 8s
+ * with no pager/composition duplication. Rotation pauses while focused or covered by an overlay.
+ */
+@Composable
+internal fun FeaturedSpotlightRow(
+    items: List<StreamContent>,
+    isTv: Boolean,
+    autoRotate: Boolean,
+    onSelectContent: (StreamContent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val uniqueItems = remember(items) {
+        items.distinctBy { TmdbCatalogClient.stableContentKey(it) }.take(6)
+    }
+    if (uniqueItems.isEmpty()) return
+    var index by remember(uniqueItems) { mutableIntStateOf(0) }
+    var isFocused by remember { mutableStateOf(false) }
+    val safeIndex = index.coerceIn(0, uniqueItems.lastIndex)
+
+    LaunchedEffect(uniqueItems, autoRotate, isFocused) {
+        if (!autoRotate || isFocused || uniqueItems.size <= 1) return@LaunchedEffect
+        while (true) {
+            delay(8_000L)
+            index = (index + 1) % uniqueItems.size
+        }
+    }
+
+    val item = uniqueItems[safeIndex]
+    val context = LocalContext.current
+    val imageUrl = item.backdropUrl ?: item.posterUrl
+    val imageRequest = remember(imageUrl, context) {
+        imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .memoryCacheKey(url)
+                .diskCacheKey(url)
+                .placeholderMemoryCacheKey(url)
+                .size(1280, 720)
+                .allowHardware(true)
+                .crossfade(false)
+                .build()
+        }
+    }
+    val bannerShape = RoundedCornerShape(22.dp)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(if (isTv) 196.dp else 150.dp)
+            .onFocusChanged { isFocused = it.isFocused }
+            .tvFocusEffect(
+                focused = isFocused,
+                cornerRadius = 22.dp,
+                focusedScale = 1.015f,
+                ringWidth = 2.dp,
+            )
+            .clip(bannerShape)
+            .background(StreamFlowColors.SurfaceVariant)
+            .tvClickable { onSelectContent(item) },
+    ) {
+        if (imageRequest != null) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color.Black.copy(alpha = 0.84f), Color.Black.copy(alpha = 0.30f), Color.Transparent),
+                    ),
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                    ),
+                ),
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(
+                    start = if (isTv) 22.dp else 16.dp,
+                    end = if (isTv) 80.dp else 60.dp,
+                    bottom = if (isTv) 16.dp else 12.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = "FEATURED",
+                color = StreamFlowColors.Primary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.2.sp,
+            )
+            Text(
+                text = item.title,
+                style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta = listOfNotNull(
+                item.releaseYear?.toString(),
+                item.contentType.label,
+                item.rating?.takeIf { it > 0.0 }?.let { String.format(java.util.Locale.US, "%.1f", it) },
+            ).joinToString("  \u2022  ")
+            if (meta.isNotBlank()) {
+                Text(
+                    text = meta,
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = if (isTv) 22.dp else 16.dp, bottom = if (isTv) 16.dp else 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            uniqueItems.indices.forEach { i ->
+                Box(
+                    modifier = Modifier
+                        .width(if (i == safeIndex) 18.dp else 6.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (i == safeIndex) Color.White else Color.White.copy(alpha = 0.38f)),
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun SearchField(
@@ -705,7 +851,11 @@ private fun ContinueWatchingCard(
                     )
                 }
                 Text(
-                    text = progress.displayHost,
+                    text = if (progress.isNextEpisode) {
+                        "Up Next" + (progress.nextEpisodeLabel?.let { " • $it" } ?: "")
+                    } else {
+                        progress.displayHost
+                    },
                     color = Color.White.copy(alpha = 0.66f),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -730,33 +880,44 @@ private fun ContinueWatchingCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        LinearProgressIndicator(
-            progress = { fraction },
-            color = Color.White,
-            trackColor = Color.White.copy(alpha = 0.16f),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(RoundedCornerShape(2.dp)),
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        if (progress.isNextEpisode) {
             Text(
-                text = "${formatMinutesSeconds(progress.positionMs)} watched",
-                color = Color.White.copy(alpha = 0.55f),
+                text = "Next episode ready • Open to play",
+                color = Color.White.copy(alpha = 0.72f),
                 fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            if (progress.remainingMinutes > 0) {
+        } else {
+            LinearProgressIndicator(
+                progress = { fraction },
+                color = Color.White,
+                trackColor = Color.White.copy(alpha = 0.16f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp)),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = "${progress.remainingMinutes} min left",
+                    text = "${formatMinutesSeconds(progress.positionMs)} watched",
                     color = Color.White.copy(alpha = 0.55f),
                     fontSize = 11.sp,
                     maxLines = 1,
                 )
+                if (progress.remainingMinutes > 0) {
+                    Text(
+                        text = "${progress.remainingMinutes} min left",
+                        color = Color.White.copy(alpha = 0.55f),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

@@ -2,6 +2,8 @@ package com.streamflow.app.ui.discover
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -101,6 +103,7 @@ import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.components.tvFocusEffect
+import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
 import java.util.Locale
@@ -161,6 +164,7 @@ internal fun SourcesDrawerDialog(
         }
     }
 
+    val transitionsEnabled = LocalScreenTransitionsEnabled.current
     Dialog(
         onDismissRequest = close,
         properties = DialogProperties(
@@ -171,8 +175,8 @@ internal fun SourcesDrawerDialog(
         Box(modifier = Modifier.fillMaxSize()) {
             AnimatedVisibility(
                 visible = visible,
-                enter = fadeIn(animationSpec = tween(180)),
-                exit = fadeOut(animationSpec = tween(150)),
+                enter = if (transitionsEnabled) fadeIn(animationSpec = tween(160)) else EnterTransition.None,
+                exit = if (transitionsEnabled) fadeOut(animationSpec = tween(130)) else ExitTransition.None,
             ) {
                 Box(
                     modifier = Modifier
@@ -187,14 +191,22 @@ internal fun SourcesDrawerDialog(
             AnimatedVisibility(
                 visible = visible,
                 modifier = Modifier.align(Alignment.CenterEnd),
-                enter = slideInHorizontally(
-                    animationSpec = tween(240),
-                    initialOffsetX = { it },
-                ),
-                exit = slideOutHorizontally(
-                    animationSpec = tween(180),
-                    targetOffsetX = { it },
-                ),
+                enter = if (transitionsEnabled) {
+                    slideInHorizontally(
+                        animationSpec = tween(200),
+                        initialOffsetX = { it },
+                    )
+                } else {
+                    EnterTransition.None
+                },
+                exit = if (transitionsEnabled) {
+                    slideOutHorizontally(
+                        animationSpec = tween(150),
+                        targetOffsetX = { it },
+                    )
+                } else {
+                    ExitTransition.None
+                },
             ) {
                 val panelShape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)
                 Column(
@@ -558,15 +570,18 @@ private fun EpisodeCard(
     val thumbShape = RoundedCornerShape(14.dp)
     val cardShape = RoundedCornerShape(16.dp)
     val interactionSource = remember { MutableInteractionSource() }
+    val stillDensity = LocalDensity.current
+    val stillWidthPx = with(stillDensity) { cardWidth.roundToPx() }.coerceAtLeast(512)
+    val stillHeightPx = (stillWidthPx * 9) / 16
 
-    val imageRequest = remember(episode.stillUrl, context) {
+    val imageRequest = remember(episode.stillUrl, context, stillWidthPx) {
         episode.stillUrl?.takeIf { it.isNotBlank() }?.let { url ->
             ImageRequest.Builder(context)
                 .data(url)
                 .memoryCacheKey(url)
                 .diskCacheKey(url)
                 .placeholderMemoryCacheKey(url)
-                .size(512, 288)
+                .size(stillWidthPx, stillHeightPx)
                 .allowHardware(true)
                 .crossfade(false)
                 .build()

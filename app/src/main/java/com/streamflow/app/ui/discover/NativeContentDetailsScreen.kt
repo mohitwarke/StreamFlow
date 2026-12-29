@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -256,14 +257,18 @@ fun NativeContentDetailsScreen(
     }
 
     val heroImageUrl = effectiveContent.backdropUrl ?: effectiveContent.posterUrl
-    val heroImageRequest = remember(heroImageUrl, context) {
+    val configuration = LocalConfiguration.current
+    val heroDensity = LocalDensity.current
+    val heroWidthPx = with(heroDensity) { configuration.screenWidthDp.dp.roundToPx() }.coerceIn(1280, 1920)
+    val heroHeightPx = with(heroDensity) { configuration.screenHeightDp.dp.roundToPx() }.coerceIn(720, 1080)
+    val heroImageRequest = remember(heroImageUrl, context, heroWidthPx, heroHeightPx) {
         heroImageUrl?.takeIf { it.isNotBlank() }?.let { url ->
             ImageRequest.Builder(context)
                 .data(url)
                 .memoryCacheKey(url)
                 .diskCacheKey(url)
                 .placeholderMemoryCacheKey(url)
-                .size(1280, 720)
+                .size(heroWidthPx, heroHeightPx)
                 .allowHardware(true)
                 .crossfade(false)
                 .build()

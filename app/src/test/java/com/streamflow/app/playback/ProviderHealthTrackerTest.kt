@@ -1,0 +1,95 @@
+package com.streamflow.app.playback
+
+import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProviderHealthTrackerTest {
+
+    @Test
+    fun opensCircuitAfterThresholdAndClosesAfterCooldown() {
+        var now = 1_000L
+        val tracker = ProviderHealthTracker(failureThreshold = 3, cooldownMs = 60_000L, clock = { now })
+
+        tracker.recordFailure("scraper-a")
+        tracker.recordFailure("scraper-a")
+        assertFalse(tracker.isOpen("scraper-a"))
+        assertEquals(2, tracker.consecutiveFailures("scraper-a"))
+
+        tracker.recordFailure("scraper-a")
+        assertTrue(tracker.isOpen("scraper-a"))
+
+        now += 60_000L
+        assertFalse(tracker.isOpen("scraper-a"))
+        assertEquals(0, tracker.consecutiveFailures("scraper-a"))
+    }
+
+    @Test
+    fun successResetsFailureStreak() {
+        val tracker = ProviderHealthTracker(failureThreshold = 2, cooldownMs = 10_000L)
+        tracker.recordFailure("p")
+        tracker.recordSuccess("p")
+        tracker.recordFailure("p")
+        assertFalse(tracker.isOpen("p"))
+    }
+
+    @Test
+    fun resolverSkipsOpenProvidersButKeepsCountingCompleted() = runTest {
+        val tracker = ProviderHealthTracker(failureThreshold = 1, cooldownMs = 60_000L)
+        tracker.recordFailure("dead")
+        var deadCalls = 0
+        val dead = object : StreamCandidateProvider {
+            override val providerId = "dead"
+            override val displayName = "Dead"
+            override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> {
+                deadCalls++
+                return emptyList()
+            }
+        }
+        val healthy = object : StreamCandidateProvider {
+            override val providerId = "healthy"
+            override val displayName = "Healthy"
+            override suspend fun fetchCandidates() = listOf(
+                ResolvedStreamCandidate(
+                    id = "s",
+                    sourceId = "healthy",
+                    sourceName = "Healthy",
+                    title = "Stream",
+                    url = "https://cdn.example.com/stream.m3u8",
+                    formatLabel = "HLS",
+                    priorityScore = 50,
+                ),
+            )
+        }
+
+        val updates = SourceResolver(maxConcurrency = 2, health = tracker)
+            .resolve(listOf(dead, healthy))
+            .toList()
+
+        assertEquals(0, deadCalls)
+        val finalUpdate = updates.last()
+        assertFalse(finalUpdate.isSearching)
+        assertEquals(2, finalUpdate.completedSources)
+        assertEquals(1, finalUpdate.candidates.size)
+    }
+
+    @Test
+    fun resolverOpensCircuitAfterRepeatedFailures() = runTest {
+        val tracker = ProviderHealthTracker(failureThreshold = 2, cooldownMs = 60_000L)
+        val failing = object : StreamCandidateProvider {
+            override val providerId = "flaky"
+            override val displayName = "Flaky"
+            override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> {
+                error("boom")
+            }
+        }
+        val resolver = SourceResolver(maxConcurrency = 1, health = tracker)
+        resolver.resolve(listOf(failing)).toList()
+        resolver.resolve(listOf(failing)).toList()
+        assertTrue(tracker.isOpen("flaky"))
+    }
+}

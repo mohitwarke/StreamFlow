@@ -12,6 +12,9 @@ interface HistoryDao {
     @Query("SELECT * FROM history ORDER BY visitedAt DESC LIMIT :limit")
     fun observeRecent(limit: Int = 50): Flow<List<HistoryEntity>>
 
+    @Query("SELECT * FROM history ORDER BY visitedAt DESC")
+    suspend fun getAll(): List<HistoryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entry: HistoryEntity)
 

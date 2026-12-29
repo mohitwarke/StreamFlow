@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import com.streamflow.app.BuildConfig
+import com.streamflow.app.core.common.AppUpdateDownloadState
 import com.streamflow.app.core.common.DevicePerformanceDetector
 import com.streamflow.app.core.common.WebViewDiagnostics
 import com.streamflow.app.data.model.BrowserPreferences
@@ -50,6 +53,7 @@ fun TvSettingsScreen(
     onToggleClearCacheOnExit: () -> Unit,
     onToggleTvPerformanceMode: () -> Unit,
     onToggleLowRenderMode: () -> Unit,
+    onToggleScreenTransitions: () -> Unit,
     onToggleThemeMode: () -> Unit,
     onCycleDefaultQuality: () -> Unit,
     onCyclePreferredAudio: () -> Unit,
@@ -63,8 +67,28 @@ fun TvSettingsScreen(
     modifier: Modifier = Modifier,
     isCheckingUpdate: Boolean = false,
     hasUpdateAvailable: Boolean = false,
+    updateDownloadState: AppUpdateDownloadState = AppUpdateDownloadState.Idle,
     onCheckForUpdate: () -> Unit = {},
+    onExportBackup: suspend () -> Result<String> = {
+        Result.failure(IllegalStateException("Backup is unavailable"))
+    },
+    onImportBackup: (String) -> Unit = {},
+    onShowStatus: (String) -> Unit = {},
+    traktState: com.streamflow.app.feature.home.TraktUiState =
+        com.streamflow.app.feature.home.TraktUiState(),
+    onConnectTrakt: (String, String) -> Unit = { _, _ -> },
+    onCancelTraktConnect: () -> Unit = {},
+    onDisconnectTrakt: () -> Unit = {},
 ) {
+    val backupActions = com.streamflow.app.ui.components.rememberBackupFileActions(
+        onExportBackup = onExportBackup,
+        onImportBackup = onImportBackup,
+        onStatusMessage = onShowStatus,
+    )
+    var showTraktDialog by remember { mutableStateOf(false) }
+    val updateReady = updateDownloadState is AppUpdateDownloadState.ReadyToInstall
+    val updateDownloading = updateDownloadState as? AppUpdateDownloadState.Downloading
+    val updateDownloadPercent = updateDownloading?.progress?.let { "${(it * 100f).toInt()}%" }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 40.dp),
@@ -92,18 +116,27 @@ fun TvSettingsScreen(
         }
         item(key = "setting-check-update") {
             TvSettingsRow(
-                title = if (hasUpdateAvailable) "Update Available" else "Check for Updates",
-                subtitle = if (hasUpdateAvailable) {
-                    "A new version is ready to download inside StreamFlow"
-                } else {
-                    "Current version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) — checks GitHub Releases"
+                title = when {
+                    updateReady -> "Update Ready to Install"
+                    updateDownloading != null -> "Downloading Update"
+                    hasUpdateAvailable -> "Update Available"
+                    else -> "Check for Updates"
+                },
+                subtitle = when {
+                    updateReady -> "Downloaded and verified — tap to install now or choose Later"
+                    updateDownloading != null -> "Downloading in the background — tap to view progress"
+                    hasUpdateAvailable -> "A new version is ready to download inside StreamFlow"
+                    else -> "Current version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) — checks GitHub Releases"
                 },
                 badgeText = when {
+                    updateReady -> "Install"
+                    updateDownloading != null -> updateDownloadPercent?.let { "Downloading $it" } ?: "Downloading"
                     isCheckingUpdate -> "Checking…"
                     hasUpdateAvailable -> "Install"
                     else -> "Check Now"
                 },
                 isActiveBadge = true,
+                showNotificationDot = updateReady || updateDownloading != null || hasUpdateAvailable,
                 onClick = onCheckForUpdate,
             )
         }
@@ -174,6 +207,15 @@ fun TvSettingsScreen(
                 onClick = onToggleLowRenderMode,
             )
         }
+        item(key = "setting-transitions") {
+            TvSettingsRow(
+                title = "Screen Transitions",
+                subtitle = "Smooth GPU-only fade between screens. Turn off for instant switching on slower TVs.",
+                badgeText = if (preferences.screenTransitions) "ON" else "OFF",
+                isActiveBadge = preferences.screenTransitions,
+                onClick = onToggleScreenTransitions,
+            )
+        }
         item(key = "setting-cache-exit") {
             TvSettingsRow(
                 title = "Clear Cache on Browser Exit",
@@ -235,6 +277,50 @@ fun TvSettingsScreen(
                 subtitle = "Color and background contrast for embedded captions",
                 badgeText = preferences.subtitleStylePreset.label,
                 onClick = onCycleSubtitleStyle,
+            )
+        }
+
+        item(key = "section-integrations") {
+            SettingsSectionHeader("Integrations")
+        }
+        item(key = "setting-trakt") {
+            TvSettingsRow(
+                title = "Trakt",
+                subtitle = when {
+                    preferences.traktConnected && preferences.traktUsername != null ->
+                        "Connected as ${preferences.traktUsername} • Scrobbles native player progress"
+                    preferences.traktConnected ->
+                        "Connected • Scrobbles native player progress"
+                    else ->
+                        "Connect your Trakt account to scrobble movies and episodes from the native player"
+                },
+                badgeText = when {
+                    traktState.isPolling -> "Waiting…"
+                    preferences.traktConnected -> "Connected"
+                    else -> "Connect"
+                },
+                isActiveBadge = preferences.traktConnected,
+                onClick = { showTraktDialog = true },
+            )
+        }
+
+        item(key = "section-backup") {
+            SettingsSectionHeader("Backup & Restore")
+        }
+        item(key = "setting-export-backup") {
+            TvSettingsRow(
+                title = "Export Backup",
+                subtitle = "Save websites, watchlist, sources, progress and preferences to a JSON file (no API keys or secrets)",
+                badgeText = "Export",
+                onClick = { backupActions.onExport() },
+            )
+        }
+        item(key = "setting-import-backup") {
+            TvSettingsRow(
+                title = "Restore Backup",
+                subtitle = "Import a StreamFlow backup JSON file and merge it into this device",
+                badgeText = "Restore",
+                onClick = { backupActions.onImport() },
             )
         }
 
@@ -321,6 +407,23 @@ fun TvSettingsScreen(
             }
         }
     }
+
+    if (showTraktDialog) {
+        com.streamflow.app.ui.components.TraktConnectionDialog(
+            preferences = preferences,
+            traktState = traktState,
+            onConnect = { id, secret -> onConnectTrakt(id, secret) },
+            onCancelConnect = {
+                onCancelTraktConnect()
+                showTraktDialog = false
+            },
+            onDisconnect = {
+                onDisconnectTrakt()
+                showTraktDialog = false
+            },
+            onDismiss = { showTraktDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -342,6 +445,7 @@ private fun TvSettingsRow(
     badgeText: String,
     onClick: () -> Unit,
     isActiveBadge: Boolean = false,
+    showNotificationDot: Boolean = false,
     isDanger: Boolean = false,
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -417,19 +521,32 @@ private fun TvSettingsRow(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(badgeBg)
-                .padding(horizontal = 13.dp, vertical = 6.dp),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = badgeText,
-                color = badgeColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
+            if (showNotificationDot) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(if (isFocused) Color.Black else StreamFlowColors.Primary),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(badgeBg)
+                    .padding(horizontal = 13.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = badgeText,
+                    color = badgeColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

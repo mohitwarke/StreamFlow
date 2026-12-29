@@ -13,13 +13,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.streamflow.app.BuildConfig
+import com.streamflow.app.core.common.AppUpdateDownloadState
 import com.streamflow.app.core.common.WebViewDiagnostics
 import com.streamflow.app.data.model.BrowserPreferences
 import com.streamflow.app.ui.theme.StreamFlowColors
@@ -46,6 +52,7 @@ fun MobileSettingsScreen(
     onToggleBlockPopups: () -> Unit,
     onToggleClearCacheOnExit: () -> Unit,
     onToggleLowRenderMode: () -> Unit,
+    onToggleScreenTransitions: () -> Unit,
     onToggleThemeMode: () -> Unit,
     onCycleDefaultQuality: () -> Unit,
     onCyclePreferredAudio: () -> Unit,
@@ -59,8 +66,28 @@ fun MobileSettingsScreen(
     modifier: Modifier = Modifier,
     isCheckingUpdate: Boolean = false,
     hasUpdateAvailable: Boolean = false,
+    updateDownloadState: AppUpdateDownloadState = AppUpdateDownloadState.Idle,
     onCheckForUpdate: () -> Unit = {},
+    onExportBackup: suspend () -> Result<String> = {
+        Result.failure(IllegalStateException("Backup is unavailable"))
+    },
+    onImportBackup: (String) -> Unit = {},
+    onShowStatus: (String) -> Unit = {},
+    traktState: com.streamflow.app.feature.home.TraktUiState =
+        com.streamflow.app.feature.home.TraktUiState(),
+    onConnectTrakt: (String, String) -> Unit = { _, _ -> },
+    onCancelTraktConnect: () -> Unit = {},
+    onDisconnectTrakt: () -> Unit = {},
 ) {
+    val backupActions = com.streamflow.app.ui.components.rememberBackupFileActions(
+        onExportBackup = onExportBackup,
+        onImportBackup = onImportBackup,
+        onStatusMessage = onShowStatus,
+    )
+    var showTraktDialog by remember { mutableStateOf(false) }
+    val updateReady = updateDownloadState is AppUpdateDownloadState.ReadyToInstall
+    val updateDownloading = updateDownloadState as? AppUpdateDownloadState.Downloading
+    val updateDownloadPercent = updateDownloading?.progress?.let { "${(it * 100f).toInt()}%" }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 20.dp),
@@ -79,17 +106,26 @@ fun MobileSettingsScreen(
                 MobileSettingsHeader("App Updates")
                 MobileSettingsGroup {
                     MobileSettingsActionRow(
-                        title = if (hasUpdateAvailable) "Update Available" else "Check for Updates",
-                        subtitle = if (hasUpdateAvailable) {
-                            "A new version is ready to download inside StreamFlow"
-                        } else {
-                            "Current version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
+                        title = when {
+                            updateReady -> "Update Ready to Install"
+                            updateDownloading != null -> "Downloading Update"
+                            hasUpdateAvailable -> "Update Available"
+                            else -> "Check for Updates"
+                        },
+                        subtitle = when {
+                            updateReady -> "Downloaded and verified — tap to install now or choose Later"
+                            updateDownloading != null -> "Downloading in the background — tap to view progress"
+                            hasUpdateAvailable -> "A new version is ready to download inside StreamFlow"
+                            else -> "Current version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
                         },
                         trailingText = when {
+                            updateReady -> "Install"
+                            updateDownloading != null -> updateDownloadPercent?.let { "Downloading $it" } ?: "Downloading"
                             isCheckingUpdate -> "Checking…"
                             hasUpdateAvailable -> "Install"
                             else -> "Check Now"
                         },
+                        showNotificationDot = updateReady || updateDownloading != null || hasUpdateAvailable,
                         onClick = onCheckForUpdate,
                     )
                 }
@@ -155,6 +191,13 @@ fun MobileSettingsScreen(
                         checked = preferences.lowRenderMode,
                         onCheckedChange = { onToggleLowRenderMode() },
                     )
+                    MobileSettingsDivider()
+                    MobileSettingsSwitchRow(
+                        title = "Screen Transitions",
+                        subtitle = "Smooth fade between screens. Turn off for instant switching.",
+                        checked = preferences.screenTransitions,
+                        onCheckedChange = { onToggleScreenTransitions() },
+                    )
                 }
             }
         }
@@ -203,6 +246,52 @@ fun MobileSettingsScreen(
                         subtitle = "Color & contrast style for embedded captions",
                         trailingText = preferences.subtitleStylePreset.label,
                         onClick = onCycleSubtitleStyle,
+                    )
+                }
+            }
+        }
+
+        item(key = "sec-integrations") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                MobileSettingsHeader("Integrations")
+                MobileSettingsGroup {
+                    MobileSettingsActionRow(
+                        title = "Trakt",
+                        subtitle = when {
+                            preferences.traktConnected && preferences.traktUsername != null ->
+                                "Connected as ${preferences.traktUsername} • Scrobbles native player progress"
+                            preferences.traktConnected ->
+                                "Connected • Scrobbles native player progress"
+                            else ->
+                                "Connect Trakt to scrobble movies and episodes from the native player"
+                        },
+                        trailingText = when {
+                            traktState.isPolling -> "Waiting…"
+                            preferences.traktConnected -> "Connected"
+                            else -> "Connect"
+                        },
+                        onClick = { showTraktDialog = true },
+                    )
+                }
+            }
+        }
+
+        item(key = "sec-backup") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                MobileSettingsHeader("Backup & Restore")
+                MobileSettingsGroup {
+                    MobileSettingsActionRow(
+                        title = "Export Backup",
+                        subtitle = "Save sites, watchlist, sources, progress and preferences as JSON (no secrets)",
+                        trailingText = "Export",
+                        onClick = { backupActions.onExport() },
+                    )
+                    MobileSettingsDivider()
+                    MobileSettingsActionRow(
+                        title = "Restore Backup",
+                        subtitle = "Import a StreamFlow backup JSON file into this device",
+                        trailingText = "Restore",
+                        onClick = { backupActions.onImport() },
                     )
                 }
             }
@@ -277,6 +366,23 @@ fun MobileSettingsScreen(
             }
         }
     }
+
+    if (showTraktDialog) {
+        com.streamflow.app.ui.components.TraktConnectionDialog(
+            preferences = preferences,
+            traktState = traktState,
+            onConnect = { id, secret -> onConnectTrakt(id, secret) },
+            onCancelConnect = {
+                onCancelTraktConnect()
+                showTraktDialog = false
+            },
+            onDisconnect = {
+                onDisconnectTrakt()
+                showTraktDialog = false
+            },
+            onDismiss = { showTraktDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -322,6 +428,7 @@ private fun MobileSettingsActionRow(
     trailingText: String,
     onClick: () -> Unit,
     isDanger: Boolean = false,
+    showNotificationDot: Boolean = false,
 ) {
     Row(
         modifier = Modifier
@@ -353,13 +460,26 @@ private fun MobileSettingsActionRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            text = trailingText,
-            color = if (isDanger) StreamFlowColors.Danger else Color.White.copy(alpha = 0.58f),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (showNotificationDot) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(StreamFlowColors.Primary),
+                )
+            }
+            Text(
+                text = trailingText,
+                color = if (isDanger) StreamFlowColors.Danger else Color.White.copy(alpha = 0.58f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
     }
 }
 

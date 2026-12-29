@@ -55,6 +55,7 @@ interface NativePlaybackController {
     fun selectVideoTrack(trackId: String)
     fun selectAudioTrack(trackId: String)
     fun selectSubtitleTrack(trackId: String)
+    fun addLocalSubtitle(uri: android.net.Uri, mimeType: String, label: String) {}
     fun retry()
     fun currentPositionMs(): Long
     fun bufferedPositionMs(): Long

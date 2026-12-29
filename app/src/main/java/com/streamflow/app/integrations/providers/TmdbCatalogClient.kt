@@ -89,14 +89,16 @@ data class TmdbContentDetails(
 /**
  * Lightweight, zero-extra-dependency TMDB v3 metadata client using HttpURLConnection + org.json.
  * Supports both TMDB v3 API keys and v4 Bearer Read Access Tokens.
- * Uses bounded w342 poster & w780 backdrop sizes so 2 GB RAM Android TVs stay smooth at 60 FPS.
+ * Uses w500 posters, w780 stills and w1280 backdrops: sharp on 1080p TVs without upscaling blur,
+ * while Coil's request sizing keeps decoded bitmaps bounded for 2 GB RAM devices.
  * API keys are supplied at runtime from local DataStore and never hardcoded in source control.
  */
 object TmdbCatalogClient {
 
     private const val API_BASE = "https://api.themoviedb.org/3"
-    private const val POSTER_BASE = "https://image.tmdb.org/t/p/w342"
-    private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w780"
+    private const val POSTER_BASE = "https://image.tmdb.org/t/p/w500"
+    private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280"
+    private const val STILL_BASE = "https://image.tmdb.org/t/p/w780"
     private const val MAX_ITEMS_PER_ROW = 20
     private const val JSON_CACHE_MAX_ENTRIES = 64
     private const val JSON_CACHE_TTL_MS = 2 * 60_000L
@@ -789,7 +791,7 @@ object TmdbCatalogClient {
                     name = obj.optString("name").ifBlank { "Episode $epNum" },
                     overview = obj.optString("overview").takeIf { it.isNotBlank() },
                     airDate = obj.optString("air_date").takeIf { it.isNotBlank() },
-                    stillUrl = stillPath?.let { "$POSTER_BASE$it" },
+                    stillUrl = stillPath?.let { "$STILL_BASE$it" },
                     runtimeMinutes = runtime,
                     voteAverage = voteAvg,
                 ),

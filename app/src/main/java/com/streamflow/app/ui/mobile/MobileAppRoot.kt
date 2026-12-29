@@ -4,8 +4,6 @@ import android.webkit.CookieManager
 import android.webkit.WebStorage
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +27,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -78,7 +77,11 @@ import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
 import com.streamflow.app.ui.sources.SourcesHubScreen
+import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
+import com.streamflow.app.ui.theme.resolveScreenTransitionsEnabled
+import com.streamflow.app.ui.theme.screenEnterTransition
+import com.streamflow.app.ui.theme.screenExitTransition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -151,7 +154,11 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     val isDetailsCovered = currentBrowser != null || activeDirectPlayback != null
     val density = LocalDensity.current
     var floatingTabBarInsetDp by remember { mutableStateOf(88.dp) }
+    val transitionsEnabled = remember(context, uiState.preferences.screenTransitions) {
+        resolveScreenTransitionsEnabled(context, uiState.preferences.screenTransitions)
+    }
 
+    CompositionLocalProvider(LocalScreenTransitionsEnabled provides transitionsEnabled) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -160,10 +167,10 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
         NavHost(
             navController = navController,
             startDestination = StreamFlowDestination.DISCOVER.route,
-            enterTransition = { fadeIn(animationSpec = tween(140)) },
-            exitTransition = { fadeOut(animationSpec = tween(110)) },
-            popEnterTransition = { fadeIn(animationSpec = tween(140)) },
-            popExitTransition = { fadeOut(animationSpec = tween(110)) },
+            enterTransition = { screenEnterTransition(transitionsEnabled) },
+            exitTransition = { screenExitTransition() },
+            popEnterTransition = { screenEnterTransition(transitionsEnabled) },
+            popExitTransition = { screenExitTransition() },
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
@@ -181,7 +188,20 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                     isOverlayCovered = hasAnyOverlay,
                     onSelectContent = { nativeContentStack.add(it) },
                     onResumeContinueWatching = { item ->
-                        if (item.websiteId == null && !item.streamUrl.isNullOrBlank()) {
+                        if (item.hasNextEpisodeTaken) {
+                            nativeContentStack.add(
+                                StreamContent(
+                                    id = "continue-${item.mediaKey}",
+                                    title = item.title,
+                                    contentType = com.streamflow.app.integrations.core.ContentType.SERIES,
+                                    sourceId = "continue",
+                                    sourceName = "Continue Watching",
+                                    tmdbId = item.tmdbId,
+                                    seasonNumber = item.seasonNumber,
+                                    episodeNumber = item.episodeNumber,
+                                ),
+                            )
+                        } else if (item.websiteId == null && !item.streamUrl.isNullOrBlank()) {
                             val pseudo = StreamContent(
                                 id = item.mediaKey,
                                 title = item.title,
@@ -318,6 +338,7 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                     onToggleBlockPopups = { viewModel.toggleBlockPopups() },
                     onToggleClearCacheOnExit = { viewModel.toggleClearCacheOnExit() },
                     onToggleLowRenderMode = { viewModel.toggleLowRenderMode() },
+                    onToggleScreenTransitions = { viewModel.toggleScreenTransitions() },
                     onToggleThemeMode = { viewModel.toggleThemeMode() },
                     onCycleDefaultQuality = { viewModel.cycleDefaultVideoQuality() },
                     onCyclePreferredAudio = { viewModel.cyclePreferredAudioLanguage() },
@@ -335,8 +356,16 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                         pendingConfirmation = MobilePendingConfirmation.ClearCookies
                     },
                     isCheckingUpdate = uiState.isCheckingUpdate,
-                    hasUpdateAvailable = uiState.availableUpdate != null,
+                    hasUpdateAvailable = uiState.availableUpdate != null || uiState.isUpdateReadyToInstall,
+                    updateDownloadState = uiState.updateDownload,
                     onCheckForUpdate = { viewModel.checkForAppUpdate() },
+                    onExportBackup = { viewModel.exportBackupJson() },
+                    onImportBackup = { raw -> viewModel.importBackupJson(raw) },
+                    onShowStatus = { message -> viewModel.showStatusMessage(message) },
+                    traktState = uiState.trakt,
+                    onConnectTrakt = { id, secret -> viewModel.connectTrakt(id, secret) },
+                    onCancelTraktConnect = { viewModel.cancelTraktConnect() },
+                    onDisconnectTrakt = { viewModel.disconnectTrakt() },
                 )
             }
         }
@@ -358,7 +387,7 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
         ) {
             MobileFloatingTabBar(
                 currentRoute = currentRoute,
-                hasUpdateAvailable = uiState.availableUpdate != null,
+                hasUpdateAvailable = uiState.availableUpdate != null || uiState.isUpdateReadyToInstall,
                 onSelect = navigateTo,
             )
         }
@@ -440,6 +469,8 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                                         resumePositionMs = res.resumePositionMs,
                                         mediaKey = key,
                                         displayTitle = titleLabel,
+                                        seasonNumber = seasonNum,
+                                        episodeNumber = episodeNum,
                                     )
                                 }
                                 is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
@@ -577,16 +608,16 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                     candidates = launch.candidates,
                     initialCandidateIndex = launch.initialCandidateIndex,
                     onProgressSaved = { posMs, durMs ->
-                        viewModel.savePlaybackProgress(
-                            websiteId = null,
-                            title = launch.displayTitle,
-                            pageUrl = launch.mediaKey,
-                            streamUrl = launch.stream.url,
-                            positionMs = posMs,
-                            durationMs = durMs,
-                        )
+                        viewModel.saveNativePlaybackProgress(launch, posMs, durMs)
                     },
                     onClose = { activeDirectPlayback = null },
+                    seriesKey = launch.content.tmdbId?.takeIf { it > 0 }?.let { "tmdb:$it" }
+                        ?: launch.content.id.takeIf { it.isNotBlank() },
+                    onTrackPreferenceChanged = { audio, subtitle ->
+                        val key = launch.content.tmdbId?.takeIf { it > 0 }?.let { "tmdb:$it" }
+                            ?: launch.content.id.takeIf { it.isNotBlank() }
+                        viewModel.setSeriesTrackPreference(key, audio, subtitle)
+                    },
                 )
             }
         }
@@ -611,11 +642,17 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
             }
         }
     }
+    }
 
     if (uiState.showUpdateDialog) {
         uiState.availableUpdate?.let { update ->
             AppUpdateDialog(
                 update = update,
+                downloadState = uiState.updateDownload,
+                onDownload = { viewModel.startUpdateDownload() },
+                onHide = { viewModel.dismissUpdateDialog() },
+                onCancelDownload = { viewModel.cancelUpdateDownload() },
+                onInstall = { viewModel.installReadyUpdate() },
                 onDismiss = { viewModel.dismissUpdateDialog() },
             )
         }

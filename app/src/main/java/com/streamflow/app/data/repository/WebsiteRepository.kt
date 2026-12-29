@@ -54,6 +54,14 @@ interface WebsiteRepository {
         positionMs: Long,
         durationMs: Long,
     )
+    suspend fun saveNextEpisodeProgress(
+        previousMediaKey: String,
+        nextMediaKey: String,
+        title: String,
+        tmdbId: Int?,
+        seasonNumber: Int,
+        episodeNumber: Int,
+    ) {}
     suspend fun getPlaybackProgress(pageUrl: String): PlaybackProgress?
     suspend fun removePlaybackProgress(mediaKey: String)
     suspend fun clearHistory()
@@ -263,6 +271,44 @@ class LocalWebsiteRepository(
                 title = cleanTitle,
             )
         }
+        playbackProgressDao.pruneOld(keepCount = MAX_CONTINUE_WATCHING)
+    }
+
+    override suspend fun saveNextEpisodeProgress(
+        previousMediaKey: String,
+        nextMediaKey: String,
+        title: String,
+        tmdbId: Int?,
+        seasonNumber: Int,
+        episodeNumber: Int,
+    ) {
+        val prevKey = normalizeMediaKey(previousMediaKey)
+        val nextKey = normalizeMediaKey(nextMediaKey)
+        if (nextKey.isBlank()) return
+        if (prevKey.isNotBlank() && prevKey != nextKey) {
+            playbackProgressDao.deleteByMediaKey(prevKey)
+        }
+        val cleanTitle = title.trim().ifEmpty { "Series" }
+        playbackProgressDao.upsert(
+            PlaybackProgressEntity(
+                mediaKey = nextKey,
+                websiteId = null,
+                title = cleanTitle,
+                pageUrl = nextKey,
+                streamUrl = null,
+                positionMs = 0L,
+                durationMs = 0L,
+                updatedAt = clock(),
+                isNextEpisode = true,
+                tmdbId = tmdbId,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+            ),
+        )
+        playbackProgressDao.deleteDuplicateNativeEntries(
+            keepMediaKey = nextKey,
+            title = cleanTitle,
+        )
         playbackProgressDao.pruneOld(keepCount = MAX_CONTINUE_WATCHING)
     }
 

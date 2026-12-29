@@ -70,3 +70,21 @@ adb install -r .\app\build\outputs\apk\debug\app-debug.apk
 # 4. Launch on Android TV
 adb shell monkey -p com.streamflow.app -c android.intent.category.LEANBACK_LAUNCHER 1
 ```
+
+## 5. Release Signing & CI (`v0.17.0`)
+
+Release builds never fall back to the debug keystore. Configure either a git-ignored `keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) or the environment variables `STREAMFLOW_KEYSTORE_FILE`, `STREAMFLOW_KEYSTORE_PASSWORD`, `STREAMFLOW_KEY_ALIAS`, and `STREAMFLOW_KEY_PASSWORD`, then run:
+
+```powershell
+.\gradlew.bat assembleRelease
+```
+
+`verifyReleaseSigning` fails the build when no release key is configured. The optional `TMDB_API_KEY` in `local.properties` falls back to the `TMDB_API_KEY` environment variable (used by CI).
+
+GitHub Actions (`.github/workflows/android.yml`):
+- Push / PR: `testDebugUnitTest`, `lintDebug`, `assembleDebug`, uploads debug APK artifact.
+- Tag `v*`: verifies the tag matches `versionName`, decodes `RELEASE_KEYSTORE_BASE64`, builds the signed release APK, and publishes `StreamFlow-<tag>.apk` + `StreamFlow-<tag>.apk.sha256` via a GitHub Release.
+
+Required repository secrets: `TMDB_API_KEY`, `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`. Never commit keystores or passwords.
+
+See `docs/PERFORMANCE_VALIDATION.md` and `scripts/perf-check.ps1` for the Hisense A71F validation harness.

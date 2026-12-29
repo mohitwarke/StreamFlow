@@ -75,6 +75,38 @@ object AppUpdateNotifier {
         }
     }
 
+    /** Notifies (mobile) that the update APK finished downloading and is ready to install. */
+    @SuppressLint("MissingPermission")
+    fun notifyUpdateReady(context: Context, versionName: String) {
+        val appContext = context.applicationContext
+        if (detectDeviceFormFactor(appContext) != DeviceFormFactor.MOBILE) return
+        if (!hasNotificationPermission(appContext)) return
+        ensureChannel(appContext)
+        val launchIntent = Intent(appContext, MainActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(EXTRA_OPEN_UPDATE_DIALOG, true)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            appContext,
+            NOTIFICATION_ID,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_update)
+            .setContentTitle("StreamFlow v$versionName update ready")
+            .setContentText("Tap to install now or choose Later to install from Settings.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(appContext).notify(NOTIFICATION_ID, notification)
+        }
+    }
+
     /** Asks for POST_NOTIFICATIONS once on mobile (Android 13+) when an update popup appears. */
     fun ensureNotificationPermission(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return

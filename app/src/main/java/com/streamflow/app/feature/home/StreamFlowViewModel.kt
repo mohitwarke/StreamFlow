@@ -1,12 +1,17 @@
 package com.streamflow.app.feature.home
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.streamflow.app.browser.BrowserPolicy
 import com.streamflow.app.browser.DetectedMediaStream
+import com.streamflow.app.core.backup.BackupRepository
 import com.streamflow.app.core.common.AppContainer
 import com.streamflow.app.core.common.AppUpdateChecker
+import com.streamflow.app.core.common.AppUpdateDownloadState
+import com.streamflow.app.core.common.AppUpdateInstaller
+import com.streamflow.app.core.common.AppUpdateNotifier
 import com.streamflow.app.core.common.AppUpdateResult
 import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.data.model.BrowserPreferences
@@ -39,13 +44,18 @@ import com.streamflow.app.integrations.providers.TmdbCatalogClient
 import com.streamflow.app.integrations.providers.TmdbContentDetails
 import com.streamflow.app.integrations.providers.TmdbEpisodeDetails
 import com.streamflow.app.integrations.scrapers.ScraperProviderInfo
+import com.streamflow.app.integrations.trakt.TraktDeviceCode
+import com.streamflow.app.integrations.trakt.TraktManager
+import com.streamflow.app.integrations.trakt.TraktPollResult
 import com.streamflow.app.playback.PlaybackManager
 import com.streamflow.app.playback.PlaybackRequest
 import com.streamflow.app.playback.PlaybackResult
 import com.streamflow.app.playback.SourceHealthProbe
 import com.streamflow.app.playback.SourceResolutionUpdate
 import com.streamflow.app.playback.canonicalProgressKey
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -54,7 +64,15 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class TraktUiState(
+    val deviceCode: TraktDeviceCode? = null,
+    val isPolling: Boolean = false,
+    val error: String? = null,
+)
 
 data class RecommendationsState(
     val items: List<StreamContent> = emptyList(),
@@ -84,7 +102,11 @@ data class StreamFlowUiState(
     val isCheckingUpdate: Boolean = false,
     val availableUpdate: AppUpdateResult.UpdateAvailable? = null,
     val showUpdateDialog: Boolean = false,
+    val updateDownload: AppUpdateDownloadState = AppUpdateDownloadState.Idle,
+    val trakt: TraktUiState = TraktUiState(),
 ) {
+    val isUpdateReadyToInstall: Boolean
+        get() = updateDownload is AppUpdateDownloadState.ReadyToInstall
     val recentlyVisited: List<WebsiteItem>
         get() = websites
             .filter { it.lastVisitedAt != null }
@@ -120,6 +142,10 @@ class StreamFlowViewModel(
     private val playbackManager: PlaybackManager = PlaybackManager(),
     private val pluginManager: PluginManager? = null,
     private val isOnlineFlow: StateFlow<Boolean> = MutableStateFlow(true),
+    private val backupRepository: BackupRepository? = null,
+    private val watchNextSync: suspend (List<PlaybackProgress>) -> Unit = {},
+    private val traktManager: TraktManager? = null,
+    private val appContext: Context? = null,
 ) : ViewModel() {
 
     private val scraperProviders: List<ScraperProviderInfo> =
@@ -135,6 +161,10 @@ class StreamFlowViewModel(
     private val isCheckingUpdate = MutableStateFlow(false)
     private val availableUpdate = MutableStateFlow<AppUpdateResult.UpdateAvailable?>(null)
     private val showUpdateDialog = MutableStateFlow(false)
+    private val updateDownload = MutableStateFlow<AppUpdateDownloadState>(AppUpdateDownloadState.Idle)
+    private var updateDownloadJob: Job? = null
+    private val traktState = MutableStateFlow(TraktUiState())
+    private var traktPollJob: Job? = null
     private var lastAutoUpdateCheckAtMs: Long = 0L
     private var lastAutoUpdateAttemptAtMs: Long = 0L
     private var lastAutoUpdateSucceeded: Boolean = false
@@ -200,8 +230,12 @@ class StreamFlowViewModel(
         state.copy(availableUpdate = update)
     }.combine(showUpdateDialog) { state, show ->
         state.copy(showUpdateDialog = show)
+    }.combine(updateDownload) { state, download ->
+        state.copy(updateDownload = download)
     }.combine(recommendationsState) { state, recs ->
         state.copy(recommendations = recs)
+    }.combine(traktState) { state, trakt ->
+        state.copy(trakt = trakt)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -215,6 +249,7 @@ class StreamFlowViewModel(
         viewModelScope.launch {
             pluginManager?.initialize()
         }
+        syncWatchNextRow()
         viewModelScope.launch {
             var wasOffline = !isOnlineFlow.value
             isOnlineFlow.collect { online ->
@@ -756,6 +791,13 @@ class StreamFlowViewModel(
         }
     }
 
+    private fun syncWatchNextRow() {
+        viewModelScope.launch {
+            val entries = runCatching { websiteRepository.observeContinueWatching().first() }.getOrNull()
+            if (entries != null) runCatching { watchNextSync(entries) }
+        }
+    }
+
     fun savePlaybackProgress(
         websiteId: String?,
         title: String,
@@ -773,6 +815,63 @@ class StreamFlowViewModel(
                 positionMs = positionMs,
                 durationMs = durationMs,
             )
+            syncWatchNextRow()
+        }
+    }
+
+    /**
+     * Saves native player progress. When a series episode finishes (>=94%), removes the finished
+     * episode and queues the next episode as an "Up Next" Continue Watching card.
+     */
+    fun saveNativePlaybackProgress(
+        launch: com.streamflow.app.playback.DirectPlaybackLaunch,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        viewModelScope.launch {
+            val content = launch.content
+            val season = launch.seasonNumber
+            val episode = launch.episodeNumber
+            val completed = durationMs > 0L &&
+                positionMs.toFloat() / durationMs.toFloat() >= PlaybackProgress.COMPLETED_THRESHOLD
+            val isSeriesEpisode = (content.contentType == ContentType.SERIES ||
+                content.contentType == ContentType.EPISODE) &&
+                season != null && episode != null
+            if (completed && isSeriesEpisode) {
+                val nextEpisode = episode + 1
+                val nextKey = content.copy(
+                    seasonNumber = season,
+                    episodeNumber = nextEpisode,
+                ).canonicalProgressKey(season = season, episode = nextEpisode)
+                websiteRepository.saveNextEpisodeProgress(
+                    previousMediaKey = launch.mediaKey,
+                    nextMediaKey = nextKey,
+                    title = content.title,
+                    tmdbId = content.tmdbId?.takeIf { it > 0 },
+                    seasonNumber = season,
+                    episodeNumber = nextEpisode,
+                )
+            } else {
+                websiteRepository.savePlaybackProgress(
+                    websiteId = null,
+                    title = launch.displayTitle,
+                    pageUrl = launch.mediaKey,
+                    streamUrl = launch.stream.url,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                )
+            }
+            runCatching {
+                traktManager?.scrobble(
+                    content = content,
+                    seasonNumber = season,
+                    episodeNumber = episode,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    completed = completed,
+                )
+            }
+            syncWatchNextRow()
         }
     }
 
@@ -784,6 +883,7 @@ class StreamFlowViewModel(
         viewModelScope.launch {
             websiteRepository.removePlaybackProgress(item.mediaKey)
             statusMessage.value = "Removed ${item.title} from Continue Watching"
+            syncWatchNextRow()
         }
     }
 
@@ -791,6 +891,7 @@ class StreamFlowViewModel(
         viewModelScope.launch {
             websiteRepository.clearHistory()
             statusMessage.value = "Browsing history cleared"
+            syncWatchNextRow()
         }
     }
 
@@ -850,6 +951,136 @@ class StreamFlowViewModel(
             } else {
                 "Low Render Mode disabled"
             }
+        }
+    }
+
+    fun toggleScreenTransitions() {
+        viewModelScope.launch {
+            val next = !uiState.value.preferences.screenTransitions
+            preferencesRepository.setScreenTransitions(next)
+            statusMessage.value = if (next) {
+                "Screen transitions enabled (smooth 60 fps fades)"
+            } else {
+                "Screen transitions disabled (instant switching)"
+            }
+        }
+    }
+
+    fun markSidebarHintShown() {
+        if (uiState.value.preferences.sidebarHintShown) return
+        viewModelScope.launch {
+            preferencesRepository.setSidebarHintShown(true)
+        }
+    }
+
+    fun showStatusMessage(message: String) {
+        statusMessage.value = message
+    }
+
+    /** Starts Trakt device-code authorization using the user's own Trakt API application. */
+    fun connectTrakt(clientId: String, clientSecret: String) {
+        val manager = traktManager
+        if (manager == null) {
+            statusMessage.value = "Trakt is unavailable."
+            return
+        }
+        traktPollJob?.cancel()
+        traktPollJob = viewModelScope.launch {
+            traktState.value = TraktUiState(isPolling = true)
+            statusMessage.value = "Requesting Trakt activation code…"
+            val deviceCode = manager.requestDeviceCode(clientId, clientSecret).getOrElse { error ->
+                val message = error.message ?: "Unable to reach Trakt"
+                traktState.value = TraktUiState(error = message)
+                statusMessage.value = message
+                return@launch
+            }
+            traktState.value = TraktUiState(deviceCode = deviceCode, isPolling = true)
+            val deadline = System.currentTimeMillis() + deviceCode.expiresInSeconds * 1000L
+            var intervalMs = deviceCode.intervalSeconds * 1000L
+            while (isActive && System.currentTimeMillis() < deadline) {
+                delay(intervalMs)
+                when (val poll = manager.pollForToken(deviceCode.deviceCode)) {
+                    is TraktPollResult.Success -> {
+                        val username = manager.completeAuthorization(poll.token)
+                        traktState.value = TraktUiState()
+                        statusMessage.value = if (username != null) {
+                            "Trakt connected as $username"
+                        } else {
+                            "Trakt connected"
+                        }
+                        return@launch
+                    }
+                    TraktPollResult.Pending -> Unit
+                    TraktPollResult.SlowDown -> intervalMs += 5_000L
+                    is TraktPollResult.Failure -> {
+                        traktState.value = TraktUiState(error = poll.message)
+                        statusMessage.value = poll.message
+                        return@launch
+                    }
+                }
+            }
+            traktState.value = TraktUiState(error = "Trakt authorization timed out")
+        }
+    }
+
+    fun cancelTraktConnect() {
+        traktPollJob?.cancel()
+        traktPollJob = null
+        traktState.value = TraktUiState()
+    }
+
+    fun disconnectTrakt() {
+        traktPollJob?.cancel()
+        traktPollJob = null
+        traktState.value = TraktUiState()
+        viewModelScope.launch {
+            traktManager?.disconnect()
+            statusMessage.value = "Trakt disconnected"
+        }
+    }
+
+    /** Exports user data (no API keys or secrets) as versioned JSON. */
+    suspend fun exportBackupJson(): Result<String> {
+        val repo = backupRepository ?: return Result.failure(IllegalStateException("Backup is unavailable."))
+        return runCatching { repo.exportBackup() }
+    }
+
+    fun importBackupJson(raw: String) {
+        viewModelScope.launch {
+            val repo = backupRepository
+            if (repo == null) {
+                statusMessage.value = "Backup is unavailable."
+                return@launch
+            }
+            val result = try {
+                withContext(Dispatchers.IO) { repo.importBackup(raw) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            result.onSuccess { summary ->
+                val skippedPart = if (summary.skipped > 0) ", ${summary.skipped} skipped" else ""
+                statusMessage.value =
+                    "Backup restored: ${summary.websites} sites, ${summary.watchlist} watchlist, " +
+                    "${summary.nativeSources} sources, ${summary.playbackProgress} progress$skippedPart"
+                refreshNativeCatalog()
+                syncWatchNextRow()
+            }.onFailure { error ->
+                statusMessage.value = "Backup restore failed: ${error.message ?: "Invalid backup file"}"
+            }
+        }
+    }
+
+    /** Remembers the last audio/subtitle track choice for a series across episodes. */
+    fun setSeriesTrackPreference(
+        seriesKey: String?,
+        audioLabel: String? = null,
+        subtitleLabel: String? = null,
+    ) {
+        val key = seriesKey?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        viewModelScope.launch {
+            preferencesRepository.setSeriesTrackPreference(key, audioLabel, subtitleLabel)
         }
     }
 
@@ -1017,6 +1248,12 @@ class StreamFlowViewModel(
                         val isNewVersion = availableUpdate.value?.latestVersion != result.latestVersion
                         lastAutoUpdateSucceeded = true
                         lastAutoUpdateCheckAtMs = System.currentTimeMillis()
+                        if (isNewVersion) {
+                            updateDownloadJob?.cancel()
+                            updateDownloadJob = null
+                            updateDownload.value = AppUpdateDownloadState.Idle
+                            dismissedUpdateDialogVersion = null
+                        }
                         availableUpdate.value = result
                         if (!automatic || isNewVersion || dismissedUpdateDialogVersion != result.latestVersion) {
                             showUpdateDialog.value = true
@@ -1025,6 +1262,10 @@ class StreamFlowViewModel(
                     is AppUpdateResult.UpToDate -> {
                         lastAutoUpdateSucceeded = true
                         lastAutoUpdateCheckAtMs = System.currentTimeMillis()
+                        updateDownloadJob?.cancel()
+                        updateDownloadJob = null
+                        updateDownload.value = AppUpdateDownloadState.Idle
+                        dismissedUpdateDialogVersion = null
                         availableUpdate.value = null
                         showUpdateDialog.value = false
                         if (!silent) {
@@ -1052,10 +1293,48 @@ class StreamFlowViewModel(
         }
     }
 
+    /** Hides the update popup. Any active download keeps running in the background. */
     fun dismissUpdateDialog() {
         // Keep availableUpdate set so the Settings badge dot stays visible until the user updates.
         dismissedUpdateDialogVersion = availableUpdate.value?.latestVersion
         showUpdateDialog.value = false
+    }
+
+    /** Downloads the available update APK in app scope so hiding the popup does not cancel it. */
+    fun startUpdateDownload() {
+        val update = availableUpdate.value ?: return
+        val target = update.apkDownloadUrl ?: return
+        val context = appContext ?: return
+        if (updateDownloadJob?.isActive == true) return
+        dismissedUpdateDialogVersion = null
+        updateDownloadJob = viewModelScope.launch {
+            updateDownload.value = AppUpdateDownloadState.Downloading(0L, -1L)
+            AppUpdateInstaller.downloadApk(
+                context = context.applicationContext,
+                apkUrl = target,
+                expectedSha256Url = update.apkSha256Url,
+            ).collect { state ->
+                updateDownload.value = state
+                if (state is AppUpdateDownloadState.ReadyToInstall) {
+                    // If the user hid the popup while downloading, bring it back to ask Install or Later.
+                    if (!showUpdateDialog.value) showUpdateDialog.value = true
+                    AppUpdateNotifier.notifyUpdateReady(context.applicationContext, update.latestVersion)
+                }
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        updateDownload.value = AppUpdateDownloadState.Idle
+    }
+
+    /** Launches the package installer for a verified download; false means permission screen was shown. */
+    fun installReadyUpdate(): Boolean {
+        val state = updateDownload.value as? AppUpdateDownloadState.ReadyToInstall ?: return false
+        val context = appContext ?: return false
+        return AppUpdateInstaller.launchInstaller(context.applicationContext, state.apkFile)
     }
 
     private companion object {
@@ -1081,6 +1360,15 @@ class StreamFlowViewModel(
                 playbackManager = appContainer.playbackManager,
                 pluginManager = appContainer.pluginManager,
                 isOnlineFlow = appContainer.networkConnectivityObserver.isOnline,
+                backupRepository = appContainer.backupRepository,
+                watchNextSync = { entries ->
+                    com.streamflow.app.playback.WatchNextPublisher.sync(
+                        context = appContainer.appContext,
+                        entries = com.streamflow.app.playback.WatchNextPublisher.fromProgress(entries),
+                    )
+                },
+                traktManager = appContainer.traktManager,
+                appContext = appContainer.appContext,
             ) as T
         }
     }

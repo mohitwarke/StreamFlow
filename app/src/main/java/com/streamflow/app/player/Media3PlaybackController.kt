@@ -49,9 +49,11 @@ private data class SubtitleOption(
 @OptIn(UnstableApi::class)
 class Media3PlaybackController(
     context: Context,
-    stream: DetectedMediaStream,
+    private val stream: DetectedMediaStream,
     private val preferences: BrowserPreferences,
     initialPositionMs: Long,
+    savedAudioTrackLabel: String? = null,
+    savedSubtitleTrackLabel: String? = null,
 ) : NativePlaybackController {
 
     private val autoQualityLabel = if (preferences.defaultVideoQuality == DefaultVideoQuality.AUTO) {
@@ -106,6 +108,9 @@ class Media3PlaybackController(
     private var subtitleOptions = listOf(SubtitleOption(id = SUBTITLE_OFF_TRACK_ID, label = "Off"))
     private var compatibilityNotice: String? = null
     private var released = false
+    private var pendingSavedAudioLabel: String? = savedAudioTrackLabel
+    private var pendingSavedSubtitleLabel: String? = savedSubtitleTrackLabel
+    private val localSubtitles = mutableListOf<LocalSubtitleConfig>()
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -309,7 +314,46 @@ class Media3PlaybackController(
             ?: selectedAudioId?.takeIf { id -> audios.any { it.id == id } }
             ?: audios.firstOrNull()?.id
         selectedSubtitleId = activeSubtitleId ?: SUBTITLE_OFF_TRACK_ID
+
+        // Apply one-shot saved per-series track preferences after the track list is discovered.
+        pendingSavedAudioLabel?.let { wanted ->
+            pendingSavedAudioLabel = null
+            audios.firstOrNull { it.label.equals(wanted, ignoreCase = true) }?.let { option ->
+                applyAudioSelection(option)
+            }
+        }
+        pendingSavedSubtitleLabel?.let { wanted ->
+            pendingSavedSubtitleLabel = null
+            if (wanted.equals("Off", ignoreCase = true)) {
+                applySubtitleSelection(subtitles.first())
+            } else {
+                subtitles.firstOrNull { it.label.equals(wanted, ignoreCase = true) }?.let { option ->
+                    applySubtitleSelection(option)
+                }
+            }
+        }
         publishTracks()
+    }
+
+    private fun applyAudioSelection(option: AudioOption) {
+        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .addOverride(TrackSelectionOverride(option.group.mediaTrackGroup, option.trackIndex))
+        exoPlayer.trackSelectionParameters = builder.build()
+        selectedAudioId = option.id
+    }
+
+    private fun applySubtitleSelection(option: SubtitleOption) {
+        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        if (option.group == null) {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        } else {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            builder.addOverride(TrackSelectionOverride(option.group.mediaTrackGroup, option.trackIndex))
+        }
+        exoPlayer.trackSelectionParameters = builder.build()
+        selectedSubtitleId = option.id
     }
 
     private fun publishTracks() {
@@ -414,28 +458,27 @@ class Media3PlaybackController(
     override fun selectAudioTrack(trackId: String) {
         if (released) return
         val chosen = audioOptions.firstOrNull { it.id == trackId } ?: return
-        val builder = exoPlayer.trackSelectionParameters.buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-            .addOverride(TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.trackIndex))
-        exoPlayer.trackSelectionParameters = builder.build()
-        selectedAudioId = chosen.id
+        applyAudioSelection(chosen)
         publishTracks()
     }
 
     override fun selectSubtitleTrack(trackId: String) {
         if (released) return
         val chosen = subtitleOptions.firstOrNull { it.id == trackId } ?: return
-        val builder = exoPlayer.trackSelectionParameters.buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-        if (chosen.group == null) {
-            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-        } else {
-            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-            builder.addOverride(TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.trackIndex))
-        }
-        exoPlayer.trackSelectionParameters = builder.build()
-        selectedSubtitleId = chosen.id
+        applySubtitleSelection(chosen)
         publishTracks()
+    }
+
+    override fun addLocalSubtitle(uri: android.net.Uri, mimeType: String, label: String) {
+        if (released) return
+        localSubtitles.removeAll { it.label == label }
+        localSubtitles.add(LocalSubtitleConfig(uri.toString(), mimeType, label))
+        val wasPlaying = exoPlayer.playWhenReady
+        // Re-attach subtitle configurations and auto-select the newly loaded local track.
+        pendingSavedSubtitleLabel = label
+        exoPlayer.setMediaItem(Media3PlayerFactory.buildMediaItem(stream, localSubtitles.toList()), false)
+        exoPlayer.prepare()
+        if (wasPlaying) exoPlayer.play()
     }
 
     override fun retry() {

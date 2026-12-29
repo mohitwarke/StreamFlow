@@ -1,6 +1,9 @@
 package com.streamflow.app.core.common
 
 import android.content.Context
+import com.streamflow.app.BuildConfig
+import com.streamflow.app.core.backup.BackupRepository
+import com.streamflow.app.core.backup.LocalBackupRepository
 import com.streamflow.app.core.database.StreamFlowDatabase
 import com.streamflow.app.core.datastore.PreferencesDataStore
 import com.streamflow.app.data.repository.LocalNativeCatalogRepository
@@ -14,12 +17,13 @@ import com.streamflow.app.integrations.plugins.PluginKind
 import com.streamflow.app.integrations.plugins.PluginManager
 import com.streamflow.app.integrations.plugins.PluginRuntime
 import com.streamflow.app.integrations.plugins.QuickJsPluginRuntime
+import com.streamflow.app.integrations.trakt.TraktManager
 import com.streamflow.app.playback.PlaybackManager
 import java.io.File
 
 class AppContainer(context: Context) {
 
-    private val appContext = context.applicationContext
+    val appContext: Context = context.applicationContext
     private val defaultFormFactor = detectDeviceFormFactor(appContext)
 
     val database: StreamFlowDatabase by lazy {
@@ -73,5 +77,21 @@ class AppContainer(context: Context) {
 
     val networkConnectivityObserver: NetworkConnectivityObserver by lazy {
         NetworkConnectivityObserver(appContext)
+    }
+
+    val traktManager: TraktManager by lazy {
+        TraktManager(preferencesRepository = preferencesRepository)
+    }
+
+    val backupRepository: BackupRepository by lazy {
+        LocalBackupRepository(
+            websiteDao = database.websiteDao(),
+            historyDao = database.historyDao(),
+            playbackProgressDao = database.playbackProgressDao(),
+            watchlistDao = database.watchlistDao(),
+            nativeSourceDao = database.nativeSourceDao(),
+            preferencesDataStore = preferencesDataStore,
+            appVersion = BuildConfig.VERSION_NAME,
+        )
     }
 }

@@ -19,6 +19,7 @@ sealed class AppUpdateResult {
         val releaseNotes: String?,
         val releaseUrl: String,
         val apkDownloadUrl: String?,
+        val apkSha256Url: String? = null,
     ) : AppUpdateResult()
 
     data class NoReleasesFound(val currentVersion: String) : AppUpdateResult()
@@ -80,15 +81,18 @@ object AppUpdateChecker {
         val notes = root.optString("body").trim().takeIf { it.isNotEmpty() }
 
         var apkUrl: String? = null
+        var sha256Url: String? = null
         val assets = root.optJSONArray("assets")
         if (assets != null) {
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
                 val name = asset.optString("name").lowercase()
                 val downloadUrl = asset.optString("browser_download_url").trim()
-                if (name.endsWith(".apk") && downloadUrl.startsWith("https://", ignoreCase = true)) {
+                if (!downloadUrl.startsWith("https://", ignoreCase = true)) continue
+                if (apkUrl == null && name.endsWith(".apk")) {
                     apkUrl = downloadUrl
-                    break
+                } else if (sha256Url == null && (name.endsWith(".apk.sha256") || name.endsWith(".sha256"))) {
+                    sha256Url = downloadUrl
                 }
             }
         }
@@ -100,6 +104,7 @@ object AppUpdateChecker {
                 releaseNotes = notes,
                 releaseUrl = releaseUrl,
                 apkDownloadUrl = apkUrl,
+                apkSha256Url = sha256Url,
             )
         } else {
             AppUpdateResult.UpToDate(normalizeVersion(currentVersion))

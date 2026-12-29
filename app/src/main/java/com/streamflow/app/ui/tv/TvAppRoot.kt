@@ -2,8 +2,6 @@ package com.streamflow.app.ui.tv
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +28,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -94,8 +93,12 @@ import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
 import com.streamflow.app.ui.sources.SourcesHubScreen
+import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
+import com.streamflow.app.ui.theme.resolveScreenTransitionsEnabled
+import com.streamflow.app.ui.theme.screenEnterTransition
+import com.streamflow.app.ui.theme.screenExitTransition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -168,8 +171,29 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
     val currentBrowser = activeBrowserRequest
     val hasAnyOverlay = selectedNativeContent != null || currentBrowser != null || activeDirectPlayback != null
     val isDetailsCovered = currentBrowser != null || activeDirectPlayback != null
+    val transitionsEnabled = remember(context, uiState.preferences.screenTransitions) {
+        resolveScreenTransitionsEnabled(context, uiState.preferences.screenTransitions)
+    }
+    var sidebarHintVisible by remember { mutableStateOf(false) }
+    val dismissSidebarHint = {
+        sidebarHintVisible = false
+        viewModel.markSidebarHintShown()
+    }
+    LaunchedEffect(uiState.preferences.sidebarHintShown, currentRoute, hasAnyOverlay) {
+        if (!uiState.preferences.sidebarHintShown &&
+            currentRoute == StreamFlowDestination.DISCOVER.route &&
+            !hasAnyOverlay
+        ) {
+            sidebarHintVisible = true
+            delay(7_000L)
+            if (sidebarHintVisible) dismissSidebarHint()
+        } else if (uiState.preferences.sidebarHintShown) {
+            sidebarHintVisible = false
+        }
+    }
 
     // Keep base NavHost & Details mounted underneath overlays so scroll offsets and exact card focus are preserved on Back.
+    CompositionLocalProvider(LocalScreenTransitionsEnabled provides transitionsEnabled) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -187,10 +211,10 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
         NavHost(
             navController = navController,
             startDestination = StreamFlowDestination.DISCOVER.route,
-            enterTransition = { fadeIn(animationSpec = tween(140)) },
-            exitTransition = { fadeOut(animationSpec = tween(110)) },
-            popEnterTransition = { fadeIn(animationSpec = tween(140)) },
-            popExitTransition = { fadeOut(animationSpec = tween(110)) },
+            enterTransition = { screenEnterTransition(transitionsEnabled) },
+            exitTransition = { screenExitTransition() },
+            popEnterTransition = { screenEnterTransition(transitionsEnabled) },
+            popExitTransition = { screenExitTransition() },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(start = 88.dp, end = 28.dp, top = 14.dp),
@@ -207,7 +231,20 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         isOverlayCovered = hasAnyOverlay,
                         onSelectContent = { nativeContentStack.add(it) },
                         onResumeContinueWatching = { item ->
-                            if (item.websiteId == null && !item.streamUrl.isNullOrBlank()) {
+                            if (item.hasNextEpisodeTaken) {
+                                nativeContentStack.add(
+                                    StreamContent(
+                                        id = "continue-${item.mediaKey}",
+                                        title = item.title,
+                                        contentType = com.streamflow.app.integrations.core.ContentType.SERIES,
+                                        sourceId = "continue",
+                                        sourceName = "Continue Watching",
+                                        tmdbId = item.tmdbId,
+                                        seasonNumber = item.seasonNumber,
+                                        episodeNumber = item.episodeNumber,
+                                    ),
+                                )
+                            } else if (item.websiteId == null && !item.streamUrl.isNullOrBlank()) {
                                 val pseudo = StreamContent(
                                     id = item.mediaKey,
                                     title = item.title,
@@ -333,6 +370,7 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         onToggleClearCacheOnExit = { viewModel.toggleClearCacheOnExit() },
                         onToggleTvPerformanceMode = { viewModel.toggleTvPerformanceMode() },
                         onToggleLowRenderMode = { viewModel.toggleLowRenderMode() },
+                        onToggleScreenTransitions = { viewModel.toggleScreenTransitions() },
                         onToggleThemeMode = { viewModel.toggleThemeMode() },
                         onCycleDefaultQuality = { viewModel.cycleDefaultVideoQuality() },
                         onCyclePreferredAudio = { viewModel.cyclePreferredAudioLanguage() },
@@ -350,8 +388,16 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                             pendingConfirmation = PendingConfirmation.ClearCookies
                         },
                         isCheckingUpdate = uiState.isCheckingUpdate,
-                        hasUpdateAvailable = uiState.availableUpdate != null,
+                        hasUpdateAvailable = uiState.availableUpdate != null || uiState.isUpdateReadyToInstall,
+                        updateDownloadState = uiState.updateDownload,
                         onCheckForUpdate = { viewModel.checkForAppUpdate() },
+                        onExportBackup = { viewModel.exportBackupJson() },
+                        onImportBackup = { raw -> viewModel.importBackupJson(raw) },
+                        onShowStatus = { message -> viewModel.showStatusMessage(message) },
+                        traktState = uiState.trakt,
+                        onConnectTrakt = { id, secret -> viewModel.connectTrakt(id, secret) },
+                        onCancelTraktConnect = { viewModel.cancelTraktConnect() },
+                        onDisconnectTrakt = { viewModel.disconnectTrakt() },
                     )
                 }
             }
@@ -359,12 +405,40 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
         // Floating icon-only rail that expands smoothly over content when focused (centered vertically, no Channels & Sites clutter).
         TvFloatingSidebar(
             currentRoute = currentRoute,
-            hasUpdateAvailable = uiState.availableUpdate != null,
+            hasUpdateAvailable = uiState.availableUpdate != null || uiState.isUpdateReadyToInstall,
             onSelectDestination = navigateTo,
+            onExpanded = { dismissSidebarHint() },
             modifier = Modifier
                 .fillMaxSize()
                 .focusProperties { canFocus = !hasAnyOverlay },
         )
+        if (sidebarHintVisible && !hasAnyOverlay) {
+            val hintShape = RoundedCornerShape(50)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 78.dp)
+                    .clip(hintShape)
+                    .background(Color(0xFF1C1C21).copy(alpha = 0.94f))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), hintShape)
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "\u25C0",
+                    color = StreamFlowColors.Primary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Press Left to open the menu",
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
         }
 
         selectedNativeContent?.let { content ->
@@ -452,6 +526,8 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                                         resumePositionMs = res.resumePositionMs,
                                         mediaKey = key,
                                         displayTitle = titleLabel,
+                                        seasonNumber = seasonNum,
+                                        episodeNumber = episodeNum,
                                     )
                                 }
                                 is PlaybackResult.WebViewFallback -> activeBrowserRequest = res.launchRequest
@@ -589,16 +665,16 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                     candidates = launch.candidates,
                     initialCandidateIndex = launch.initialCandidateIndex,
                     onProgressSaved = { posMs, durMs ->
-                        viewModel.savePlaybackProgress(
-                            websiteId = null,
-                            title = launch.displayTitle,
-                            pageUrl = launch.mediaKey,
-                            streamUrl = launch.stream.url,
-                            positionMs = posMs,
-                            durationMs = durMs,
-                        )
+                        viewModel.saveNativePlaybackProgress(launch, posMs, durMs)
                     },
                     onClose = { activeDirectPlayback = null },
+                    seriesKey = launch.content.tmdbId?.takeIf { it > 0 }?.let { "tmdb:$it" }
+                        ?: launch.content.id.takeIf { it.isNotBlank() },
+                    onTrackPreferenceChanged = { audio, subtitle ->
+                        val key = launch.content.tmdbId?.takeIf { it > 0 }?.let { "tmdb:$it" }
+                            ?: launch.content.id.takeIf { it.isNotBlank() }
+                        viewModel.setSeriesTrackPreference(key, audio, subtitle)
+                    },
                 )
             }
         }
@@ -622,11 +698,17 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
             }
         }
     }
+    }
 
     if (uiState.showUpdateDialog) {
         uiState.availableUpdate?.let { update ->
             AppUpdateDialog(
                 update = update,
+                downloadState = uiState.updateDownload,
+                onDownload = { viewModel.startUpdateDownload() },
+                onHide = { viewModel.dismissUpdateDialog() },
+                onCancelDownload = { viewModel.cancelUpdateDownload() },
+                onInstall = { viewModel.installReadyUpdate() },
                 onDismiss = { viewModel.dismissUpdateDialog() },
             )
         }
@@ -759,8 +841,12 @@ private fun TvFloatingSidebar(
     onSelectDestination: (StreamFlowDestination) -> Unit,
     modifier: Modifier = Modifier,
     hasUpdateAvailable: Boolean = false,
+    onExpanded: () -> Unit = {},
 ) {
     var isExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(isExpanded) {
+        if (isExpanded) onExpanded()
+    }
     // Instant width switch avoids per-frame relayout of the whole rail; only the scrim alpha animates in the draw phase.
     val sidebarWidth = if (isExpanded) 232.dp else 64.dp
     val scrimAlpha = animateFloatAsState(

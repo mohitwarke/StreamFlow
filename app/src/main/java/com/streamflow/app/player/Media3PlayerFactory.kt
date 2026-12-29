@@ -6,6 +6,7 @@ import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -68,7 +69,9 @@ object Media3PlayerFactory {
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
         return ExoPlayer.Builder(context, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory)),
+            )
             .setLoadControl(loadControl)
             .build()
             .apply {
@@ -89,22 +92,7 @@ object Media3PlayerFactory {
                 }
                 trackSelectionParameters = trackParamsBuilder.build()
 
-                val subtitleConfigs = stream.subtitleTracks.map { sub ->
-                    MediaItem.SubtitleConfiguration.Builder(sub.url.toUri())
-                        .setMimeType(sub.mimeType)
-                        .setLanguage(sub.language)
-                        .setLabel(sub.label)
-                        .build()
-                }
-                val mediaItemBuilder = MediaItem.Builder()
-                    .setUri(stream.url)
-                    .setSubtitleConfigurations(subtitleConfigs)
-                stream.mimeType?.trim()?.takeIf { it.isNotEmpty() }?.let { mime ->
-                    mediaItemBuilder.setMimeType(mime)
-                }
-                val mediaItem = mediaItemBuilder.build()
-
-                setMediaItem(mediaItem)
+                setMediaItem(buildMediaItem(stream))
                 if (initialPositionMs >= 10_000L) {
                     seekTo(initialPositionMs)
                 }
@@ -112,4 +100,37 @@ object Media3PlayerFactory {
                 prepare()
             }
     }
+
+    @OptIn(UnstableApi::class)
+    fun buildMediaItem(
+        stream: DetectedMediaStream,
+        localSubtitles: List<LocalSubtitleConfig> = emptyList(),
+    ): MediaItem {
+        val subtitleConfigs = stream.subtitleTracks.map { sub ->
+            MediaItem.SubtitleConfiguration.Builder(sub.url.toUri())
+                .setMimeType(sub.mimeType)
+                .setLanguage(sub.language)
+                .setLabel(sub.label)
+                .build()
+        } + localSubtitles.map { sub ->
+            MediaItem.SubtitleConfiguration.Builder(sub.uri.toUri())
+                .setMimeType(sub.mimeType)
+                .setLanguage("und")
+                .setLabel(sub.label)
+                .build()
+        }
+        val mediaItemBuilder = MediaItem.Builder()
+            .setUri(stream.url)
+            .setSubtitleConfigurations(subtitleConfigs)
+        stream.mimeType?.trim()?.takeIf { it.isNotEmpty() }?.let { mime ->
+            mediaItemBuilder.setMimeType(mime)
+        }
+        return mediaItemBuilder.build()
+    }
 }
+
+data class LocalSubtitleConfig(
+    val uri: String,
+    val mimeType: String,
+    val label: String,
+)

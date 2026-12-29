@@ -1,5 +1,6 @@
 package com.streamflow.app.core.database
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.streamflow.app.data.model.PlaybackProgress
@@ -14,6 +15,10 @@ data class PlaybackProgressEntity(
     val positionMs: Long,
     val durationMs: Long,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "0") val isNextEpisode: Boolean = false,
+    val tmdbId: Int? = null,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
 )
 
 fun PlaybackProgressEntity.toModel(): PlaybackProgress {
@@ -26,6 +31,10 @@ fun PlaybackProgressEntity.toModel(): PlaybackProgress {
         positionMs = positionMs,
         durationMs = durationMs,
         updatedAt = updatedAt,
+        isNextEpisode = isNextEpisode,
+        tmdbId = tmdbId,
+        seasonNumber = seasonNumber,
+        episodeNumber = episodeNumber,
     )
 }
 
@@ -39,5 +48,9 @@ fun PlaybackProgress.toEntity(): PlaybackProgressEntity {
         positionMs = positionMs,
         durationMs = durationMs,
         updatedAt = updatedAt,
+        isNextEpisode = isNextEpisode,
+        tmdbId = tmdbId,
+        seasonNumber = seasonNumber,
+        episodeNumber = episodeNumber,
     )
 }

@@ -12,6 +12,9 @@ interface NativeSourceDao {
     @Query("SELECT * FROM native_sources ORDER BY addedAt DESC")
     fun observeAll(): Flow<List<NativeSourceEntity>>
 
+    @Query("SELECT * FROM native_sources ORDER BY addedAt DESC")
+    suspend fun getAll(): List<NativeSourceEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(source: NativeSourceEntity)
 

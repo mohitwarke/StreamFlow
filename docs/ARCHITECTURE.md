@@ -540,12 +540,15 @@ erDiagram
 
 Stores `BrowserPreferences`:
 - `userAgentMode` (`DESKTOP` / `MOBILE`)
-- `blockPopups`, `clearCacheOnExit`, `tvPerformanceMode`, `lowRenderMode`
+- `blockPopups`, `clearCacheOnExit`, `tvPerformanceMode`, `lowRenderMode`, `screenTransitions`
 - `themeMode` (`AMOLED_BLACK` / `DARK_SLATE`)
 - `defaultVideoQuality`, `preferredAudioLanguage`, `preferredSubtitleLanguage`, `subtitleTextScale`, `subtitleStylePreset`
 - `autoLaunchNativePlayer`
 - `hasTmdbApiKey` (derived from build-time `BuildConfig.TMDB_API_KEY`; the key itself is never stored in DataStore or shown in the UI)
 - `enabledPluginIds`, `pluginStateJson`, `disabledScraperIds`, Debrid API keys and preferred provider
+- `searchHistory`, `tvSidebarHintSeen`
+- `seriesAudioTrackPrefs`, `seriesSubtitleTrackPrefs` (per-series label maps, max 150 entries, keyed by `tmdb:<id>`/content id)
+- Trakt app Client ID/Secret + OAuth tokens (user-supplied in Settings; never exported in backups)
 
 ---
 
@@ -563,10 +566,13 @@ Stores `BrowserPreferences`:
 
 **Status**: **Implemented**
 
-- `DevicePerformanceDetector` detects low-RAM TVs (Hisense A71F: 2 GB RAM, Mali-470 MP GPU) and scales down Coil memory/disk caches + enables RGB565.
+- `DevicePerformanceDetector` detects low-RAM TVs (Hisense A71F: 2 GB RAM, Mali-470 MP GPU) and scales down Coil memory/disk caches; images stay ARGB_8888 on all devices (RGB565 removed in `v0.17.0` for picture quality).
+- TMDB images use `w500` posters, `w1280` backdrops, `w780` stills, a screen-sized Details hero request, and 16:9 episode still sizing.
 - `TvPerfCssBuilder` / `AdBlockFilter` strips heavy animations, blurs, and third-party ad/tracker requests in `LITE_WEB` mode.
 - `ExoPlayer` uses bounded `DefaultLoadControl` (15s–30s on low-RAM TV).
 - WebView is strictly destroyed before or when leaving `BrowserScreen` so WebView and ExoPlayer never decode simultaneously.
+- `ui/theme/Motion.kt` gates screen transitions: a single-layer ~160 ms fade-in (`ExitTransition.None`) when `screenTransitions` is on, instant switching when off, and automatically off when Android animator scale is 0.
+- Compose focus uses GPU-only `graphicsLayer` scaling/rings; release builds keep R8 shrinking and Baseline Profiles.
 
 ---
 
@@ -577,7 +583,10 @@ Stores `BrowserPreferences`:
 - `BrowserPolicy.isNavigationAllowed` restricts WebView navigation and M3U/subtitle URLs to `http://` and `https://` (blocks `intent://`, `file://`, `javascript:`, `market://`, `data:`).
 - `allowFileAccess = false`, `allowContentAccess = false`, `setGeolocationEnabled(false)` on `WebView`.
 - `RESOURCE_PROTECTED_MEDIA_ID` granted only on `https://` origins.
-- TMDB API keys / v4 Bearer tokens are supplied at build time via `BuildConfig.TMDB_API_KEY` from gitignored `local.properties` and are never hardcoded in source control or exposed in the UI (the UI only receives `hasTmdbApiKey`). Debrid keys remain user-entered per provider, masked in the UI, validated before saving, and never prepopulated into dialogs.
+- TMDB API keys / v4 Bearer tokens are supplied at build time via `BuildConfig.TMDB_API_KEY` from gitignored `local.properties` (or the `TMDB_API_KEY` env var in CI) and are never hardcoded in source control or exposed in the UI (the UI only receives `hasTmdbApiKey`). Debrid keys remain user-entered per provider, masked in the UI, validated before saving, and never prepopulated into dialogs.
+- Release builds require a stable signing key (`keystore.properties` or `STREAMFLOW_*` env vars) via the `verifyReleaseSigning` task; they never fall back to the debug keystore.
+- Update APKs are validated against the release `.apk.sha256` asset and checked for installed package name + signing certificate match before launching installation (`UpdateIntegrity.kt`, `AppUpdateInstaller`).
+- Backups exclude TMDB/Debrid/Trakt secrets, plugin runtime state, and auth tokens; imported URLs are validated through `UrlValidator`.
 
 ---
 
@@ -661,3 +670,60 @@ Requires **JDK 17+**, Android SDK `compileSdk = 35`, `minSdk = 28`.
 - `PlayerTrackCompatibility.kt`: detects AC3/EAC3/DTS/DTS-HD/Dolby TrueHD/AC4 audio and ASS/SSA subtitles from Media3 track info and produces a human-readable compatibility notice.
 - `libmpv` (`mpv-android-lib`), `MpvPlaybackController`, `StreamFlowMpvView`, `assets/cacert.pem`, and the `PlayerEngine` setting were removed in `v0.15.1` because the Media3-to-libmpv fallback crashed on the Hisense A71F and added substantial native size/RAM overhead.
 - Fallback policy: on fatal Media3 errors, stay on the native error dialog. Unsupported-format errors prioritize **Open in VLC** when installed (or **Choose External App** otherwise), with Retry, Use Web Player (when available), Other App / External App, and Back to Site secondary; URL, title, and headers are forwarded to the external app. Compatibility warnings offer the same external handoff before playback fails.
+
+---
+
+## 34. Background Update Download & Ready State (`ui/components/AppUpdateDialog.kt`, `StreamFlowViewModel.kt`)
+
+**Status**: **Implemented (`v0.17.0`)**
+
+- Update download state/job lives in `StreamFlowViewModel`: `updateDownload: StateFlow<AppUpdateDownloadState>` (`Idle`, `Downloading(progress…)`, `ReadyToInstall`, `Error`), `startUpdateDownload()`, `cancelUpdateDownload()`, `installReadyUpdate()`, and `dismissUpdateDialog()`.
+- Hiding the dialog during download calls `dismissUpdateDialog()`; it hides the popup without cancelling the background download job.
+- On completion the state becomes `ReadyToInstall`; it does not auto-launch the installer. The dialog prompts **Install APK** / **Later** (focus follows the new primary action across state transitions).
+- **Later** keeps the verified download ready, dismisses the dialog, and shows notification dots on the Settings destination/tab and the **Check for Updates** row; mobile also posts a ready notification. Re-running **Check for Updates** reopens the dialog in the ready-to-install state, which also survives the existing manual check path without clearing it while the version is current.
+- `AppUpdateInstaller` downloads on `Dispatchers.IO`, fetches/validates the sibling `.apk.sha256` asset when present, and verifies the downloaded APK package + signing certificate match the installed app before install.
+
+---
+
+## 35. Backup & Restore (`core/backup/`)
+
+**Status**: **Implemented (`v0.17.0`)**
+
+- Versioned JSON format (`streamflow-backup`, `CURRENT_VERSION = 1`, max 5 MB) implemented by `BackupCodec`/`BackupModels`; `BackupRepository` exports/imports websites, watchlist, native sources, history, playback progress, and safe preferences.
+- Secrets (TMDB/Debrid/Trakt), plugin runtime state, and auth tokens are never exported. Imports validate website/playlist URLs with `UrlValidator`, trim/limit fields, count imported/skipped entries, and prune old rows.
+- Settings export/import uses SAF (`CreateDocument`/`OpenDocument`) through `BackupFileActions`; file I/O and repository work run off the main thread; successful restore refreshes the catalog and Watch Next row.
+
+---
+
+## 36. Local Subtitles & Per-Series Track Memory (`player/`)
+
+**Status**: **Implemented (`v0.17.0`)**
+
+- Player Captions dialog offers local subtitle import via SAF `OpenDocument`; files are size-capped (5 MB), MIME-sniffed (VTT/SSA/TTML/SRT), cached under `cacheDir/local_subtitles/`, and attached by re-setting the `MediaItem` with `LocalSubtitleConfig` (`NativePlaybackController.addLocalSubtitle`).
+- Selected audio/subtitle track labels are stored per series (`seriesAudioTrackPrefs`/`seriesSubtitleTrackPrefs`) and auto-applied on the next episode (`Media3PlaybackController` constructor labels + `setSeriesTrackPreference`).
+
+---
+
+## 37. Provider Health Circuit Breaker (`playback/ProviderHealthTracker.kt`)
+
+**Status**: **Implemented (`v0.17.0`)**
+
+- Tracks consecutive failures/timeouts per provider; after 3 consecutive failures the provider is skipped for a 2-minute cooldown (half-open retry after expiry). `SourceResolver` owns a default tracker and reports success/failure per provider.
+
+---
+
+## 38. Trakt Integration (`integrations/trakt/`)
+
+**Status**: **Implemented (`v0.17.0`)**
+
+- Device-code OAuth: `TraktClient` (suspend, via shared `ScraperHttp`) requests a device code, polls for tokens, and refreshes tokens; user supplies their own Trakt API app `client_id`/`client_secret` in Settings.
+- Credentials/tokens exist only in DataStore and are excluded from backups. Settings shows status plus Connect/Disconnect and a device-code dialog (`TraktConnectionDialog`).
+- `TraktManager.scrobble` sends start/pause/stop scrobble events on native playback progress (throttled to one start per 45 s; token refresh window 5 min), best-effort and never blocking playback. Watch Next publishes up to 12 Continue Watching/Up Next entries to the TV system row (`WatchNextPublisher`, `WRITE_EPG_DATA`), syncing after progress changes, removals, and history clear; failures are ignored.
+
+---
+
+## 39. Up Next Progression & TV Polish (`v0.17.0`)
+
+- Room v5 migration (`MIGRATION_4_5`) adds `is_next_episode`, `tmdbId`, `seasonNumber`, `episodeNumber` to `playback_progress`.
+- Finishing a series episode at >= 94% deletes the finished row and inserts a queued next-episode Continue Watching card using the canonical `canonicalProgressKey()` for the next season/episode (e.g. `streamflow://native/series-<tmdb>/s1e2`).
+- TV first launch shows a dismissible sidebar hint; `FeaturedSpotlightRow` is compact; Studio/Apple TV style channel cards and compact rows remain intact.

@@ -1,9 +1,14 @@
 package com.streamflow.app.player
 
 import android.app.Activity
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -74,6 +79,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -123,7 +129,11 @@ import com.streamflow.app.ui.components.UniversalRepeatableIconButton
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.theme.StreamFlowColors
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 private enum class TrackDialogType {
@@ -159,6 +169,8 @@ fun NativeVideoPlayerScreen(
     onProgressSaved: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     onFallbackToWebPlayer: (() -> Unit)? = null,
     onClose: () -> Unit,
+    seriesKey: String? = null,
+    onTrackPreferenceChanged: (audioLabel: String?, subtitleLabel: String?) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val formFactor = LocalDeviceFormFactor.current
@@ -224,6 +236,26 @@ fun NativeVideoPlayerScreen(
 
     val currentOnProgressSaved by rememberUpdatedState(onProgressSaved)
     val currentAspectMode by rememberUpdatedState(activeAspect)
+    val currentOnTrackPreferenceChanged by rememberUpdatedState(onTrackPreferenceChanged)
+    val uiScope = rememberCoroutineScope()
+
+    val localSubtitleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        uiScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                runCatching { importLocalSubtitleFile(context, uri) }.getOrNull()
+            }
+            if (imported != null) {
+                controller?.addLocalSubtitle(imported.uri, imported.mimeType, imported.label)
+                seekHudText = "Loaded subtitle: ${imported.label}"
+            } else {
+                seekHudText = "Could not load that subtitle file"
+            }
+            interactionNonce++
+        }
+    }
 
     val surfaceFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
@@ -234,6 +266,8 @@ fun NativeVideoPlayerScreen(
             stream = activeStream,
             preferences = preferences,
             initialPositionMs = resumePositionOverrideMs.coerceAtLeast(0L),
+            savedAudioTrackLabel = preferences.savedAudioTrackFor(seriesKey),
+            savedSubtitleTrackLabel = preferences.savedSubtitleTrackFor(seriesKey),
         )
         created.setAspectMode(currentAspectMode)
         controller = created
@@ -1049,7 +1083,10 @@ fun NativeVideoPlayerScreen(
                     if (chosen.id == SWITCH_SOURCE_TRACK_ID) {
                         activeTrackDialog = TrackDialogType.QUALITY_AND_SOURCES
                     } else {
-                        if (chosen.id.isNotEmpty()) controller?.selectAudioTrack(chosen.id)
+                        if (chosen.id.isNotEmpty()) {
+                            controller?.selectAudioTrack(chosen.id)
+                            currentOnTrackPreferenceChanged(chosen.label, null)
+                        }
                         activeTrackDialog = null
                         interactionNonce++
                     }
@@ -1073,8 +1110,14 @@ fun NativeVideoPlayerScreen(
                 items = options,
                 onSelect = { chosen ->
                     controller?.selectSubtitleTrack(chosen.id)
+                    currentOnTrackPreferenceChanged(null, chosen.label)
                     activeTrackDialog = null
                     interactionNonce++
+                },
+                onPickLocalFile = {
+                    activeTrackDialog = null
+                    runCatching { localSubtitleLauncher.launch(arrayOf("*/*")) }
+                        .onFailure { seekHudText = "No file picker available on this device" }
                 },
                 onDismiss = { activeTrackDialog = null },
             )
@@ -1366,6 +1409,7 @@ private fun TrackPickerDialog(
     items: List<PlayerTrackItem>,
     onSelect: (PlayerTrackItem) -> Unit,
     onDismiss: () -> Unit,
+    onPickLocalFile: (() -> Unit)? = null,
 ) {
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -1402,9 +1446,69 @@ private fun TrackPickerDialog(
                         .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier),
                 )
             }
+            if (onPickLocalFile != null) {
+                UniversalDialogRow(
+                    title = "Load Subtitle File\u2026",
+                    subtitle = "Pick a local .srt, .vtt or .ssa file from this device",
+                    isSelected = false,
+                    onClick = onPickLocalFile,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
+
+private data class LocalSubtitleChoice(
+    val uri: Uri,
+    val mimeType: String,
+    val label: String,
+)
+
+private fun importLocalSubtitleFile(context: Context, uri: Uri): LocalSubtitleChoice? {
+    val displayName = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+        ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: "subtitles.srt"
+
+    val bytes = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8 * 1024)
+            while (out.size() < MAX_LOCAL_SUBTITLE_BYTES) {
+                val read = input.read(buffer, 0, minOf(buffer.size, MAX_LOCAL_SUBTITLE_BYTES - out.size()))
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+    }.getOrNull()
+    if (bytes == null || bytes.isEmpty()) return null
+
+    val extension = displayName.substringAfterLast('.', "srt").lowercase()
+    val head = String(bytes, 0, minOf(bytes.size, 64), Charsets.UTF_8).trimStart().lowercase()
+    val mimeType = when {
+        head.startsWith("webvtt") -> "text/vtt"
+        extension == "vtt" -> "text/vtt"
+        extension == "ssa" || extension == "ass" -> "text/x-ssa"
+        extension == "ttml" || extension == "xml" -> "application/ttml+xml"
+        else -> "application/x-subrip"
+    }
+    val safeExtension = extension.takeIf { it.matches(Regex("[a-z0-9]{1,5}")) } ?: "srt"
+    val dir = File(context.cacheDir, "local_subtitles").apply { mkdirs() }
+    val target = File(dir, "local_subtitle.$safeExtension")
+    target.writeBytes(bytes)
+    return LocalSubtitleChoice(
+        uri = Uri.fromFile(target),
+        mimeType = mimeType,
+        label = displayName,
+    )
+}
+
+private const val MAX_LOCAL_SUBTITLE_BYTES = 5 * 1024 * 1024
 
 @Composable
 private fun PlayerTimelineSection(

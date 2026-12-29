@@ -12,6 +12,8 @@ data class DirectPlaybackLaunch(
     val resumePositionMs: Long = 0L,
     val mediaKey: String = content.canonicalProgressKey(),
     val displayTitle: String = content.title,
+    val seasonNumber: Int? = content.seasonNumber,
+    val episodeNumber: Int? = content.episodeNumber,
 )
 
 fun StreamContent.canonicalProgressKey(season: Int? = seasonNumber, episode: Int? = episodeNumber): String {

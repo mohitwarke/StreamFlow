@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.streamflow.app.BuildConfig
+import com.streamflow.app.core.backup.BackupPreferences
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.data.model.BrowserPreferences
@@ -76,6 +77,8 @@ class PreferencesDataStore(
                 clearCacheOnExit = prefs[KEY_CLEAR_CACHE_ON_EXIT] ?: false,
                 tvPerformanceMode = prefs[KEY_TV_PERFORMANCE_MODE] ?: defaultTvPerformanceMode,
                 lowRenderMode = prefs[KEY_LOW_RENDER_MODE] ?: false,
+                screenTransitions = prefs[KEY_SCREEN_TRANSITIONS] ?: true,
+                sidebarHintShown = prefs[KEY_SIDEBAR_HINT_SHOWN] ?: false,
                 themeMode = themeMode,
                 defaultVideoQuality = defaultQuality,
                 preferredAudioLanguage = preferredAudio,
@@ -95,6 +98,12 @@ class PreferencesDataStore(
                     ?.map { it.trim() }
                     ?.filter { it.isNotEmpty() }
                     .orEmpty(),
+                seriesAudioTrackPrefs = parseSeriesTrackPrefs(prefs[KEY_SERIES_AUDIO_PREFS]),
+                seriesSubtitleTrackPrefs = parseSeriesTrackPrefs(prefs[KEY_SERIES_SUBTITLE_PREFS]),
+                hasTraktCredentials = !prefs[KEY_TRAKT_CLIENT_ID].isNullOrBlank() &&
+                    !prefs[KEY_TRAKT_CLIENT_SECRET].isNullOrBlank(),
+                traktConnected = !prefs[KEY_TRAKT_ACCESS_TOKEN].isNullOrBlank(),
+                traktUsername = prefs[KEY_TRAKT_USERNAME]?.takeIf { it.isNotBlank() },
             )
         }
 
@@ -125,6 +134,18 @@ class PreferencesDataStore(
     suspend fun setLowRenderMode(enabled: Boolean) {
         context.streamFlowDataStore.edit { prefs ->
             prefs[KEY_LOW_RENDER_MODE] = enabled
+        }
+    }
+
+    suspend fun setScreenTransitions(enabled: Boolean) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_SCREEN_TRANSITIONS] = enabled
+        }
+    }
+
+    suspend fun setSidebarHintShown(shown: Boolean) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_SIDEBAR_HINT_SHOWN] = shown
         }
     }
 
@@ -293,6 +314,178 @@ class PreferencesDataStore(
         }
     }
 
+    suspend fun setSeriesTrackPreference(
+        seriesKey: String,
+        audioLabel: String? = null,
+        subtitleLabel: String? = null,
+    ) {
+        val key = seriesKey.trim()
+        if (key.isEmpty()) return
+        context.streamFlowDataStore.edit { prefs ->
+            if (audioLabel != null) {
+                val updated = updateSeriesTrackPrefSet(prefs[KEY_SERIES_AUDIO_PREFS], key, audioLabel)
+                if (updated.isEmpty()) prefs.remove(KEY_SERIES_AUDIO_PREFS) else prefs[KEY_SERIES_AUDIO_PREFS] = updated
+            }
+            if (subtitleLabel != null) {
+                val updated = updateSeriesTrackPrefSet(prefs[KEY_SERIES_SUBTITLE_PREFS], key, subtitleLabel)
+                if (updated.isEmpty()) prefs.remove(KEY_SERIES_SUBTITLE_PREFS) else prefs[KEY_SERIES_SUBTITLE_PREFS] = updated
+            }
+        }
+    }
+
+    /**
+     * Applies only non-secret preferences from an imported backup. TMDB/Debrid keys and plugin
+     * runtime state are intentionally never touched by restore.
+     */
+    suspend fun applyBackupPreferences(backup: BackupPreferences) {
+        context.streamFlowDataStore.edit { prefs ->
+            backup.userAgentMode?.let { name ->
+                UserAgentMode.entries.find { it.name == name }?.let { prefs[KEY_USER_AGENT_MODE] = it.name }
+            }
+            backup.blockPopups?.let { prefs[KEY_BLOCK_POPUPS] = it }
+            backup.clearCacheOnExit?.let { prefs[KEY_CLEAR_CACHE_ON_EXIT] = it }
+            backup.tvPerformanceMode?.let { prefs[KEY_TV_PERFORMANCE_MODE] = it }
+            backup.lowRenderMode?.let { prefs[KEY_LOW_RENDER_MODE] = it }
+            backup.screenTransitions?.let { prefs[KEY_SCREEN_TRANSITIONS] = it }
+            backup.themeMode?.let { name ->
+                AppThemeMode.entries.find { it.name == name }?.let { prefs[KEY_THEME_MODE] = it.name }
+            }
+            backup.defaultVideoQuality?.let { name ->
+                DefaultVideoQuality.entries.find { it.name == name }?.let { prefs[KEY_DEFAULT_QUALITY] = it.name }
+            }
+            backup.preferredAudioLanguage?.let { name ->
+                PreferredAudioLanguage.entries.find { it.name == name }
+                    ?.let { prefs[KEY_PREFERRED_AUDIO] = it.name }
+            }
+            backup.preferredSubtitleLanguage?.let { name ->
+                PreferredSubtitleLanguage.entries.find { it.name == name }
+                    ?.let { prefs[KEY_PREFERRED_SUBTITLE] = it.name }
+            }
+            backup.subtitleTextScale?.let { name ->
+                SubtitleTextScale.entries.find { it.name == name }
+                    ?.let { prefs[KEY_SUBTITLE_SCALE] = it.name }
+            }
+            backup.subtitleStylePreset?.let { name ->
+                SubtitleStylePreset.entries.find { it.name == name }
+                    ?.let { prefs[KEY_SUBTITLE_STYLE] = it.name }
+            }
+            backup.autoLaunchNativePlayer?.let { prefs[KEY_AUTO_LAUNCH_NATIVE_PLAYER] = it }
+            backup.disabledScraperIds?.let { ids ->
+                prefs[KEY_DISABLED_SCRAPER_IDS] = ids.filter { it.isNotBlank() }.take(64).toSet()
+            }
+            backup.enabledPluginIds?.let { ids ->
+                val cleaned = ids.filter { it.isNotBlank() }.take(64).toSet()
+                if (cleaned.isEmpty()) prefs.remove(KEY_ENABLED_PLUGIN_IDS) else prefs[KEY_ENABLED_PLUGIN_IDS] = cleaned
+            }
+            backup.searchHistory?.let { history ->
+                val cleaned = history.map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_SEARCH_HISTORY)
+                if (cleaned.isEmpty()) prefs.remove(KEY_SEARCH_HISTORY) else prefs[KEY_SEARCH_HISTORY] = cleaned.joinToString("\n")
+            }
+            if (backup.seriesAudioTrackPrefs.isNotEmpty()) {
+                var updated = emptySet<String>()
+                backup.seriesAudioTrackPrefs.entries.take(MAX_SERIES_TRACK_PREFS).forEach { (seriesKey, label) ->
+                    updated = updateSeriesTrackPrefSet(updated, seriesKey, label)
+                }
+                if (updated.isEmpty()) prefs.remove(KEY_SERIES_AUDIO_PREFS) else prefs[KEY_SERIES_AUDIO_PREFS] = updated
+            }
+            if (backup.seriesSubtitleTrackPrefs.isNotEmpty()) {
+                var updated = emptySet<String>()
+                backup.seriesSubtitleTrackPrefs.entries.take(MAX_SERIES_TRACK_PREFS).forEach { (seriesKey, label) ->
+                    updated = updateSeriesTrackPrefSet(updated, seriesKey, label)
+                }
+                if (updated.isEmpty()) prefs.remove(KEY_SERIES_SUBTITLE_PREFS) else prefs[KEY_SERIES_SUBTITLE_PREFS] = updated
+            }
+        }
+    }
+
+    suspend fun setTraktCredentials(clientId: String, clientSecret: String) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_TRAKT_CLIENT_ID] = clientId.trim()
+            prefs[KEY_TRAKT_CLIENT_SECRET] = clientSecret.trim()
+        }
+    }
+
+    /** Returns (clientId, clientSecret) or null when the user has not configured a Trakt app yet. */
+    suspend fun traktCredentials(): Pair<String, String>? {
+        val prefs = context.streamFlowDataStore.data.catch { emit(emptyPreferences()) }.first()
+        val id = prefs[KEY_TRAKT_CLIENT_ID]?.trim().orEmpty()
+        val secret = prefs[KEY_TRAKT_CLIENT_SECRET]?.trim().orEmpty()
+        return if (id.isNotEmpty() && secret.isNotEmpty()) id to secret else null
+    }
+
+    suspend fun saveTraktSession(
+        accessToken: String,
+        refreshToken: String,
+        expiresAtMillis: Long,
+        username: String?,
+    ) {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs[KEY_TRAKT_ACCESS_TOKEN] = accessToken
+            prefs[KEY_TRAKT_REFRESH_TOKEN] = refreshToken
+            prefs[KEY_TRAKT_EXPIRES_AT] = expiresAtMillis
+            if (!username.isNullOrBlank()) prefs[KEY_TRAKT_USERNAME] = username
+        }
+    }
+
+    suspend fun clearTraktSession() {
+        context.streamFlowDataStore.edit { prefs ->
+            prefs.remove(KEY_TRAKT_ACCESS_TOKEN)
+            prefs.remove(KEY_TRAKT_REFRESH_TOKEN)
+            prefs.remove(KEY_TRAKT_EXPIRES_AT)
+            prefs.remove(KEY_TRAKT_USERNAME)
+        }
+    }
+
+    suspend fun readTraktSession(): TraktStoredSession? {
+        val prefs = context.streamFlowDataStore.data.catch { emit(emptyPreferences()) }.first()
+        val clientId = prefs[KEY_TRAKT_CLIENT_ID]?.trim().orEmpty()
+        val clientSecret = prefs[KEY_TRAKT_CLIENT_SECRET]?.trim().orEmpty()
+        val accessToken = prefs[KEY_TRAKT_ACCESS_TOKEN]?.trim().orEmpty()
+        if (clientId.isEmpty() || clientSecret.isEmpty() || accessToken.isEmpty()) return null
+        return TraktStoredSession(
+            clientId = clientId,
+            clientSecret = clientSecret,
+            accessToken = accessToken,
+            refreshToken = prefs[KEY_TRAKT_REFRESH_TOKEN]?.trim().orEmpty(),
+            expiresAtMillis = prefs[KEY_TRAKT_EXPIRES_AT] ?: 0L,
+            username = prefs[KEY_TRAKT_USERNAME]?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    data class TraktStoredSession(
+        val clientId: String,
+        val clientSecret: String,
+        val accessToken: String,
+        val refreshToken: String,
+        val expiresAtMillis: Long,
+        val username: String?,
+    )
+
+    private fun parseSeriesTrackPrefs(raw: Set<String>?): Map<String, String> {
+        if (raw.isNullOrEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        raw.forEach { entry ->
+            val idx = entry.indexOf(SERIES_PREF_DELIMITER)
+            if (idx > 0 && idx < entry.length - 1) {
+                val key = entry.substring(0, idx)
+                val value = entry.substring(idx + 1)
+                if (key.isNotBlank() && value.isNotBlank()) result[key] = value
+            }
+        }
+        return result
+    }
+
+    private fun updateSeriesTrackPrefSet(existing: Set<String>?, key: String, value: String): Set<String> {
+        val map = LinkedHashMap(parseSeriesTrackPrefs(existing))
+        val cleanValue = value.trim()
+        if (cleanValue.isEmpty()) map.remove(key) else map[key] = cleanValue
+        while (map.size > MAX_SERIES_TRACK_PREFS) {
+            val oldest = map.keys.firstOrNull() ?: break
+            map.remove(oldest)
+        }
+        return map.entries.mapTo(LinkedHashSet()) { "${it.key}$SERIES_PREF_DELIMITER${it.value}" }
+    }
+
     override suspend fun getPreloadedSeedVersion(): Int {
         return context.streamFlowDataStore.data
             .catch { emit(emptyPreferences()) }
@@ -324,6 +517,8 @@ class PreferencesDataStore(
         private val KEY_AUTO_LAUNCH_NATIVE_PLAYER = booleanPreferencesKey("auto_launch_native_player")
         private val KEY_DISABLED_SCRAPER_IDS = stringSetPreferencesKey("disabled_scraper_ids")
         private val KEY_LOW_RENDER_MODE = booleanPreferencesKey("low_render_mode")
+        private val KEY_SCREEN_TRANSITIONS = booleanPreferencesKey("screen_transitions")
+        private val KEY_SIDEBAR_HINT_SHOWN = booleanPreferencesKey("sidebar_hint_shown")
         private val KEY_PRELOADED_SEEDED = booleanPreferencesKey("preloaded_seeded")
         private val KEY_PRELOADED_SEED_VERSION = intPreferencesKey("preloaded_seed_version")
         private val KEY_DEBRID_REAL_DEBRID_API_KEY = stringPreferencesKey("debrid_realdebrid_api_key")
@@ -333,6 +528,16 @@ class PreferencesDataStore(
         private val KEY_ENABLED_PLUGIN_IDS = stringSetPreferencesKey("enabled_plugin_ids")
         private val KEY_PLUGIN_STATE_JSON = stringPreferencesKey("plugin_state_json")
         private val KEY_SEARCH_HISTORY = stringPreferencesKey("search_history")
+        private val KEY_SERIES_AUDIO_PREFS = stringSetPreferencesKey("series_audio_track_prefs")
+        private val KEY_SERIES_SUBTITLE_PREFS = stringSetPreferencesKey("series_subtitle_track_prefs")
+        private val KEY_TRAKT_CLIENT_ID = stringPreferencesKey("trakt_client_id")
+        private val KEY_TRAKT_CLIENT_SECRET = stringPreferencesKey("trakt_client_secret")
+        private val KEY_TRAKT_ACCESS_TOKEN = stringPreferencesKey("trakt_access_token")
+        private val KEY_TRAKT_REFRESH_TOKEN = stringPreferencesKey("trakt_refresh_token")
+        private val KEY_TRAKT_EXPIRES_AT = androidx.datastore.preferences.core.longPreferencesKey("trakt_expires_at")
+        private val KEY_TRAKT_USERNAME = stringPreferencesKey("trakt_username")
+        private const val SERIES_PREF_DELIMITER = '\u001F'
+        private const val MAX_SERIES_TRACK_PREFS = 150
         private const val MAX_SEARCH_HISTORY = 12
     }
 }

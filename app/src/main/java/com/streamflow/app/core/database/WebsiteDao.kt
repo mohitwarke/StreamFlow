@@ -12,6 +12,9 @@ interface WebsiteDao {
     @Query("SELECT * FROM websites ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<WebsiteEntity>>
 
+    @Query("SELECT * FROM websites ORDER BY createdAt DESC")
+    suspend fun getAll(): List<WebsiteEntity>
+
     @Query("SELECT * FROM websites WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): WebsiteEntity?
 

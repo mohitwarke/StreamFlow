@@ -561,6 +561,20 @@ fun NativeDiscoverScreen(
     val hasTmdbItems = remember(catalog) { catalog.any { it.sourceId == "tmdb" } }
     val showSkeleton = (isLoading && catalog.isEmpty()) || isSearchingTmdb
 
+    val featuredItems = remember(catalog, recommendations, selectedFilter, searchQuery, selectedCategoryName) {
+        if (selectedFilter != DiscoverFilter.ALL || searchQuery.isNotBlank() || selectedCategoryName != null) {
+            emptyList()
+        } else {
+            (recommendations.items + catalog)
+                .asSequence()
+                .filter { !it.backdropUrl.isNullOrBlank() }
+                .sortedByDescending { it.rating ?: 0.0 }
+                .distinctBy { TmdbCatalogClient.stableContentKey(it) }
+                .take(6)
+                .toList()
+        }
+    }
+
     // Once catalog rows render on first launch, hand TV focus to the first poster card.
     LaunchedEffect(isTv, showSkeleton, groupedCategories.isNotEmpty(), isOverlayCovered) {
         if (isTv && !isOverlayCovered && !hasRequestedInitialFocus && !showSkeleton && groupedCategories.isNotEmpty()) {
@@ -684,6 +698,24 @@ fun NativeDiscoverScreen(
                         },
                     )
                 }
+            }
+        }
+
+        if (featuredItems.isNotEmpty() && !showSkeleton) {
+            item(key = "discover-featured", contentType = "featured") {
+                val featuredRequester = remember {
+                    cardFocusRequesters.getOrPut("featured") { FocusRequester() }
+                }
+                FeaturedSpotlightRow(
+                    items = featuredItems,
+                    isTv = isTv,
+                    autoRotate = isTv && !isOverlayCovered,
+                    onSelectContent = { item ->
+                        lastFocusedItemKey = "featured"
+                        onSelectContent(item)
+                    },
+                    modifier = Modifier.focusRequester(featuredRequester),
+                )
             }
         }
 

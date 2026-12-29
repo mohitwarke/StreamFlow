@@ -33,7 +33,8 @@ StreamFlow/
 │       │   ├── MainActivity.kt
 │       │   ├── StreamFlowApp.kt
 │       │   ├── core/
-│       │   │   ├── common/      (DeviceFormFactor, AppContainer, UrlValidator, VideoSourceUrlBuilder)
+│       │   │   ├── common/      (DeviceFormFactor, AppContainer, UrlValidator, VideoSourceUrlBuilder, AppUpdate*)
+│       │   │   ├── backup/      (versioned JSON backup/restore repository + codec)
 │       │   │   ├── database/
 │       │   │   ├── datastore/
 │       │   │   └── navigation/
@@ -58,8 +59,9 @@ StreamFlow/
 │       │   │   ├── addons/      (Stremio addon client, parsers, models)
 │       │   │   ├── debrid/      (Real-Debrid, Premiumize, Torbox)
 │       │   │   ├── plugins/     (QuickJS + CloudStream plugin engine)
-│       │   │   └── scrapers/    (17 native providers + Torrentio)
-│       │   ├── playback/        (PlaybackManager, SourceResolver, compatibility)
+│       │   │   ├── scrapers/    (17 native providers + Torrentio)
+│       │   │   └── trakt/       (device-code OAuth + scrobble)
+│       │   ├── playback/        (PlaybackManager, SourceResolver, ProviderHealthTracker, WatchNextPublisher, compatibility)
 │       │   ├── player/          (NativePlaybackController, Media3 ExoPlayer)
 │       │   └── ui/
 │       │       ├── tv/
@@ -72,7 +74,11 @@ StreamFlow/
 │   ├── PROJECT_PLAN.md
 │   ├── ARCHITECTURE.md
 │   ├── DEVELOPMENT_SETUP.md
+│   ├── PERFORMANCE_VALIDATION.md
 │   └── TESTING_STRATEGY.md
+├── scripts/
+│   └── perf-check.ps1
+├── .github/workflows/android.yml
 ├── gradle/
 │   └── libs.versions.toml
 ├── build.gradle.kts
@@ -101,7 +107,16 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Latest (`v0.16.8`, `versionCode = 44`, including the uncommitted work on top of `v0.16.7`)**:
+- **Latest (`v0.17.0`, `versionCode = 45`, uncommitted roadmap Phases 0–6)**:
+  - **Phase 0 — Signing/CI/Housekeeping**: `app/build.gradle.kts` reads release signing from gitignored `keystore.properties` or `STREAMFLOW_KEYSTORE_FILE` / `STREAMFLOW_KEYSTORE_PASSWORD` / `STREAMFLOW_KEY_ALIAS` / `STREAMFLOW_KEY_PASSWORD`, never falls back to the debug keystore, and gates `assembleRelease`/`bundleRelease` on `verifyReleaseSigning`. `TMDB_API_KEY` also falls back to the environment variable. `.github/workflows/android.yml` runs tests/lint/debug APK on push/PR, and on `v*` tags verifies tag == `versionName`, builds the signed release, publishes `StreamFlow-<tag>.apk` + `.sha256`. Added `docs/PERFORMANCE_VALIDATION.md` and `scripts/perf-check.ps1`.
+  - **Phase 1 — Hisense A71F validation harness**: Automated adb frame/memory/startup snapshot script + performance checklist; physical-device pass is still pending on the user's TV.
+  - **Phase 2 — 60 fps, image quality & transitions**: Removed RGB565 on low-RAM TVs (ARGB_8888 everywhere), raised TMDB images (`w500` posters, `w1280` backdrops, `w780` stills; hero sized to screen px, 16:9 episode stills). Added DataStore `screenTransitions` preference + TV/mobile Settings rows; `LocalScreenTransitionsEnabled` + `screenEnterTransition`/`screenExitTransition` gate a single-layer ~160 ms fade (`ExitTransition.None`), auto-off when system animator scale is 0; Details drawer animation gated too.
+  - **Phase 3 — Apple TV polish**: TV first-launch sidebar hint overlay; compact `FeaturedSpotlightRow`; Up Next progression via Room v5 `MIGRATION_4_5` (`saveNextEpisodeProgress` moves a >=94% completed episode to the next episode card with canonical `canonicalProgressKey()` key); Continue Watching renders Up Next state.
+  - **Phase 4 — Reliability & security**: `UpdateIntegrity.kt` + `AppUpdateChecker` `.apk.sha256` asset parsing + `AppUpdateInstaller` SHA-256 validation and installed-package/signing-certificate checks before install; `ProviderHealthTracker` circuit breaker (3 consecutive failures/timeouts → 2 min cooldown) wired into `SourceResolver`; added `UpdateIntegrityTest`, `ProviderHealthTrackerTest`, extended `AppUpdateCheckerTest`.
+  - **Phase 5 — Larger features**: Per-series audio/subtitle track preferences auto-applied to next episodes; local subtitle picker (SAF `OpenDocument`, cached under `cacheDir/local_subtitles`, capped 5 MB, `LocalSubtitleConfig` MediaItem reattach); versioned JSON backup/restore (excludes TMDB/Debrid/Trakt secrets, plugin runtime state, tokens; URL validation + pruning; SAF export/import in Settings; runs on `Dispatchers.IO` and refreshes catalog + Watch Next after restore); Android TV Watch Next system row (`WatchNextPublisher`, `WRITE_EPG_DATA`, synced on progress changes/removals/history clear, max 12 items); Trakt device-code OAuth + throttled scrobble using user-supplied Trakt app Client ID/Secret stored only in DataStore (excluded from backups), with Settings connect/disconnect dialog.
+  - **Phase 6 — Background update UX**: Update download state/job hoisted into `StreamFlowViewModel` (`updateDownload`, `startUpdateDownload`, `cancelUpdateDownload`, `installReadyUpdate`, `dismissUpdateDialog`). Downloading shows **Hide** (download continues in background) + Cancel; `ReadyToInstall` no longer auto-launches installer, prompts **Install APK** / **Later**, and focuses the new primary action across state changes. Choosing Later hides the dialog while keeping the verified download ready and showing a notification dot on the Settings page/tab and **Check for Updates** row (plus mobile ready notification); reopening Check for Updates shows the ready-to-install state.
+  - **Verification**: `testDebugUnitTest` passes 120 tests (30 suites); `lintDebug` reports 0 errors / 29 non-actionable warnings; `assembleDebug` succeeds; signed R8 release APK builds via `assembleRelease` with env-var signing (`v0.17.0`, `versionCode = 45`, 16,359,449 bytes / ~15.60 MB). Still pending: physical Hisense A71F validation and real CI release secrets/keystore.
+- **Previous (`v0.16.8`, `versionCode = 44`, including the work on top of `v0.16.7`)**:
   - **Embeds**: Disabled `superembed-vip` (`multiembed.mov/directstream.php`) and added **VidNest** (`https://vidnest.fun/movie/{TMDB_ID}`, `https://vidnest.fun/tv/{TMDB_ID}/{season}/{episode}`, TMDB-only) in `EmbedProviderRegistry`; provider order is `VIDsrc`, `SuperEmbed`, `VidNest`. Updated `SourcesHubScreen` copy and `EmbedUrlResolverTest`.
   - **Full synopsis**: Details hero now always renders the full synopsis (removed 3-line clamp / “Read full synopsis” toggle).
   - **Category Back**: `NativeDiscoverScreen` has `BackHandler` for category view (and open search); Back/Clear returns to Home at the saved scroll position and restores TV focus to the clicked genre card.
@@ -136,7 +151,7 @@ StreamFlow/
 - **Previous (`v0.15.4`, `versionCode = 32`)**: Aligned Media3 to `1.9.0` + `org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1`; removed all TMDB API-key UI/manual entry (key comes only from build-time `BuildConfig.TMDB_API_KEY` via gitignored `local.properties`, UI receives `hasTmdbApiKey` only) and hardened the Debrid key dialog (starts blank, shows existing-key notice, offers Remove Key); codebase-wide bug/lifecycle audit fixes (destroy-guarded WebView callbacks, request-keyed BrowserScreen session state, guarded LaunchedEffect/scope launches, null-safe URL/error handling, removed `runBlocking` from QuickJS runtime, guarded catalog async loads); **redesigned navigation & Discover UI to be native-first and low-complexity** (`DISCOVER` is now the start/first screen with Featured Spotlight, Continue Watching, Watchlist, clean search/filter pills, and subtle `"Metadata by TMDB"` footer; `LIBRARY` Websites is second; `SOURCES` is third; removed `Add Addon`, `Add M3U`, saved-source chips, `"TMDB Connected"` clutter, and duplicated dialogs from Discover).
 - **Previous (`v0.15.3`, `versionCode = 31`)**: Added `org.jellyfin.media3:media3-ffmpeg-decoder` (`DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON` in `Media3PlayerFactory.kt`) for in-app software decoding of AC3/EAC3/DTS/TrueHD/FLAC/Opus/Vorbis/ALAC while keeping hardware decoders preferred and staying on a single Media3 engine. `PlayerTrackCompatibility` suppresses legacy audio warnings when FFmpeg supports the track and continues warning for ASS/SSA subtitles and unsupported tracks.
 - **Previous (`v0.15.2`, `versionCode = 30`)**: Hardened Media3-only external handoff — `PlayerTrackCompatibility` inspects Media3 tracks and shows an in-player notice for AC3/EAC3/DTS/TrueHD/AC4 audio or ASS/SSA subtitles, and unsupported-format errors make **Open in VLC** the primary action when VLC is installed (otherwise Choose External App), with Retry / Use Web Player / Other App as secondary actions. `NativeVideoPlayerScreen` now hosts the shared high-contrast external-player picker/chooser for browser and direct playback; libmpv remains removed since `v0.15.1`.
-- **Previous (`v0.15.1`, `versionCode = 29`)**: Removed libmpv after the Hisense A71F fallback crash; `player/` keeps `NativePlaybackController` + `Media3PlaybackController` only (Media3 ExoPlayer hardware path). Removed `mpv-android-lib`, bundled `cacert.pem`, `PlayerEngine` preference/UI, and the `THIRD_PARTY_NOTICES.md` mpv entry.
+- **Previous (`v0.15.1`, `versionCode = 29`)**: Removed libmpv after the Hisense A71F fallback crash; `player/` keeps `NativePlaybackController` + `Media3PlaybackController` only (Media3 ExoPlayer hardware path). Removed `mpv-android-lib`, bundled `cacert.pem`, and the `PlayerEngine` preference/UI.
 - **Scraper Roadmap (prioritized per user)**: Phase 1 native scraper suite (`v0.12.0`, `versionCode = 25`) complete; Phase 2 provider management + orchestration parity (`v0.13.0`, `versionCode = 26`) complete; Phase 3 Debrid/Torrentio playback (`v0.14.0`, `versionCode = 27`) complete; Phase 4 QuickJS/CloudStream plugin engine complete; Phase 5 dual-engine playback attempted (`v0.15.0`, `versionCode = 28`), libmpv removed in `v0.15.1` (`versionCode = 29`), Media3 external-handoff/track-warning hardening added in `v0.15.2` (`versionCode = 30`), the lean Media3 FFmpeg audio extension added in `v0.15.3` (`versionCode = 31`), and Media3 `1.9.0` alignment + API-key UI removal + codebase audit in `v0.15.4` (`versionCode = 32`). **Next: core Phase 6 — Hisense A71F hardware validation, then Phase 7 release preparation.**
 - **Phase 1 (`v0.12.0`, `versionCode = 25`)**: Phase 1 native cloud scraper suite added under `app/src/main/java/com/streamflow/app/integrations/scrapers/` — 17 ported providers (CNCVerse, HdHub, MovieBox, HDhub4u, 4KHDHub, VegaMovies, Hindmoviez, MoviesDrive, Punkflix, PurStream, 111477, MoveNerds, 4Movies, LMScript, DesiFlix, AnimeSalt, AniZone; Torrentio parser ported but disabled) wired into `SourceResolver` in parallel with addons; `extraHeaders`/`language`/`size` forwarded to Media3. Unit tests cover registry order, candidate mapping, and failure isolation.
 - **Historical handoff notes** (below): **Plan 2 M1–M9 Complete — Native TMDB Discover Diagnostics & Verified Open Cinema (`v0.10.1`, `versionCode = 18`)** — Added TMDB v3 + v4 Bearer token support and visible Discover error banner (surfaces HTTP 401 or ISP DNS blocks on `api.themoviedb.org`), replaced dead 403 Open Cinema URLs with verified 200 OK multi-audio/multi-subtitle adaptive HLS streams, 8 unit test suites (23 tests), Android Lint (0 errors), and signed `4.9 MB` universal release APK. Ready for final `v1.0.0` Hisense A71F sign-off.\n- **Added VIDsrc (`vidsrc.mov`) & SuperEmbed (`multiembed.mov`) as WebView-native player sources** — Registered both as preloaded websites (`site-vidsrc`, `site-superembed`) with `ORIGINAL_WEB` render mode and desktop User-Agent. Added `VideoSourceUrlBuilder` (`core/common/`) to construct embed URLs from IMDB/TMDB IDs with optional subtitle injection. Embed URLs are routed to `BrowserScreen` (WebView) instead of ExoPlayer, since both services expose iframe-only players (no direct stream URLs). No API keys required; no scraping; no DRM bypass.

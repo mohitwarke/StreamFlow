@@ -12,6 +12,9 @@ interface PlaybackProgressDao {
     @Query("SELECT * FROM playback_progress ORDER BY updatedAt DESC LIMIT :limit")
     fun observeRecent(limit: Int = 20): Flow<List<PlaybackProgressEntity>>
 
+    @Query("SELECT * FROM playback_progress ORDER BY updatedAt DESC")
+    suspend fun getAll(): List<PlaybackProgressEntity>
+
     @Query("SELECT * FROM playback_progress WHERE mediaKey = :mediaKey LIMIT 1")
     suspend fun getByMediaKey(mediaKey: String): PlaybackProgressEntity?
 

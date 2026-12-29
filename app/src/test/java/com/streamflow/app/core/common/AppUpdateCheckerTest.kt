@@ -25,6 +25,10 @@ class AppUpdateCheckerTest {
                 {
                   "name": "StreamFlow-v0.17.0.apk",
                   "browser_download_url": "https://github.com/mohitwarke/StreamFlow/releases/download/v0.17.0/StreamFlow-v0.17.0.apk"
+                },
+                {
+                  "name": "StreamFlow-v0.17.0.apk.sha256",
+                  "browser_download_url": "https://github.com/mohitwarke/StreamFlow/releases/download/v0.17.0/StreamFlow-v0.17.0.apk.sha256"
                 }
               ]
             }
@@ -37,6 +41,7 @@ class AppUpdateCheckerTest {
         assertEquals("0.16.3", available.currentVersion)
         assertEquals("Bug fixes and faster startup", available.releaseNotes)
         assertTrue(available.apkDownloadUrl!!.endsWith(".apk"))
+        assertTrue(available.apkSha256Url!!.endsWith(".apk.sha256"))
     }
 
     @Test

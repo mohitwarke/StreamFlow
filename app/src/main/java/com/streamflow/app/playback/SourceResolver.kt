@@ -49,6 +49,7 @@ data class SourceResolutionUpdate(
  */
 class SourceResolver(
     private val maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
+    private val health: ProviderHealthTracker = ProviderHealthTracker(),
 ) {
     fun resolve(providers: List<StreamCandidateProvider>): Flow<SourceResolutionUpdate> = channelFlow {
         if (providers.isEmpty()) {
@@ -56,14 +57,16 @@ class SourceResolver(
             return@channelFlow
         }
 
+        val now = System.currentTimeMillis()
+        val (healthyProviders, openProviders) = providers.partition { !health.isOpen(it.providerId, now) }
+        val skippedCount = openProviders.size
         val total = providers.size
-        val regular = providers.filterNot { it.isLastResort }
-        val lastResort = providers.filter { it.isLastResort }
+        val regular = healthyProviders.filterNot { it.isLastResort }
+        val lastResort = healthyProviders.filter { it.isLastResort }
         val semaphore = Semaphore(maxConcurrency.coerceAtLeast(1))
         val retrySemaphore = Semaphore(SECOND_ASKS_AT_ONCE)
         val mutex = Mutex()
         val collected = linkedMapOf<String, ResolvedStreamCandidate>()
-        var completed = 0
 
         val priorityCount = regular.count { it.isPriority }
         val priorityPending = AtomicInteger(priorityCount)
@@ -78,21 +81,42 @@ class SourceResolver(
         send(
             SourceResolutionUpdate(
                 candidates = emptyList(),
-                completedSources = 0,
+                completedSources = skippedCount,
                 totalSources = total,
-                isSearching = true,
+                isSearching = total > skippedCount,
             ),
         )
+        if (regular.isEmpty() && lastResort.isEmpty()) {
+            send(
+                SourceResolutionUpdate(
+                    candidates = emptyList(),
+                    completedSources = total,
+                    totalSources = total,
+                    isSearching = false,
+                ),
+            )
+            return@channelFlow
+        }
+        var completed = skippedCount
 
         suspend fun execute(provider: StreamCandidateProvider): List<ResolvedStreamCandidate> = try {
             semaphore.withPermit {
-                withTimeoutOrNull(provider.budgetMs.coerceAtLeast(500L)) {
+                val result = withTimeoutOrNull(provider.budgetMs.coerceAtLeast(500L)) {
                     provider.fetchCandidates()
-                }.orEmpty()
+                }
+                if (result == null) {
+                    // Timed out: mark failure so repeated hangs open the provider circuit breaker.
+                    health.recordFailure(provider.providerId)
+                    emptyList()
+                } else {
+                    health.recordSuccess(provider.providerId)
+                    result
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            health.recordFailure(provider.providerId)
             emptyList()
         }
 

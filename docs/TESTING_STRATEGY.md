@@ -5,6 +5,8 @@
 1. **JVM Unit Tests (`app/src/test/`)**:
    - URL validation & sanitization (HTTP/HTTPS only, blocking `javascript:`, `file:`, `intent://`).
    - Repository logic, favorites toggling, history deduplication, and ViewModel state transitions.
+   - `v0.17.0` coverage (120 tests / 30 suites): `UpdateIntegrityTest`, `AppUpdateCheckerTest` (`.apk.sha256` asset parsing), `ProviderHealthTrackerTest`, `BackupCodecTest`, `TraktPayloadsTest`, plus existing catalog/embed/player tests.
+   - Run `.\gradlew.bat testDebugUnitTest lintDebug` before every commit; release builds must pass `lintVitalRelease` and `verifyReleaseSigning`.
 2. **Emulator Testing (Primary Dev Loop)**:
    - **Android TV Emulator** (1080p, 2 GB RAM, API 28/33): Test D-pad-only navigation, focus restoration, collapsible toolbar, spatial navigation on websites, and fullscreen video.
    - **Smartphone Emulator**: Test runtime `DeviceFormFactor.MOBILE` adaptation, touch navigation, portrait/landscape rotation during playback.
@@ -35,3 +37,16 @@ Measure with `adb shell dumpsys meminfo com.streamflow.app` and `adb logcat`:
 - Peak RAM during browsing & 30-minute video playback
 - Frame responsiveness on Mali-470 MP during carousel scrolling
 - APK size & usable storage impact on 8 GB free internal storage
+
+## 4. `v0.17.0` Manual Feature Checklist
+
+- [ ] Screen transitions toggle (TV + Mobile Settings): On gives a subtle ~160 ms fade, Off switches instantly; persists after restart; auto-off if system Animator duration scale = 0.
+- [ ] Details hero/is poster sharpness and ARGB_8888 memory behavior on the 2 GB TV (no RGB565 tinting).
+- [ ] TV sidebar first-launch hint appears once, dismisses, and never returns.
+- [ ] Finishing an episode >= 94% replaces it in Continue Watching with an **Up Next** card for the next episode; the canonical key matches playback resume.
+- [ ] Backup export/import round-trip through SAF; secrets/tokens are absent from exported JSON; invalid URLs are skipped and counted.
+- [ ] Local subtitle picker imports VTT/SRT/SSA and displays in the viewer/player.
+- [ ] Trakt device-code connect/disconnect works with user-supplied Client ID/Secret; scrobble fails silently offline.
+- [ ] Android TV Watch Next row populates from Continue Watching (TV only) and clears when history is cleared.
+- [ ] Update dialog: Download → **Hide** keeps downloading in background; completion shows **Install APK** / **Later**; Later leaves the verified APK ready, shows dots on Settings + Check for Update (and mobile notification), and re-opening Check for Updates shows the ready state; focus remains visible across state changes.
+- [ ] Provider circuit breaker: after repeated provider failures, resolution skips it for 2 minutes and recovers afterwards.

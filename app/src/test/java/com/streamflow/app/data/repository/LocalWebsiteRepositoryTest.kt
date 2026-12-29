@@ -240,6 +240,9 @@ private class FakeWebsiteDao : WebsiteDao {
     override fun observeAll(): Flow<List<WebsiteEntity>> =
         items.map { list -> list.sortedByDescending { it.createdAt } }
 
+    override suspend fun getAll(): List<WebsiteEntity> =
+        items.value.sortedByDescending { it.createdAt }
+
     override suspend fun getById(id: String): WebsiteEntity? = items.value.find { it.id == id }
 
     override suspend fun count(): Int = items.value.size
@@ -303,6 +306,9 @@ private class FakeHistoryDao : HistoryDao {
     override fun observeRecent(limit: Int): Flow<List<HistoryEntity>> =
         entries.map { list -> list.sortedByDescending { it.visitedAt }.take(limit) }
 
+    override suspend fun getAll(): List<HistoryEntity> =
+        entries.value.sortedByDescending { it.visitedAt }
+
     override suspend fun insert(entry: HistoryEntity) {
         entries.value = entries.value.filterNot { it.id == entry.id } + entry
     }
@@ -325,6 +331,9 @@ private class FakePlaybackProgressDao : PlaybackProgressDao {
 
     override fun observeRecent(limit: Int): Flow<List<PlaybackProgressEntity>> =
         items.map { list -> list.sortedByDescending { it.updatedAt }.take(limit) }
+
+    override suspend fun getAll(): List<PlaybackProgressEntity> =
+        items.value.sortedByDescending { it.updatedAt }
 
     override suspend fun getByMediaKey(mediaKey: String): PlaybackProgressEntity? =
         items.value.find { it.mediaKey == mediaKey }

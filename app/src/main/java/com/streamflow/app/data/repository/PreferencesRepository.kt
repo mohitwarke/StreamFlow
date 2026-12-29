@@ -25,6 +25,8 @@ interface PreferencesRepository {
     suspend fun setSubtitleStylePreset(preset: SubtitleStylePreset)
     suspend fun setAutoLaunchNativePlayer(enabled: Boolean)
     suspend fun setLowRenderMode(enabled: Boolean)
+    suspend fun setScreenTransitions(enabled: Boolean) {}
+    suspend fun setSidebarHintShown(shown: Boolean) {}
     suspend fun setScraperEnabled(scraperId: String, enabled: Boolean)
     suspend fun setDebridApiKey(providerId: String, apiKey: String)
     suspend fun setPreferredDebridProvider(providerId: String)
@@ -32,6 +34,21 @@ interface PreferencesRepository {
     suspend fun addSearchQuery(query: String) {}
     suspend fun removeSearchQuery(query: String) {}
     suspend fun clearSearchHistory() {}
+    suspend fun setSeriesTrackPreference(
+        seriesKey: String,
+        audioLabel: String? = null,
+        subtitleLabel: String? = null,
+    ) {}
+    suspend fun setTraktCredentials(clientId: String, clientSecret: String) {}
+    suspend fun traktCredentials(): Pair<String, String>? = null
+    suspend fun saveTraktSession(
+        accessToken: String,
+        refreshToken: String,
+        expiresAtMillis: Long,
+        username: String?,
+    ) {}
+    suspend fun clearTraktSession() {}
+    suspend fun readTraktSession(): PreferencesDataStore.TraktStoredSession? = null
 }
 
 class LocalPreferencesRepository(
@@ -88,6 +105,14 @@ class LocalPreferencesRepository(
         dataStore.setLowRenderMode(enabled)
     }
 
+    override suspend fun setScreenTransitions(enabled: Boolean) {
+        dataStore.setScreenTransitions(enabled)
+    }
+
+    override suspend fun setSidebarHintShown(shown: Boolean) {
+        dataStore.setSidebarHintShown(shown)
+    }
+
     override suspend fun setScraperEnabled(scraperId: String, enabled: Boolean) {
         dataStore.setScraperEnabled(scraperId, enabled)
     }
@@ -115,4 +140,34 @@ class LocalPreferencesRepository(
     override suspend fun clearSearchHistory() {
         dataStore.clearSearchHistory()
     }
+
+    override suspend fun setSeriesTrackPreference(
+        seriesKey: String,
+        audioLabel: String?,
+        subtitleLabel: String?,
+    ) {
+        dataStore.setSeriesTrackPreference(seriesKey, audioLabel, subtitleLabel)
+    }
+
+    override suspend fun setTraktCredentials(clientId: String, clientSecret: String) {
+        dataStore.setTraktCredentials(clientId, clientSecret)
+    }
+
+    override suspend fun traktCredentials(): Pair<String, String>? = dataStore.traktCredentials()
+
+    override suspend fun saveTraktSession(
+        accessToken: String,
+        refreshToken: String,
+        expiresAtMillis: Long,
+        username: String?,
+    ) {
+        dataStore.saveTraktSession(accessToken, refreshToken, expiresAtMillis, username)
+    }
+
+    override suspend fun clearTraktSession() {
+        dataStore.clearTraktSession()
+    }
+
+    override suspend fun readTraktSession(): PreferencesDataStore.TraktStoredSession? =
+        dataStore.readTraktSession()
 }

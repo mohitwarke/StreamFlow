@@ -2,13 +2,16 @@ package com.streamflow.app.core.common
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -40,11 +43,26 @@ object AppUpdateInstaller {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
     private const val MAX_REDIRECTS = 5
+    private const val MAX_CHECKSUM_BYTES = 2048
 
-    fun downloadApk(context: Context, apkUrl: String): Flow<AppUpdateDownloadState> = flow {
+    fun downloadApk(
+        context: Context,
+        apkUrl: String,
+        expectedSha256Url: String? = null,
+    ): Flow<AppUpdateDownloadState> = flow {
         if (!apkUrl.startsWith("https://", ignoreCase = true)) {
             emit(AppUpdateDownloadState.Error("Update URL must use HTTPS."))
             return@flow
+        }
+        val expectedSha256 = if (!expectedSha256Url.isNullOrBlank()) {
+            val fetched = fetchExpectedSha256(expectedSha256Url)
+            if (fetched == null) {
+                emit(AppUpdateDownloadState.Error("Could not verify update checksum. Try again later."))
+                return@flow
+            }
+            fetched
+        } else {
+            null
         }
 
         val updatesDir = File(context.cacheDir, UPDATES_DIR).apply { mkdirs() }
@@ -66,6 +84,7 @@ object AppUpdateInstaller {
             var downloaded = 0L
             var lastEmitAt = 0L
             val buffer = ByteArray(16 * 1024)
+            val digest = MessageDigest.getInstance("SHA-256")
 
             connection.inputStream.use { input ->
                 FileOutputStream(tempFile).use { output ->
@@ -74,6 +93,7 @@ object AppUpdateInstaller {
                         val read = input.read(buffer)
                         if (read <= 0) break
                         output.write(buffer, 0, read)
+                        digest.update(buffer, 0, read)
                         downloaded += read
                         val now = System.currentTimeMillis()
                         if (now - lastEmitAt >= 120L || (totalBytes > 0L && downloaded >= totalBytes)) {
@@ -88,6 +108,17 @@ object AppUpdateInstaller {
             if (downloaded <= 0L || !tempFile.exists()) {
                 tempFile.delete()
                 emit(AppUpdateDownloadState.Error("Downloaded APK was empty."))
+                return@flow
+            }
+            val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+            if (expectedSha256 != null && !UpdateIntegrity.checksumMatches(expectedSha256, actualSha256)) {
+                tempFile.delete()
+                emit(AppUpdateDownloadState.Error("Update checksum did not match. Download discarded for safety."))
+                return@flow
+            }
+            if (!verifyApkSignatureMatchesInstalledApp(context, tempFile)) {
+                tempFile.delete()
+                emit(AppUpdateDownloadState.Error("Update APK signature could not be verified. Install cancelled."))
                 return@flow
             }
             if (targetFile.exists()) targetFile.delete()
@@ -106,6 +137,54 @@ object AppUpdateInstaller {
             connection?.disconnect()
         }
     }.flowOn(Dispatchers.IO)
+
+    private fun fetchExpectedSha256(checksumUrl: String): String? {
+        if (!checksumUrl.startsWith("https://", ignoreCase = true)) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = openFollowingRedirects(checksumUrl)
+            if (conn.responseCode !in 200..299) return null
+            val buffer = ByteArrayOutputStream()
+            conn.inputStream.use { input ->
+                val chunk = ByteArray(512)
+                while (buffer.size() < MAX_CHECKSUM_BYTES) {
+                    val read = input.read(chunk, 0, minOf(chunk.size, MAX_CHECKSUM_BYTES - buffer.size()))
+                    if (read <= 0) break
+                    buffer.write(chunk, 0, read)
+                }
+            }
+            UpdateIntegrity.parseSha256Checksum(buffer.toString(Charsets.UTF_8.name()))
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Confirms the downloaded APK targets this package and is signed with the same certificate
+     * as the currently installed app, preventing tampered or repackaged updates.
+     */
+    private fun verifyApkSignatureMatchesInstalledApp(context: Context, apkFile: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            @Suppress("DEPRECATION")
+            val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                ?: return false
+            if (archive.packageName != context.packageName) return false
+            @Suppress("DEPRECATION")
+            val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val newSigs = archive.signingInfo?.apkContentsSigners
+            val oldSigs = installed.signingInfo?.apkContentsSigners
+            if (newSigs.isNullOrEmpty() || oldSigs.isNullOrEmpty()) {
+                false
+            } else {
+                newSigs.toSet() == oldSigs.toSet()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     /**
      * Launches Android's installer for the downloaded APK.

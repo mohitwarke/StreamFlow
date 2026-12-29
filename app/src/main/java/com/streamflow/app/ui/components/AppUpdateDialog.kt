@@ -21,7 +21,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,43 +35,26 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import com.streamflow.app.core.common.AppUpdateDownloadState
-import com.streamflow.app.core.common.AppUpdateInstaller
 import com.streamflow.app.core.common.AppUpdateResult
 import com.streamflow.app.ui.theme.StreamFlowColors
 import java.util.Locale
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 @Composable
 fun AppUpdateDialog(
     update: AppUpdateResult.UpdateAvailable,
+    downloadState: AppUpdateDownloadState,
+    onDownload: () -> Unit,
+    onHide: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onInstall: () -> Boolean,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val primaryFocus = remember { FocusRequester() }
     val shape = RoundedCornerShape(22.dp)
     val apkUrl = update.apkDownloadUrl
 
-    var downloadState by remember { mutableStateOf<AppUpdateDownloadState>(AppUpdateDownloadState.Idle) }
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
     var permissionHint by remember { mutableStateOf(false) }
-
-    val startDownload: () -> Unit = {
-        val target = apkUrl
-        if (target != null && downloadJob?.isActive != true) {
-            permissionHint = false
-            downloadJob = scope.launch {
-                AppUpdateInstaller.downloadApk(context.applicationContext, target).collect { state ->
-                    downloadState = state
-                    if (state is AppUpdateDownloadState.ReadyToInstall) {
-                        val started = AppUpdateInstaller.launchInstaller(context, state.apkFile)
-                        permissionHint = !started
-                    }
-                }
-            }
-        }
-    }
 
     val openInBrowser: () -> Unit = {
         val fallbackUrl = apkUrl ?: update.releaseUrl
@@ -86,19 +68,16 @@ fun AppUpdateDialog(
         onDismiss()
     }
 
-    val cancelAndDismiss: () -> Unit = {
-        downloadJob?.cancel()
-        downloadJob = null
-        onDismiss()
-    }
-
     LaunchedEffect(Unit) {
-        runCatching { primaryFocus.requestFocus() }
         runCatching { com.streamflow.app.core.common.AppUpdateNotifier.ensureNotificationPermission(context) }
     }
 
+    LaunchedEffect(downloadState) {
+        runCatching { primaryFocus.requestFocus() }
+    }
+
     Dialog(
-        onDismissRequest = cancelAndDismiss,
+        onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Column(
@@ -124,9 +103,9 @@ fun AppUpdateDialog(
                 fontWeight = FontWeight.SemiBold,
             )
 
-            when (val state = downloadState) {
+            when (downloadState) {
                 is AppUpdateDownloadState.Downloading -> {
-                    val progress = state.progress
+                    val progress = downloadState.progress
                     if (progress != null) {
                         LinearProgressIndicator(
                             progress = { progress },
@@ -139,7 +118,7 @@ fun AppUpdateDialog(
                         )
                         val percent = (progress * 100f).toInt()
                         Text(
-                            text = "Downloading… ${formatMb(state.downloadedBytes)} / ${formatMb(state.totalBytes)} ($percent%)",
+                            text = "Downloading… ${formatMb(downloadState.downloadedBytes)} / ${formatMb(downloadState.totalBytes)} ($percent%)",
                             color = Color.White.copy(alpha = 0.82f),
                             fontSize = 13.sp,
                         )
@@ -153,27 +132,32 @@ fun AppUpdateDialog(
                                 .clip(RoundedCornerShape(3.dp)),
                         )
                         Text(
-                            text = "Downloading… ${formatMb(state.downloadedBytes)}",
+                            text = "Downloading… ${formatMb(downloadState.downloadedBytes)}",
                             color = Color.White.copy(alpha = 0.82f),
                             fontSize = 13.sp,
                         )
                     }
+                    Text(
+                        text = "You can hide this dialog — the download continues in the background.",
+                        color = StreamFlowColors.Muted,
+                        fontSize = 12.sp,
+                    )
                 }
                 is AppUpdateDownloadState.ReadyToInstall -> {
                     Text(
                         text = if (permissionHint) {
                             "Allow 'Install unknown apps' for StreamFlow, then tap Install APK."
                         } else {
-                            "Download complete! Opening installer…"
+                            "Download complete and verified. Install now, or choose Later to install from Settings."
                         },
-                        color = Color(0xFF30D158),
+                        color = if (permissionHint) StreamFlowColors.Primary else Color(0xFF30D158),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                     )
                 }
                 is AppUpdateDownloadState.Error -> {
                     Text(
-                        text = state.message,
+                        text = downloadState.message,
                         color = StreamFlowColors.Danger,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
@@ -201,19 +185,19 @@ fun AppUpdateDialog(
                     .padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                when (val state = downloadState) {
+                when (downloadState) {
                     is AppUpdateDownloadState.Downloading -> {
                         UniversalActionButton(
-                            label = "Cancel",
-                            isPrimary = false,
-                            onClick = {
-                                downloadJob?.cancel()
-                                downloadJob = null
-                                downloadState = AppUpdateDownloadState.Idle
-                            },
+                            label = "Hide",
+                            isPrimary = true,
+                            onClick = onHide,
                             modifier = Modifier
                                 .weight(1f)
                                 .focusRequester(primaryFocus),
+                        )
+                        UniversalActionButton(
+                            label = "Cancel",
+                            onClick = onCancelDownload,
                         )
                     }
                     is AppUpdateDownloadState.ReadyToInstall -> {
@@ -221,7 +205,7 @@ fun AppUpdateDialog(
                             label = "Install APK",
                             isPrimary = true,
                             onClick = {
-                                val started = AppUpdateInstaller.launchInstaller(context, state.apkFile)
+                                val started = onInstall()
                                 permissionHint = !started
                             },
                             modifier = Modifier
@@ -229,15 +213,15 @@ fun AppUpdateDialog(
                                 .focusRequester(primaryFocus),
                         )
                         UniversalActionButton(
-                            label = "Close",
-                            onClick = cancelAndDismiss,
+                            label = "Later",
+                            onClick = onDismiss,
                         )
                     }
                     is AppUpdateDownloadState.Error -> {
                         UniversalActionButton(
                             label = if (apkUrl != null) "Retry" else "Open Release",
                             isPrimary = true,
-                            onClick = if (apkUrl != null) startDownload else openInBrowser,
+                            onClick = if (apkUrl != null) onDownload else openInBrowser,
                             modifier = Modifier
                                 .weight(1f)
                                 .focusRequester(primaryFocus),
@@ -249,16 +233,16 @@ fun AppUpdateDialog(
                     }
                     AppUpdateDownloadState.Idle -> {
                         UniversalActionButton(
-                            label = if (apkUrl != null) "Download & Install" else "Open Release",
+                            label = if (apkUrl != null) "Download" else "Open Release",
                             isPrimary = true,
-                            onClick = if (apkUrl != null) startDownload else openInBrowser,
+                            onClick = if (apkUrl != null) onDownload else openInBrowser,
                             modifier = Modifier
                                 .weight(1f)
                                 .focusRequester(primaryFocus),
                         )
                         UniversalActionButton(
                             label = "Later",
-                            onClick = cancelAndDismiss,
+                            onClick = onDismiss,
                         )
                     }
                 }

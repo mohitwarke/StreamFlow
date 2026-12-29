@@ -60,6 +60,8 @@ data class BrowserPreferences(
     val clearCacheOnExit: Boolean = false,
     val tvPerformanceMode: Boolean = true,
     val lowRenderMode: Boolean = false,
+    val screenTransitions: Boolean = true,
+    val sidebarHintShown: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.AMOLED_BLACK,
     val defaultVideoQuality: DefaultVideoQuality = DefaultVideoQuality.AUTO,
     val preferredAudioLanguage: PreferredAudioLanguage = PreferredAudioLanguage.AUTO,
@@ -74,7 +76,18 @@ data class BrowserPreferences(
     val enabledPluginIds: Set<String> = emptySet(),
     val pluginStateJson: String = "",
     val searchHistory: List<String> = emptyList(),
+    val seriesAudioTrackPrefs: Map<String, String> = emptyMap(),
+    val seriesSubtitleTrackPrefs: Map<String, String> = emptyMap(),
+    val hasTraktCredentials: Boolean = false,
+    val traktConnected: Boolean = false,
+    val traktUsername: String? = null,
 ) {
+    fun savedAudioTrackFor(seriesKey: String?): String? =
+        seriesKey?.takeIf { it.isNotBlank() }?.let { seriesAudioTrackPrefs[it] }
+
+    fun savedSubtitleTrackFor(seriesKey: String?): String? =
+        seriesKey?.takeIf { it.isNotBlank() }?.let { seriesSubtitleTrackPrefs[it] }
+
     val hasTmdbApiKey: Boolean
         get() = tmdbApiKey.isNotBlank()
 

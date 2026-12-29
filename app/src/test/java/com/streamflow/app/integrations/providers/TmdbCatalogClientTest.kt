@@ -49,8 +49,8 @@ class TmdbCatalogClientTest {
         assertEquals("Interstellar", items[0].title)
         assertEquals(ContentType.MOVIE, items[0].contentType)
         assertEquals(2014, items[0].releaseYear)
-        assertEquals("https://image.tmdb.org/t/p/w342/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg", items[0].posterUrl)
-        assertEquals("https://image.tmdb.org/t/p/w780/xJHokMbljvjADYdit5fK5VQsXEG.jpg", items[0].backdropUrl)
+        assertEquals("https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg", items[0].posterUrl)
+        assertEquals("https://image.tmdb.org/t/p/w1280/xJHokMbljvjADYdit5fK5VQsXEG.jpg", items[0].backdropUrl)
         assertEquals(157336, items[0].tmdbId)
 
         assertEquals("Breaking Bad", items[1].title)
