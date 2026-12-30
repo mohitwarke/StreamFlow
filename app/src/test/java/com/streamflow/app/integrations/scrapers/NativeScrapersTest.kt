@@ -188,7 +188,7 @@ class NativeScrapersTest {
     }
 
     @Test
-    fun retryAwareProviderRecoversOnSecondAttempt() = runTest {
+    fun retryAwareProviderRecoversOnTransientFailure() = runTest {
         var attempts = 0
         val flaky = object : NativeScraper {
             override val id = "test-flaky"
@@ -197,7 +197,7 @@ class NativeScrapersTest {
             override val budgetMs = 5_000L
             override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
                 attempts++
-                if (attempts == 1) return emptyList()
+                if (attempts == 1) throw java.io.IOException("temporary reset")
                 return listOf(
                     ScraperResult(
                         title = "Recovered 1080p",
@@ -249,5 +249,36 @@ class NativeScrapersTest {
         assertEquals(2, final.completedSources)
         assertEquals(1, final.candidates.size)
         assertEquals("https://cdn.example.com/healthy.m3u8", final.candidates.first().url)
+    }
+
+    @Test
+    fun scrapeErrorTrackerPropagatesHttpAndNetworkOutcomes() = runTest {
+        val http503Scraper = object : NativeScraper {
+            override val id = "test-http-503"
+            override val name = "StreamFlow · 503"
+            override val description = "503"
+            override val budgetMs = 5_000L
+            override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
+                kotlin.coroutines.coroutineContext[ScrapeErrorTracker]?.lastTransientHttpCode = 503
+                return emptyList()
+            }
+        }
+        val netErrScraper = object : NativeScraper {
+            override val id = "test-net-err"
+            override val name = "StreamFlow · NetErr"
+            override val description = "net"
+            override val budgetMs = 5_000L
+            override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
+                kotlin.coroutines.coroutineContext[ScrapeErrorTracker]?.lastNetworkError = "SocketTimeoutException"
+                return emptyList()
+            }
+        }
+        val providers = NativeScrapers(providers = listOf(http503Scraper, netErrScraper))
+            .candidateProviders(ScrapeRequest("42", "movie", 1, 1))
+        val httpOutcome = providers[0].fetchOutcome()
+        val netOutcome = providers[1].fetchOutcome()
+        assertTrue(httpOutcome is com.streamflow.app.playback.ProviderOutcome.HttpError)
+        assertEquals(503, (httpOutcome as com.streamflow.app.playback.ProviderOutcome.HttpError).statusCode)
+        assertTrue(netOutcome is com.streamflow.app.playback.ProviderOutcome.NetworkError)
     }
 }

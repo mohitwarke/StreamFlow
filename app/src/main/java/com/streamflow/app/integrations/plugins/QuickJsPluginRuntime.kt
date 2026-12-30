@@ -19,9 +19,6 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.InflaterInputStream
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -65,6 +62,8 @@ class QuickJsPluginRuntime(
         loadPolyfill()
     }
 
+    private val executionGate = PluginExecutionGate()
+
     override suspend fun execute(
         descriptor: PluginDescriptor,
         file: File,
@@ -72,11 +71,9 @@ class QuickJsPluginRuntime(
     ): List<ScraperResult> {
         if (!file.exists()) return emptyList()
         val code = runCatching { file.readText() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return emptyList()
-        val resultJson = withTimeoutOrNull(PLUGIN_TIMEOUT_MS) {
-            withContext(Dispatchers.IO) {
-                runRusty(descriptor, code, request)
-            }
-        } ?: return emptyList()
+        val resultJson = executionGate.run(descriptor.id, PLUGIN_TIMEOUT_MS) {
+            kotlinx.coroutines.runBlocking { runRusty(descriptor, code, request) }
+        }
         return PluginResultParser.parse(resultJson, descriptor.name)
     }
 
@@ -124,6 +121,8 @@ class QuickJsPluginRuntime(
                     try {
                         nativeFetch(url, method, headersJson, bodyKind, body, followRedirects)
                     } catch (t: Throwable) {
+                        // Let a timed-out worker unwind instead of swallowing the interrupt.
+                        if (Thread.currentThread().isInterrupted) throw t
                         Log.w(TAG, "Fetch bridge error for $method $url: ${t.message}")
                         errorJson(url, t.message ?: "Fetch failed")
                     }
@@ -256,7 +255,7 @@ class QuickJsPluginRuntime(
             throw e
         } catch (t: Throwable) {
             Log.w(TAG, "QuickJS execution failed for ${descriptor.name}: ${t.message}")
-            return "[]"
+            throw IllegalStateException("QuickJS error: ${t.message ?: t.javaClass.simpleName}", t)
         }
         return resultJson
     }
@@ -324,7 +323,8 @@ class QuickJsPluginRuntime(
                         else -> rawStream
                     }
                     stream.use { readAtMost(it, MAX_FETCH_BYTES) }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException("Plugin worker interrupted")
                     ByteArray(0)
                 }
                 val charset = runCatching { response.body.contentType()?.charset(Charsets.UTF_8) }.getOrNull() ?: Charsets.UTF_8
@@ -446,7 +446,8 @@ class QuickJsPluginRuntime(
 
     private companion object {
         const val TAG = "QuickJsPlugin"
-        const val PLUGIN_TIMEOUT_MS = 60_000L
+        // Stay below PluginManager's 35s provider budget and surface a typed timeout to the resolver.
+        const val PLUGIN_TIMEOUT_MS = 30_000L
         const val MAX_FETCH_BYTES = 1_000_000
         const val MAX_CACHED_DOCUMENTS = 8
         const val MEMORY_LIMIT_BYTES = 64L * 1024L * 1024L

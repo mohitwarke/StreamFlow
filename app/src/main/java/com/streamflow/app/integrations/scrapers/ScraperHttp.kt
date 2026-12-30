@@ -1,14 +1,23 @@
 package com.streamflow.app.integrations.scrapers
 
 import com.streamflow.app.BuildConfig
+import com.streamflow.app.playback.SourceHealthProbe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -26,11 +35,22 @@ import kotlin.coroutines.resumeWithException
 /** A fully / partially read HTTP answer. [body] holds at most the requested number of bytes. */
 class ScraperResponse(val code: Int, val headers: Headers, val body: ByteArray, val finalUrl: String = "") {
     val ok: Boolean get() = code in 200..299
-    val text: String get() = String(body, Charsets.UTF_8)
+
+    /** Decoded lazily once so repeated reads of the same page do not reallocate a full copy. */
+    val text: String by lazy(LazyThreadSafetyMode.NONE) { String(body, Charsets.UTF_8) }
+
     fun header(name: String): String = headers[name].orEmpty()
 }
 
 data class TmdbBrief(val title: String, val year: String, val imdbId: String)
+
+/** Per-resolution coroutine context element tracking transient HTTP/network failures for typed outcomes. */
+class ScrapeErrorTracker : AbstractCoroutineContextElement(ScrapeErrorTracker) {
+    companion object Key : CoroutineContext.Key<ScrapeErrorTracker>
+
+    @Volatile var lastTransientHttpCode: Int? = null
+    @Volatile var lastNetworkError: String? = null
+}
 
 /**
  * Shared HTTP layer for the native scrapers (adapted from upstream GPLv3 code; see THIRD_PARTY_NOTICES.md).
@@ -75,26 +95,41 @@ class ScraperHttp(baseClient: OkHttpClient = defaultClient()) {
             val call = client.newCall(builder.build())
             call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
             val response = call.await()
-            response.use { r ->
-                val bytes = withContext(Dispatchers.IO) {
-                    val source = r.body.source()
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(8192)
-                    var total = 0
-                    val stream = source.inputStream()
-                    while (total < maxBytes) {
-                        val n = stream.read(buf, 0, minOf(buf.size, maxBytes - total))
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        total += n
+            val tracker = coroutineContext[ScrapeErrorTracker]
+            @OptIn(InternalCoroutinesApi::class)
+            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion(
+                onCancelling = true,
+                invokeImmediately = true,
+            ) { cause ->
+                if (cause != null) runCatching { call.cancel() }
+            }
+            try {
+                response.use { r ->
+                    if (r.code == 429 || r.code >= 500) {
+                        tracker?.lastTransientHttpCode = r.code
                     }
-                    out.toByteArray()
+                    val bytes = runInterruptible(Dispatchers.IO) {
+                        val source = r.body.source()
+                        val buffer = okio.Buffer()
+                        var total = 0L
+                        val limit = maxBytes.toLong()
+                        while (total < limit) {
+                            val read = source.read(buffer, minOf(8192L, limit - total))
+                            if (read < 0L) break
+                            total += read
+                        }
+                        buffer.readByteArray()
+                    }
+                    ScraperResponse(r.code, r.headers, bytes, r.request.url.toString())
                 }
-                ScraperResponse(r.code, r.headers, bytes, r.request.url.toString())
+            } finally {
+                cancelHandle?.dispose()
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            coroutineContext.ensureActive()
+            coroutineContext[ScrapeErrorTracker]?.lastNetworkError = e.message ?: e.javaClass.simpleName
             null
         }
     }
@@ -122,20 +157,42 @@ class ScraperHttp(baseClient: OkHttpClient = defaultClient()) {
         return runCatching { JSONObject(r.text) }.getOrNull()
     }
 
-    // ---- TMDB via official api.themoviedb.org (shared + cached) -------------------------------
+    // ---- TMDB via official api.themoviedb.org (striped single-flight + bounded LRU + negative cache) ----
 
-    private data class TmdbEntry(val at: Long, val data: JSONObject?)
+    private data class TmdbEntry(val expiresAt: Long, val data: JSONObject?)
+    private data class AnimeEntry(val expiresAt: Long, val isAnime: Boolean)
+    private data class ProbeEntry(val expiresAt: Long, val ok: Boolean)
+    enum class VideoProbeOutcome { ALIVE, DEAD, TRANSIENT }
 
-    private val tmdbCache = ConcurrentHashMap<String, TmdbEntry>()
-    private val tmdbLock = Mutex()
+    // Fixed striped lock arrays eliminate unbounded lock-map growth and in-use mutex eviction races.
+    private val tmdbLockStripes = Array(LOCK_STRIPES) { Mutex() }
+    private val animeLockStripes = Array(LOCK_STRIPES) { Mutex() }
+    private fun lockFor(stripes: Array<Mutex>, key: String): Mutex =
+        stripes[(key.hashCode() and 0x7fffffff) % stripes.size]
+
+    private val tmdbCacheLock = Any()
+    private val tmdbCache = object : LinkedHashMap<String, TmdbEntry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TmdbEntry>?): Boolean =
+            size > MAX_TMDB_CACHE_ENTRIES
+    }
 
     suspend fun tmdbDetails(type: String, id: String): JSONObject? {
+        if (!TMDB_ID_REGEX.matches(id)) return null
         val apiKey = tmdbApiKeyProvider().trim()
         if (apiKey.isEmpty()) return null
         val key = "$type:$id"
-        tmdbCache[key]?.let { if (System.currentTimeMillis() - it.at < 600_000 && it.data != null) return it.data }
-        return tmdbLock.withLock {
-            tmdbCache[key]?.let { if (System.currentTimeMillis() - it.at < 600_000 && it.data != null) return@withLock it.data }
+        val now = System.currentTimeMillis()
+        synchronized(tmdbCacheLock) {
+            val cached = tmdbCache[key]
+            if (cached != null && now < cached.expiresAt) return cached.data
+            if (cached != null) tmdbCache.remove(key)
+        }
+        return lockFor(tmdbLockStripes, key).withLock {
+            val nowLocked = System.currentTimeMillis()
+            synchronized(tmdbCacheLock) {
+                val cached = tmdbCache[key]
+                if (cached != null && nowLocked < cached.expiresAt) return@withLock cached.data
+            }
             val path = if (type == "movie") "movie" else "tv"
             val isBearer = apiKey.startsWith("eyJ") || apiKey.length > 40
             val url = if (isBearer) {
@@ -154,7 +211,10 @@ class ScraperHttp(baseClient: OkHttpClient = defaultClient()) {
                 data = json(url, headers, timeoutMs = 6_000)
                 if (data != null) break
             }
-            if (data != null) tmdbCache[key] = TmdbEntry(System.currentTimeMillis(), data)
+            val ttl = if (data != null) TMDB_POSITIVE_TTL_MS else TMDB_NEGATIVE_TTL_MS
+            synchronized(tmdbCacheLock) {
+                tmdbCache[key] = TmdbEntry(System.currentTimeMillis() + ttl, data)
+            }
             data
         }
     }
@@ -167,61 +227,152 @@ class ScraperHttp(baseClient: OkHttpClient = defaultClient()) {
         return TmdbBrief(title, date.take(4), imdb)
     }
 
-    // ---- anime detection (arm.haglund.dev), cached --------------------------------------------
+    // ---- anime detection (arm.haglund.dev), bounded LRU + negative cache -------------------------
 
-    private val animeCache = ConcurrentHashMap<String, Boolean>()
-    private val animeLocks = ConcurrentHashMap<String, Mutex>()
+    private val animeCacheLock = Any()
+    private val animeCache = object : LinkedHashMap<String, AnimeEntry>(96, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AnimeEntry>?): Boolean =
+            size > MAX_ANIME_CACHE_ENTRIES
+    }
 
-    suspend fun isAnimeTmdb(id: String, isMovie: Boolean): Boolean {
+    suspend fun isAnimeTmdb(id: String, isMovie: Boolean): Boolean =
+        isAnimeTmdbOrNull(id, isMovie) == true
+
+    /**
+     * Returns `true` / `false` for confirmed anime / non-anime lookups, or `null` when
+     * the lookup fails due to network error, timeout, or HTTP 429/5xx (never negative-cached).
+     */
+    suspend fun isAnimeTmdbOrNull(id: String, isMovie: Boolean): Boolean? {
+        if (!TMDB_ID_REGEX.matches(id)) return false
         val key = (if (isMovie) "movie:" else "tv:") + id
-        animeCache[key]?.let { return it }
-        return animeLocks.computeIfAbsent(key) { Mutex() }.withLock {
-            animeCache[key]?.let { return@withLock it }
+        val now = System.currentTimeMillis()
+        synchronized(animeCacheLock) {
+            val cached = animeCache[key]
+            if (cached != null && now < cached.expiresAt) return cached.isAnime
+            if (cached != null) animeCache.remove(key)
+        }
+        return lockFor(animeLockStripes, key).withLock {
+            val nowLocked = System.currentTimeMillis()
+            synchronized(animeCacheLock) {
+                val cached = animeCache[key]
+                if (cached != null && nowLocked < cached.expiresAt) return@withLock cached.isAnime
+            }
             val r = fetch(
                 "https://arm.haglund.dev/api/v2/themoviedb?id=$id",
                 timeoutMs = 3_000,
                 maxBytes = 256 * 1024,
             )
-            if (r == null || !r.ok) return@withLock false
+            if (r == null) return@withLock null
+            if (r.code == 404) {
+                synchronized(animeCacheLock) {
+                    animeCache[key] = AnimeEntry(System.currentTimeMillis() + ANIME_NEGATIVE_TTL_MS, false)
+                }
+                return@withLock false
+            }
+            if (!r.ok) return@withLock null
             val v = runCatching {
                 val entries = JSONArray(r.text)
                 (0 until entries.length()).any { i ->
                     entries.optJSONObject(i)?.let { it.isNull("themoviedb-season") == isMovie } ?: false
                 }
-            }.getOrDefault(false)
-            animeCache[key] = v
+            }.getOrNull() ?: return@withLock null
+            synchronized(animeCacheLock) {
+                animeCache[key] = AnimeEntry(System.currentTimeMillis() + ANIME_POSITIVE_TTL_MS, v)
+            }
             v
         }
     }
 
-    // ---- shared playability probe for direct MKV / MP4 links -----------------------------------
+    // ---- shared format-aware playability probe (HLS / DASH / MKV / MP4) --------------------------
 
-    private val probeCache = ConcurrentHashMap<String, Pair<Long, Boolean>>()
-
-    suspend fun isVideo(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 7_000): Boolean {
-        probeCache[url]?.let { if (System.currentTimeMillis() - it.first < 600_000) return it.second }
-        val ok = isVideoUncached(url, headers, timeoutMs)
-        if (ok) probeCache[url] = System.currentTimeMillis() to true
-        return ok
+    private val probeCacheLock = Any()
+    private val probeCache = object : LinkedHashMap<String, ProbeEntry>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ProbeEntry>?): Boolean =
+            size > MAX_PROBE_CACHE_ENTRIES
     }
 
-    private suspend fun isVideoUncached(url: String, headers: Map<String, String>, timeoutMs: Long): Boolean {
-        val h = headers.toMutableMap().also { it["Range"] = "bytes=0-63" }
-        val head = fetch(url, h, timeoutMs = timeoutMs, maxBytes = 64) ?: return false
+    suspend fun isVideo(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 7_000): Boolean =
+        probeVideoStatus(url, headers, timeoutMs) == VideoProbeOutcome.ALIVE
+
+    suspend fun probeVideoStatus(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Long = 7_000,
+    ): VideoProbeOutcome {
+        val host = hostOf(url)
+        val now = System.currentTimeMillis()
+        if (host.isNotBlank() && (deadHosts[host] ?: 0L) > now) return VideoProbeOutcome.DEAD
+        if (SourceHealthProbe.isRecentlyFailed(url, headers)) return VideoProbeOutcome.DEAD
+        if (SourceHealthProbe.isKnownHealthy(url, headers)) return VideoProbeOutcome.ALIVE
+        val headerSig = if (headers.isEmpty()) 0 else headers.entries.sortedBy { it.key.lowercase() }
+            .joinToString("|") { "${it.key.lowercase()}=${it.value}" }.hashCode()
+        val cacheKey = "$url#$headerSig"
+        synchronized(probeCacheLock) {
+            val cached = probeCache[cacheKey]
+            if (cached != null && now < cached.expiresAt) {
+                return if (cached.ok) VideoProbeOutcome.ALIVE else VideoProbeOutcome.DEAD
+            }
+            if (cached != null) probeCache.remove(cacheKey)
+        }
+        val outcome = probeVideoUncached(url, headers, timeoutMs)
+        when (outcome) {
+            VideoProbeOutcome.ALIVE -> {
+                synchronized(probeCacheLock) {
+                    probeCache[cacheKey] = ProbeEntry(System.currentTimeMillis() + PROBE_POSITIVE_TTL_MS, true)
+                }
+                SourceHealthProbe.markHealthy(url, headers)
+            }
+            VideoProbeOutcome.DEAD -> {
+                synchronized(probeCacheLock) {
+                    probeCache[cacheKey] = ProbeEntry(System.currentTimeMillis() + PROBE_NEGATIVE_TTL_MS, false)
+                }
+                SourceHealthProbe.markFailed(url, headers)
+            }
+            // Never negatively cache transient 429/5xx or network timeouts.
+            VideoProbeOutcome.TRANSIENT -> Unit
+        }
+        return outcome
+    }
+
+    private suspend fun probeVideoUncached(url: String, headers: Map<String, String>, timeoutMs: Long): VideoProbeOutcome {
+        val h = headers.toMutableMap().also { it["Range"] = "bytes=0-127" }
+        val head = fetch(url, h, timeoutMs = timeoutMs, maxBytes = 128) ?: return VideoProbeOutcome.TRANSIENT
+        if (head.code == 429 || head.code >= 500) return VideoProbeOutcome.TRANSIENT
+        if (head.code == 404 || head.code == 410) return VideoProbeOutcome.DEAD
+        if (!head.ok) return VideoProbeOutcome.TRANSIENT
         val ct = head.header("content-type")
-        if (!head.ok || Regex("text/html|application/json", RegexOption.IGNORE_CASE).containsMatchIn(ct)) return false
-        return looksLikeVideo(head.body, ct)
+        if (Regex("text/html|application/json", RegexOption.IGNORE_CASE).containsMatchIn(ct)) {
+            return VideoProbeOutcome.DEAD
+        }
+        return if (looksLikeVideoOrManifest(url, head.body, ct)) VideoProbeOutcome.ALIVE else VideoProbeOutcome.DEAD
     }
 
-    private fun looksLikeVideo(b: ByteArray, contentType: String): Boolean {
+    private fun looksLikeVideoOrManifest(url: String, b: ByteArray, contentType: String): Boolean {
         val mkv = b.size >= 4 && b[0] == 0x1a.toByte() && b[1] == 0x45.toByte() && b[2] == 0xdf.toByte() && b[3] == 0xa3.toByte()
         val mp4 = b.size >= 8 && b[4] == 0x66.toByte() && b[5] == 0x74.toByte() && b[6] == 0x79.toByte() && b[7] == 0x70.toByte()
-        return mkv || mp4 || contentType.startsWith("video/", ignoreCase = true)
+        val ct = contentType.lowercase()
+        val lowerUrl = url.substringBefore('?').lowercase()
+        val isManifestCt = ct.contains("mpegurl") || ct.contains("dash+xml") || ct.contains("x-mpegurl")
+        val isManifestUrl = lowerUrl.endsWith(".m3u8") || lowerUrl.endsWith(".mpd")
+        val textHead = if (!mkv && !mp4 && b.isNotEmpty()) String(b, 0, minOf(b.size, 32), Charsets.UTF_8).trimStart() else ""
+        val isManifestBody = textHead.startsWith("#EXTM3U") || textHead.startsWith("<?xml") || textHead.startsWith("<MPD")
+        return mkv || mp4 || ct.startsWith("video/") || isManifestCt || (isManifestUrl && isManifestBody)
     }
 
     companion object {
         const val SAFARI_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
+        private const val LOCK_STRIPES = 16
+        private val TMDB_ID_REGEX = Regex("^\\d+$")
+        private const val MAX_TMDB_CACHE_ENTRIES = 64
+        private const val TMDB_POSITIVE_TTL_MS = 10 * 60_000L
+        private const val TMDB_NEGATIVE_TTL_MS = 60_000L
+        private const val MAX_ANIME_CACHE_ENTRIES = 96
+        private const val ANIME_POSITIVE_TTL_MS = 24 * 3_600_000L
+        private const val ANIME_NEGATIVE_TTL_MS = 60_000L
+        private const val MAX_PROBE_CACHE_ENTRIES = 128
+        private const val PROBE_POSITIVE_TTL_MS = 10 * 60_000L
+        private const val PROBE_NEGATIVE_TTL_MS = 60_000L
 
         val deadHosts = ConcurrentHashMap<String, Long>()
 
@@ -233,7 +384,12 @@ class ScraperHttp(baseClient: OkHttpClient = defaultClient()) {
          * reuses the same connection pool and dispatcher, avoiding a thread/connection pool per caller.
          */
         val sharedBaseClient: OkHttpClient by lazy {
+            val dispatcher = Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 12
+            }
             OkHttpClient.Builder()
+                .dispatcher(dispatcher)
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)

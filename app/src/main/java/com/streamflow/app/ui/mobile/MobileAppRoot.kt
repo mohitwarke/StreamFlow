@@ -263,7 +263,8 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                     onRemoveSearchQuery = { query -> viewModel.removeSearchQuery(query) },
                     onClearSearchHistory = { viewModel.clearSearchHistory() },
                     onSelectContent = { nativeContentStack.add(it) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    isOverlayCovered = hasAnyOverlay,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
             composable(StreamFlowDestination.SOURCES.route) {
@@ -289,7 +290,7 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                     onDeleteNativeSource = { viewModel.deleteNativeSource(it) },
                     onProbeAddon = { source -> viewModel.probeAddonSource(source) },
                     onOpenWebsites = { navigateTo(StreamFlowDestination.LIBRARY) },
-                    onRefreshCatalog = { viewModel.refreshNativeCatalog() },
+                    onRefreshCatalog = { viewModel.refreshAllSources() },
                 )
             }
             composable(StreamFlowDestination.LIBRARY.route) {
@@ -812,12 +813,12 @@ private fun MobileFloatingTabBar(
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        Color(0xFF26262D).copy(alpha = 0.97f),
-                        Color(0xFF141418).copy(alpha = 0.98f),
+                        Color(0xFF16161C).copy(alpha = 0.94f),
+                        Color(0xFF0A0A0D).copy(alpha = 0.97f),
                     ),
                 ),
             )
-            .border(1.dp, Color.White.copy(alpha = 0.14f), barShape)
+            .border(1.dp, Color.White.copy(alpha = 0.12f), barShape)
             .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,

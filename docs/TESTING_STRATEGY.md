@@ -6,6 +6,7 @@
    - URL validation & sanitization (HTTP/HTTPS only, blocking `javascript:`, `file:`, `intent://`).
    - Repository logic, favorites toggling, history deduplication, and ViewModel state transitions.
    - `v0.17.0` coverage (120 tests / 30 suites): `UpdateIntegrityTest`, `AppUpdateCheckerTest` (`.apk.sha256` asset parsing), `ProviderHealthTrackerTest`, `BackupCodecTest`, `TraktPayloadsTest`, plus existing catalog/embed/player tests.
+   - Plan 5 coverage (uncommitted on `v0.17.2`; **144 tests / 36 suites**): `NativeCatalogRepositoryResolutionTest`, `StremioAddonClientTest`, `PluginExecutionGateTest`, `PluginManagerOutcomeTest`, `TmdbCatalogClientTimeoutTest`, `ScraperHttpReliabilityTest` (using `ServerSocket`-based `TestHttpServer`), plus extended `DebridResolverTest`, `SourceResolverTest`, `NativeScrapersTest`, `ProviderHealthTrackerTest`, `StreamScoringAndHealthTest`, and `DiscoverCatalogLogicTest`.
    - Run `.\gradlew.bat testDebugUnitTest lintDebug` before every commit; release builds must pass `lintVitalRelease` and `verifyReleaseSigning`.
 2. **Emulator Testing (Primary Dev Loop)**:
    - **Android TV Emulator** (1080p, 2 GB RAM, API 28/33): Test D-pad-only navigation, focus restoration, collapsible toolbar, spatial navigation on websites, and fullscreen video.

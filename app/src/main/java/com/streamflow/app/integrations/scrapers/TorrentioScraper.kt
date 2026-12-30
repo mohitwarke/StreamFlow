@@ -32,19 +32,23 @@ class TorrentioScraper(private val http: ScraperHttp) : NativeScraper {
         if (!Regex("^\\d+$").matches(req.tmdbId)) return emptyList()
         val brief = http.tmdbBrief(if (req.isMovie) "movie" else "tv", req.tmdbId)
         if (!Regex("^tt\\d+$").matches(brief.imdbId)) return emptyList()
-        val base = domains.candidates("torrentio", "https://torrentio.strem.fun").firstOrNull() ?: return emptyList()
-
+        val bases = domains.candidates("torrentio", "https://torrentio.strem.fun").take(2)
         val path = if (req.isMovie) "movie/${brief.imdbId}.json" else "series/${brief.imdbId}:${req.season}:${req.episode}.json"
-        val json = http.json(
-            "$base/stream/$path",
-            mapOf("User-Agent" to ScraperHttp.SAFARI_UA, "Accept" to "application/json"),
-            timeoutMs = 10_000
-        )
-        if (json == null) {
-            domains.markDead(base)
-            return emptyList()
+        var streams: org.json.JSONArray? = null
+        for (base in bases) {
+            val json = http.json(
+                "$base/stream/$path",
+                mapOf("User-Agent" to ScraperHttp.SAFARI_UA, "Accept" to "application/json"),
+                timeoutMs = 10_000
+            )
+            if (json == null) {
+                domains.markDead(base)
+                continue
+            }
+            streams = json.optJSONArray("streams")
+            if (streams != null) break
         }
-        val streams = json.optJSONArray("streams") ?: return emptyList()
+        if (streams == null) return emptyList()
 
         val rows = ArrayList<Row>()
         for (i in 0 until streams.length()) {

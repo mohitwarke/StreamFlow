@@ -32,18 +32,8 @@ class HdHubScraper(private val http: ScraperHttp) : NativeScraper {
         val imdb = brief.imdbId
         if (imdb.isBlank()) return emptyList()
         val path = if (req.isMovie) "movie/$imdb" else "series/$imdb%3A${req.season}%3A${req.episode}"
-        // Circuit breaker: two consecutive 8 s timeouts skip the addon for 5 minutes.
-        if (System.currentTimeMillis() < skipUntil) return emptyList()
         val res = http.fetch("$BASE/stream/$path.json", timeoutMs = 8_000, maxBytes = 2 * 1024 * 1024)
-        if (res == null) {
-            if (consecutiveTimeouts.incrementAndGet() >= 2) {
-                skipUntil = System.currentTimeMillis() + 5 * 60_000L
-                consecutiveTimeouts.set(0)
-            }
-            return emptyList()
-        }
-        consecutiveTimeouts.set(0)
-        if (!res.ok) return emptyList()
+        if (res == null || !res.ok) return emptyList()
         val streams = runCatching { JSONObject(res.text).optJSONArray("streams") }.getOrNull() ?: return emptyList()
 
         val all = ArrayList<Cand>()
@@ -161,8 +151,6 @@ class HdHubScraper(private val http: ScraperHttp) : NativeScraper {
     }
 
     private companion object {
-        @Volatile var skipUntil = 0L
-        val consecutiveTimeouts = java.util.concurrent.atomic.AtomicInteger(0)
         const val BASE = "https://hdhub.thevolecitor.qzz.io/eyJ0b3Jib3giOiJ1bnNldCIsInF1YWxpdGllcyI6IjIxNjBwLDEwODBwLDcyMHAiLCJzb3J0IjoiZGVzYyJ9"
         const val MAX_CANDIDATES = 80
     }

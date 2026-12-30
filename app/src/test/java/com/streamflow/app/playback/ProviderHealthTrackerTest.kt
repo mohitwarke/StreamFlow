@@ -11,7 +11,7 @@ import org.junit.Test
 class ProviderHealthTrackerTest {
 
     @Test
-    fun opensCircuitAfterThresholdAndClosesAfterCooldown() {
+    fun opensCircuitAfterThresholdAllowsSingleHalfOpenTrialAndBacksOffOnFailure() {
         var now = 1_000L
         val tracker = ProviderHealthTracker(failureThreshold = 3, cooldownMs = 60_000L, clock = { now })
 
@@ -20,12 +20,34 @@ class ProviderHealthTrackerTest {
         assertFalse(tracker.isOpen("scraper-a"))
         assertEquals(2, tracker.consecutiveFailures("scraper-a"))
 
+        // Empty is neutral: does not reset or increment streak.
+        tracker.recordEmpty("scraper-a")
+        assertEquals(2, tracker.consecutiveFailures("scraper-a"))
+        assertFalse(tracker.isOpen("scraper-a"))
+
         tracker.recordFailure("scraper-a")
         assertTrue(tracker.isOpen("scraper-a"))
+        assertFalse(tracker.tryAcquireExecution("scraper-a"))
 
+        // Cooldown elapsed: exactly one half-open trial is admitted.
         now += 60_000L
         assertFalse(tracker.isOpen("scraper-a"))
+        assertEquals(3, tracker.consecutiveFailures("scraper-a"))
+        assertTrue(tracker.tryAcquireExecution("scraper-a"))
+        assertFalse(tracker.tryAcquireExecution("scraper-a"))
+
+        // Failed trial reopens immediately with exponential backoff (2x = 120s).
+        tracker.recordFailure("scraper-a")
+        assertTrue(tracker.isOpen("scraper-a"))
+        now += 60_000L
+        assertTrue(tracker.isOpen("scraper-a"))
+        now += 60_000L
+        assertTrue(tracker.tryAcquireExecution("scraper-a"))
+
+        // Success closes and resets streak.
+        tracker.recordSuccess("scraper-a")
         assertEquals(0, tracker.consecutiveFailures("scraper-a"))
+        assertFalse(tracker.isOpen("scraper-a"))
     }
 
     @Test
@@ -35,6 +57,21 @@ class ProviderHealthTrackerTest {
         tracker.recordSuccess("p")
         tracker.recordFailure("p")
         assertFalse(tracker.isOpen("p"))
+    }
+
+    @Test
+    fun emptyDuringHalfOpenTrialReleasesSlotWithoutResettingFailureStreak() {
+        var now = 1_000L
+        val tracker = ProviderHealthTracker(failureThreshold = 1, cooldownMs = 60_000L, clock = { now })
+        tracker.recordFailure("p")
+        assertTrue(tracker.isOpen("p"))
+        now += 60_000L
+        assertTrue(tracker.tryAcquireExecution("p"))
+        assertTrue(tracker.isOpen("p"))
+
+        tracker.recordEmpty("p")
+        assertFalse(tracker.isOpen("p"))
+        assertEquals(1, tracker.consecutiveFailures("p"))
     }
 
     @Test

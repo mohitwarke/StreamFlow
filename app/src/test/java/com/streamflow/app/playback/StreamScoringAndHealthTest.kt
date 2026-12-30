@@ -111,4 +111,42 @@ class StreamScoringAndHealthTest {
         assertTrue("CC (2)" in tags)
         assertTrue("HLS" in tags)
     }
+
+    @Test
+    fun healthProbeSeparatesEntriesByHeadersAndCandidate() {
+        val sharedUrl = "https://cdn.example.com/header-isolated.m3u8"
+        val headersA = mapOf("Referer" to "https://site-a.example/")
+        val headersB = mapOf("Referer" to "https://site-b.example/")
+        val candA = ResolvedStreamCandidate(
+            id = "h-a",
+            sourceId = "s-a",
+            sourceName = "Site A",
+            title = "Site A 1080p",
+            url = sharedUrl,
+            refererUrl = "https://site-a.example/",
+        )
+        val candB = ResolvedStreamCandidate(
+            id = "h-b",
+            sourceId = "s-b",
+            sourceName = "Site B",
+            title = "Site B 1080p",
+            url = sharedUrl,
+            refererUrl = "https://site-b.example/",
+        )
+        try {
+            SourceHealthProbe.markFailed(sharedUrl, headersA)
+            assertTrue(SourceHealthProbe.isRecentlyFailed(sharedUrl, headersA))
+            assertTrue(SourceHealthProbe.isRecentlyFailed(candA))
+            assertTrue(!SourceHealthProbe.isRecentlyFailed(sharedUrl, headersB))
+            assertTrue(!SourceHealthProbe.isRecentlyFailed(candB))
+
+            SourceHealthProbe.markHealthy(candA)
+            assertTrue(!SourceHealthProbe.isRecentlyFailed(sharedUrl, headersA))
+            assertTrue(SourceHealthProbe.isKnownHealthy(candA))
+            assertTrue(!SourceHealthProbe.isKnownHealthy(candB))
+        } finally {
+            SourceHealthProbe.markHealthy(sharedUrl, headersA)
+            SourceHealthProbe.markHealthy(sharedUrl, headersB)
+        }
+    }
 }

@@ -60,7 +60,7 @@ class PreferencesDataStore(
             val userAgentName = prefs[KEY_USER_AGENT_MODE]
             val userAgent = UserAgentMode.entries.find { it.name == userAgentName } ?: defaultUserAgent
             val themeName = prefs[KEY_THEME_MODE]
-            val themeMode = AppThemeMode.entries.find { it.name == themeName } ?: AppThemeMode.AMOLED_BLACK
+            val themeMode = AppThemeMode.entries.find { it.name == themeName } ?: AppThemeMode.APPLE_TV_CHARCOAL
             val defaultQuality = DefaultVideoQuality.entries.find { it.name == prefs[KEY_DEFAULT_QUALITY] }
                 ?: DefaultVideoQuality.AUTO
             val preferredAudio = PreferredAudioLanguage.entries.find { it.name == prefs[KEY_PREFERRED_AUDIO] }

@@ -15,6 +15,8 @@ import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.data.model.WebsiteRenderMode
 import com.streamflow.app.data.repository.PreferencesRepository
 import com.streamflow.app.data.repository.WebsiteRepository
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +39,7 @@ import org.junit.Test
 class StreamFlowViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private val createdViewModels = mutableListOf<StreamFlowViewModel>()
 
     @Before
     fun setup() {
@@ -45,6 +48,19 @@ class StreamFlowViewModelTest {
 
     @After
     fun tearDown() {
+        // Cancel all ViewModel scopes and drain in-flight Dispatchers.IO children BEFORE resetting
+        // Dispatchers.Main so they never resume on a reset Main dispatcher in an unrelated test.
+        createdViewModels.forEach { it.viewModelScope.cancel() }
+        val deadline = System.currentTimeMillis() + 2_000L
+        while (
+            createdViewModels.any { it.viewModelScope.coroutineContext[kotlinx.coroutines.Job]?.isCompleted == false } &&
+            System.currentTimeMillis() < deadline
+        ) {
+            testDispatcher.scheduler.advanceUntilIdle()
+            Thread.sleep(10)
+        }
+        testDispatcher.scheduler.advanceUntilIdle()
+        createdViewModels.clear()
         Dispatchers.resetMain()
     }
 
@@ -52,7 +68,7 @@ class StreamFlowViewModelTest {
     fun websiteCrudAndPreferencesUpdateUiState() = runTest {
         val websiteRepo = FakeWebsiteRepository()
         val prefsRepo = FakePreferencesRepository()
-        val viewModel = StreamFlowViewModel(websiteRepo, prefsRepo)
+        val viewModel = StreamFlowViewModel(websiteRepo, prefsRepo).also(createdViewModels::add)
 
         val collectJob = backgroundScope.launch { viewModel.uiState.collect() }
         advanceUntilIdle()

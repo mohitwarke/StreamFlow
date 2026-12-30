@@ -13,13 +13,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,7 +36,7 @@ fun MobileHistoryScreen(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "mobile-history-header") {
@@ -75,9 +73,8 @@ fun MobileHistoryScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(shape)
-                        .background(Color.White.copy(alpha = 0.065f))
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), shape),
+                        .background(Color(0xFF0E0E12).copy(alpha = 0.82f), shape)
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), shape),
                 ) {
                     history.forEachIndexed { index, entry ->
                         Row(

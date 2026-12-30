@@ -70,7 +70,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -112,15 +111,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 
-private val DetailsVerticalScrim = Brush.verticalGradient(
-    colorStops = arrayOf(
-        0f to Color.Black.copy(alpha = 0.38f),
-        0.35f to Color.Transparent,
-        0.58f to StreamFlowColors.Background.copy(alpha = 0.45f),
-        0.80f to StreamFlowColors.Background.copy(alpha = 0.84f),
-        1f to StreamFlowColors.Background,
-    ),
-)
 private val DetailsHorizontalScrim = Brush.horizontalGradient(
     colorStops = arrayOf(
         0f to Color.Black.copy(alpha = 0.36f),
@@ -166,16 +156,45 @@ fun NativeContentDetailsScreen(
     var hasOpenedInfoDialog by remember(content.id) { mutableStateOf(false) }
     var lastFocusedActionKey by remember(content.id) { mutableStateOf<String?>(null) }
     val episodeFocusRequesters = remember(content.id) { mutableMapOf<Int, FocusRequester>() }
+    val relatedFocusRequesters = remember(content.id) { mutableMapOf<String, FocusRequester>() }
+    // Preserves scroll position, focused card, and loaded related list across Related stack pushes (A -> B -> A).
+    // Automatically cleared when Details closes completely (nativeContentStack empty).
+    val savedPositionsByContentId = remember {
+        mutableMapOf<String, Triple<Int, Int, String?>>()
+    }
+    val cachedRelatedByContentId = remember { mutableMapOf<String, List<StreamContent>>() }
+    var pendingRestoreRelatedKey by remember(content.id) { mutableStateOf<String?>(null) }
     var wasOverlayCovered by remember(content.id) { mutableStateOf(false) }
     var wasOffline by remember(content.id) { mutableStateOf(!isOnline) }
 
     LaunchedEffect(content.id) {
-        listState.scrollToItem(0)
-        if (!isOverlayCovered) {
-            runCatching { primaryFocusRequester.requestFocus() }
+        val saved = savedPositionsByContentId[content.id]
+        if (saved != null) {
+            listState.scrollToItem(saved.first, saved.second)
+            lastFocusedActionKey = saved.third
+            if (saved.third?.startsWith("related-") == true) {
+                pendingRestoreRelatedKey = saved.third
+            } else if (!isOverlayCovered) {
+                val target = when (val key = saved.third) {
+                    null, "play" -> primaryFocusRequester
+                    else -> key.removePrefix("ep-").toIntOrNull()?.let { episodeFocusRequesters[it] } ?: primaryFocusRequester
+                }
+                repeat(5) {
+                    if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
+                    delay(32L)
+                }
+            }
+        } else {
+            listState.scrollToItem(0)
+            if (!isOverlayCovered) {
+                runCatching { primaryFocusRequester.requestFocus() }
+            }
         }
     }
-    BackHandler(enabled = !isSourcesDrawerOpen && !isInfoDialogOpen && !isOverlayCovered, onBack = onBack)
+    BackHandler(enabled = !isSourcesDrawerOpen && !isInfoDialogOpen && !isOverlayCovered) {
+        savedPositionsByContentId.remove(content.id)
+        onBack()
+    }
 
     LaunchedEffect(isSourcesDrawerOpen) {
         if (!isSourcesDrawerOpen && hasOpenedSourcesDrawer) {
@@ -201,7 +220,10 @@ fun NativeContentDetailsScreen(
                 val targetRequester = when (val key = lastFocusedActionKey) {
                     "play" -> primaryFocusRequester
                     null -> primaryFocusRequester
-                    else -> key.removePrefix("ep-").toIntOrNull()?.let { episodeFocusRequesters[it] } ?: primaryFocusRequester
+                    else -> when {
+                        key.startsWith("related-") -> relatedFocusRequesters[key.removePrefix("related-")] ?: primaryFocusRequester
+                        else -> key.removePrefix("ep-").toIntOrNull()?.let { episodeFocusRequesters[it] } ?: primaryFocusRequester
+                    }
                 }
                 repeat(5) {
                     if (runCatching { targetRequester.requestFocus() }.isSuccess) return@LaunchedEffect
@@ -214,9 +236,27 @@ fun NativeContentDetailsScreen(
     var richDetails by remember(content.id) { mutableStateOf<TmdbContentDetails?>(null) }
     var detailsLoaded by remember(content.id) { mutableStateOf(false) }
     var episodes by remember(content.id) { mutableStateOf<List<TmdbEpisodeDetails>>(emptyList()) }
-    var relatedItems by remember(content.id) { mutableStateOf<List<StreamContent>>(emptyList()) }
+    var relatedItems by remember(content.id) {
+        mutableStateOf(cachedRelatedByContentId[content.id].orEmpty())
+    }
     var isLoadingRelated by remember(content.id) { mutableStateOf(false) }
-    var showBelowFold by remember(content.id) { mutableStateOf(false) }
+    var showBelowFold by remember(content.id) {
+        mutableStateOf(savedPositionsByContentId.containsKey(content.id))
+    }
+    LaunchedEffect(pendingRestoreRelatedKey, relatedItems, showBelowFold, isOverlayCovered) {
+        val key = pendingRestoreRelatedKey ?: return@LaunchedEffect
+        if (!isTv || isOverlayCovered || !showBelowFold || relatedItems.isEmpty()) return@LaunchedEffect
+        val relId = key.removePrefix("related-")
+        val requester = relatedFocusRequesters[relId] ?: return@LaunchedEffect
+        repeat(8) {
+            if (runCatching { requester.requestFocus() }.isSuccess) {
+                pendingRestoreRelatedKey = null
+                return@LaunchedEffect
+            }
+            delay(36L)
+        }
+        pendingRestoreRelatedKey = null
+    }
     LaunchedEffect(content.id) {
         delay(32L)
         showBelowFold = true
@@ -267,14 +307,20 @@ fun NativeContentDetailsScreen(
 
     LaunchedEffect(content.id, detailsLoaded) {
         if (!detailsLoaded) return@LaunchedEffect
+        if (cachedRelatedByContentId.containsKey(content.id)) {
+            relatedItems = cachedRelatedByContentId[content.id].orEmpty()
+            return@LaunchedEffect
+        }
         isLoadingRelated = true
-        relatedItems = try {
+        val loadedRelated = try {
             onLoadRelated(effectiveContent)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             emptyList()
         }
+        relatedItems = loadedRelated
+        if (loadedRelated.isNotEmpty()) cachedRelatedByContentId[content.id] = loadedRelated
         isLoadingRelated = false
     }
 
@@ -389,24 +435,43 @@ fun NativeContentDetailsScreen(
     }
 
     val topCandidate = streamUpdate.candidates.firstOrNull()
-    val isPlayBusy = pendingPlayMovie || isPreparingPlayback || (pendingAutoPlayEpisode == selectedEpisode)
+    val isPendingPlay = pendingPlayMovie || (pendingAutoPlayEpisode == selectedEpisode)
+    val isPlayBusy = isPreparingPlayback
 
     val primaryPlayAction: () -> Unit = {
         lastFocusedActionKey = "play"
         if (!isPlayBusy) {
-            when {
-                !streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty() -> {
+            if (isPendingPlay) {
+                // Pressing Play again while checking servers (movie OR episode) immediately skips waiting.
+                pendingPlayMovie = false
+                pendingAutoPlayEpisode = null
+                if (streamUpdate.candidates.isNotEmpty()) {
                     launchCandidates(streamUpdate.candidates, null)
+                } else {
+                    launchFallbackOrPlay(selectedEpisode)
                 }
-                streamUpdate.isSearching -> {
-                    pendingPlayMovie = true
+            } else {
+                when {
+                    streamUpdate.candidates.any { it.hasMultiAudio || it.qualityLabel in setOf("4K", "1440P", "1080P") } -> {
+                        launchCandidates(streamUpdate.candidates, null)
+                    }
+                    !streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty() -> {
+                        launchCandidates(streamUpdate.candidates, null)
+                    }
+                    streamUpdate.isSearching -> {
+                        if (isSeriesLike) {
+                            pendingAutoPlayEpisode = selectedEpisode
+                        } else {
+                            pendingPlayMovie = true
+                        }
+                    }
+                    else -> launchFallbackOrPlay(selectedEpisode)
                 }
-                else -> launchFallbackOrPlay(selectedEpisode)
             }
         }
     }
 
-    // Direct-start playback once all servers finish OR wait cap is reached with candidates available.
+    // Start immediately once a strong candidate arrives, at the 3.5s cap with any candidate, or when search finishes.
     LaunchedEffect(
         pendingPlayMovie,
         pendingAutoPlayEpisode,
@@ -423,9 +488,9 @@ fun NativeContentDetailsScreen(
         val hasStrongCandidate = streamUpdate.candidates.any {
             it.hasMultiAudio || it.qualityLabel in setOf("4K", "1440P", "1080P")
         }
-        val readyToLaunch = !streamUpdate.isSearching ||
-            (waitCapReached && streamUpdate.candidates.isNotEmpty()) ||
-            (waitCapReached && hasStrongCandidate)
+        val readyToLaunch = hasStrongCandidate ||
+            !streamUpdate.isSearching ||
+            (waitCapReached && streamUpdate.candidates.isNotEmpty())
 
         if (readyToLaunch) {
             pendingPlayMovie = false
@@ -439,10 +504,11 @@ fun NativeContentDetailsScreen(
     }
 
     val primaryPlayLabel = when {
-        pendingPlayMovie -> if (streamUpdate.totalSources > 0) {
-            "Checking Servers (${streamUpdate.completedSources}/${streamUpdate.totalSources})…"
+        isPendingPlay && waitCapReached && streamUpdate.candidates.isEmpty() -> "Tap to Skip to Embed…"
+        isPendingPlay -> if (streamUpdate.totalSources > 0) {
+            "Checking (${streamUpdate.completedSources}/${streamUpdate.totalSources}) • Skip"
         } else {
-            "Finding Best Source…"
+            "Finding Best Source • Skip"
         }
         isPreparingPlayback -> "Verifying Stream…"
         isSeriesLike && topCandidate != null -> buildString {
@@ -493,7 +559,19 @@ fun NativeContentDetailsScreen(
                 }
             }
 
-            Box(modifier = Modifier.matchParentSize().background(DetailsVerticalScrim))
+            val detailsBgColor = StreamFlowColors.Background
+            val detailsVerticalScrim = remember(detailsBgColor) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0f to Color.Black.copy(alpha = 0.38f),
+                        0.35f to Color.Transparent,
+                        0.58f to detailsBgColor.copy(alpha = 0.45f),
+                        0.80f to detailsBgColor.copy(alpha = 0.84f),
+                        1f to detailsBgColor,
+                    ),
+                )
+            }
+            Box(modifier = Modifier.matchParentSize().background(detailsVerticalScrim))
             Box(modifier = Modifier.matchParentSize().background(DetailsHorizontalScrim))
 
             Column(
@@ -719,7 +797,18 @@ fun NativeContentDetailsScreen(
                         items = relatedItems,
                         isLoading = isLoadingRelated,
                         isTv = isTv,
-                        onSelectRelated = onSelectRelated,
+                        focusRequesterForId = { relId ->
+                            relatedFocusRequesters.getOrPut(relId) { FocusRequester() }
+                        },
+                        onSelectRelated = { related ->
+                            lastFocusedActionKey = "related-${related.id}"
+                            savedPositionsByContentId[content.id] = Triple(
+                                listState.firstVisibleItemIndex,
+                                listState.firstVisibleItemScrollOffset,
+                                "related-${related.id}",
+                            )
+                            onSelectRelated(related)
+                        },
                     )
                 }
             }

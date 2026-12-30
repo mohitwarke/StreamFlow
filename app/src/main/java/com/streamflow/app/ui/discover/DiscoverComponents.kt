@@ -1,9 +1,14 @@
 package com.streamflow.app.ui.discover
 
 import android.view.KeyEvent
-import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,7 +77,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -91,6 +95,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import android.os.SystemClock
@@ -106,10 +111,12 @@ import com.streamflow.app.feature.home.RecommendationsState
 import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.providers.TmdbCatalogClient
+import com.streamflow.app.ui.components.AppleTvEaseOut
 import com.streamflow.app.ui.components.OfflineStatusBanner
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.components.tvFocusEffect
+import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
 import kotlinx.coroutines.CancellationException
@@ -137,25 +144,6 @@ private val HeroHorizontalScrim = Brush.horizontalGradient(
         0.38f to Color.Black.copy(alpha = 0.38f),
         0.72f to Color.Transparent,
         1f to Color.Transparent,
-    ),
-)
-private val HeroVerticalScrim = Brush.verticalGradient(
-    colorStops = arrayOf(
-        0f to Color.Black.copy(alpha = 0.44f),
-        0.22f to Color.Black.copy(alpha = 0.10f),
-        0.46f to Color.Transparent,
-        0.76f to StreamFlowColors.Background.copy(alpha = 0.76f),
-        1f to StreamFlowColors.Background,
-    ),
-)
-private val HeroBlendedVerticalScrim = Brush.verticalGradient(
-    colorStops = arrayOf(
-        0f to Color.Black.copy(alpha = 0.48f),
-        0.16f to Color.Black.copy(alpha = 0.10f),
-        0.38f to Color.Transparent,
-        0.60f to StreamFlowColors.Background.copy(alpha = 0.46f),
-        0.82f to StreamFlowColors.Background.copy(alpha = 0.86f),
-        1f to StreamFlowColors.Background,
     ),
 )
 private val HeroPlayGlassBg = Color.Black.copy(alpha = 0.72f)
@@ -195,36 +183,71 @@ internal fun AppleTvHeroBanner(
         items.distinctBy { TmdbCatalogClient.stableContentKey(it) }.take(6)
     }
     if (uniqueItems.isEmpty()) return
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { uniqueItems.size })
+    val itemCount = uniqueItems.size
+    val looping = itemCount > 1
+    // Virtual looping range prevents a backward sweep across intermediate slides when wrapping last -> 0.
+    val initialVirtualPage = remember(itemCount) { if (looping) heroInitialVirtualPage(itemCount) else 0 }
+    val pagerState = rememberPagerState(
+        initialPage = initialVirtualPage,
+        pageCount = { if (looping) 2_000 else 1 },
+    )
+    val transitionsEnabled = LocalScreenTransitionsEnabled.current
     val scope = rememberCoroutineScope()
-    var isFocused by remember { mutableStateOf(false) }
-    val safeIndex = pagerState.currentPage.coerceIn(0, uniqueItems.lastIndex)
+    var heroControlsFocused by remember { mutableStateOf(false) }
+    var interactionNonce by remember { mutableIntStateOf(0) }
+    val safeIndex = if (looping) heroLogicalIndex(pagerState.currentPage, itemCount) else 0
     val fallbackPlayRequester = remember { FocusRequester() }
     val internalPlayRequester = playFocusRequester ?: fallbackPlayRequester
     val infoFocusRequester = remember { FocusRequester() }
     val nextFocusRequester = remember { FocusRequester() }
 
-    fun goToPage(target: Int) {
+    suspend fun advanceTo(virtualPage: Int) {
+        if (transitionsEnabled) {
+            pagerState.animateScrollToPage(
+                page = virtualPage,
+                animationSpec = tween(durationMillis = 520, easing = AppleTvEaseOut),
+            )
+        } else {
+            pagerState.scrollToPage(virtualPage)
+        }
+    }
+
+    fun goToLogicalPage(target: Int) {
         val clamped = target.coerceIn(0, uniqueItems.lastIndex)
-        if (clamped == pagerState.currentPage) return
+        if (clamped == safeIndex) return
+        interactionNonce++
+        val delta = if (looping && safeIndex == uniqueItems.lastIndex && clamped == 0) {
+            1
+        } else {
+            clamped - safeIndex
+        }
+        val destPage = (pagerState.currentPage + delta).coerceIn(0, pagerState.pageCount - 1)
         onControlFocused?.invoke()
         scope.launch {
-            if (isTv) pagerState.scrollToPage(clamped) else pagerState.animateScrollToPage(clamped)
+            advanceTo(destPage)
             onControlFocused?.invoke()
         }
     }
 
-    // Keep parent LazyColumn pinned at (0,0) when advancing slides while Hero has focus (prevents halving).
-    LaunchedEffect(safeIndex, isFocused) {
-        if (isFocused) onControlFocused?.invoke()
+    // Keep parent LazyColumn pinned only while Hero ACTION controls hold focus (never hijack Continue Watching).
+    LaunchedEffect(safeIndex, heroControlsFocused) {
+        if (heroControlsFocused) onControlFocused?.invoke()
     }
 
-    LaunchedEffect(uniqueItems, autoRotate, isFocused, pagerState.isScrollInProgress) {
-        if (!autoRotate || isFocused || pagerState.isScrollInProgress || uniqueItems.size <= 1) return@LaunchedEffect
+    // Smooth looping auto-advance every 6.5s while idle outside Hero action buttons.
+    // Do NOT key on pagerState.isScrollInProgress — animateScrollToPage flips that flag and would cancel itself!
+    LaunchedEffect(uniqueItems, autoRotate, heroControlsFocused, interactionNonce, transitionsEnabled) {
+        if (!autoRotate || heroControlsFocused || !looping) return@LaunchedEffect
         while (true) {
-            delay(8_000L)
-            val next = (pagerState.currentPage + 1) % uniqueItems.size
-            if (isTv) pagerState.scrollToPage(next) else pagerState.animateScrollToPage(next)
+            delay(6_500L)
+            if (pagerState.isScrollInProgress) continue
+            val atEnd = pagerState.currentPage >= pagerState.pageCount - 1
+            val nextVirtual = nextHeroVirtualPage(pagerState.currentPage, pagerState.pageCount, initialVirtualPage)
+            if (atEnd) {
+                pagerState.scrollToPage(nextVirtual)
+            } else {
+                advanceTo(nextVirtual)
+            }
         }
     }
 
@@ -242,26 +265,27 @@ internal fun AppleTvHeroBanner(
     val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
     val hasBottomContent = bottomContent != null
     val heroHeight = if (isTv) {
-        (screenHeightDp * 0.68f).dp.coerceIn(340.dp, 382.dp)
+        // Keep ~50% height when no Continue Watching row is blended in so the full
+        // Trending Today poster row sits cleanly above the bottom TV bezel.
+        (screenHeightDp * 0.50f).dp.coerceIn(262.dp, 290.dp)
     } else {
-        (screenHeightDp * 0.42f).dp.coerceIn(250.dp, 330.dp)
+        (screenHeightDp * 0.38f).dp.coerceIn(230.dp, 300.dp)
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .then(if (hasBottomContent) Modifier else Modifier.height(heroHeight))
-            .onFocusChanged { isFocused = it.hasFocus }
             .background(StreamFlowColors.Background),
     ) {
         HorizontalPager(
             state = pagerState,
-            userScrollEnabled = !isTv && uniqueItems.size > 1,
+            userScrollEnabled = !isTv && looping,
             beyondViewportPageCount = 1,
-            key = { page -> TmdbCatalogClient.stableContentKey(uniqueItems[page]) },
+            key = { page -> "$page-${TmdbCatalogClient.stableContentKey(uniqueItems[page % itemCount])}" },
             modifier = Modifier.matchParentSize(),
         ) { page ->
-            val pageItem = uniqueItems[page]
+            val pageItem = uniqueItems[page % itemCount]
             val imageUrl = pageItem.backdropUrl ?: pageItem.posterUrl
             val imageRequest = remember(imageUrl, context, isTv) {
                 imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
@@ -286,13 +310,35 @@ internal fun AppleTvHeroBanner(
                 )
             }
         }
-        // Remembered scrim gradients (zero per-frame allocation)
+        // Dynamic scrim gradients keyed on the active Background profile so Hero blends
+        // seamlessly into Midnight OLED, Apple TV Charcoal, Deep Slate, or Warm Obsidian.
+        val bgColor = StreamFlowColors.Background
+        val verticalScrim = remember(bgColor, hasBottomContent) {
+            if (hasBottomContent) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0f to Color.Black.copy(alpha = 0.48f),
+                        0.16f to Color.Black.copy(alpha = 0.10f),
+                        0.38f to Color.Transparent,
+                        0.60f to bgColor.copy(alpha = 0.46f),
+                        0.82f to bgColor.copy(alpha = 0.86f),
+                        1f to bgColor,
+                    ),
+                )
+            } else {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0f to Color.Black.copy(alpha = 0.44f),
+                        0.22f to Color.Black.copy(alpha = 0.10f),
+                        0.46f to Color.Transparent,
+                        0.76f to bgColor.copy(alpha = 0.76f),
+                        1f to bgColor,
+                    ),
+                )
+            }
+        }
         Box(modifier = Modifier.matchParentSize().background(HeroHorizontalScrim))
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(if (hasBottomContent) HeroBlendedVerticalScrim else HeroVerticalScrim),
-        )
+        Box(modifier = Modifier.matchParentSize().background(verticalScrim))
 
         @Composable
         fun HeroDetailsAndControls(controlsModifier: Modifier = Modifier) {
@@ -309,7 +355,7 @@ internal fun AppleTvHeroBanner(
                     text = item.title,
                     style = if (isTv) StreamFlowType.heroTitle else StreamFlowType.heroTitleMobile,
                     color = Color.White,
-                    maxLines = 2,
+                    maxLines = if (isTv && hasBottomContent) 1 else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (metaLine.isNotEmpty()) {
@@ -333,12 +379,30 @@ internal fun AppleTvHeroBanner(
                     )
                 }
                 Row(
-                    modifier = Modifier.padding(top = 6.dp),
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .onFocusChanged { heroControlsFocused = it.hasFocus },
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     var playFocused by remember { mutableStateOf(false) }
                     val playSolidWhite = playFocused || !isTv
+                    val playColorSpec = tween<Color>(durationMillis = 135, easing = AppleTvEaseOut)
+                    val playBg by animateColorAsState(
+                        targetValue = if (playSolidWhite) Color.White else HeroPlayGlassBg,
+                        animationSpec = playColorSpec,
+                        label = "heroPlayBg",
+                    )
+                    val playFg by animateColorAsState(
+                        targetValue = if (playSolidWhite) Color.Black else Color.White,
+                        animationSpec = playColorSpec,
+                        label = "heroPlayFg",
+                    )
+                    val playBorder by animateColorAsState(
+                        targetValue = if (playSolidWhite) Color.Transparent else HeroPlayGlassBorder,
+                        animationSpec = playColorSpec,
+                        label = "heroPlayBorder",
+                    )
                     Row(
                         modifier = Modifier
                             .height(if (isTv) 42.dp else 38.dp)
@@ -352,7 +416,7 @@ internal fun AppleTvHeroBanner(
                                 when (ev.nativeKeyEvent.keyCode) {
                                     KeyEvent.KEYCODE_DPAD_LEFT -> {
                                         if (safeIndex > 0) {
-                                            goToPage(safeIndex - 1)
+                                            goToLogicalPage(safeIndex - 1)
                                             true
                                         } else {
                                             false
@@ -366,11 +430,10 @@ internal fun AppleTvHeroBanner(
                                 }
                             }
                             .tvFocusEffect(focused = playFocused, cornerRadius = 21.dp, focusedScale = 1.06f, ringWidth = 0.dp)
-                            .clip(HeroPlayShape)
-                            .background(if (playSolidWhite) Color.White else HeroPlayGlassBg)
+                            .background(playBg, HeroPlayShape)
                             .border(
                                 width = 1.dp,
-                                color = if (playSolidWhite) Color.Transparent else HeroPlayGlassBorder,
+                                color = playBorder,
                                 shape = HeroPlayShape,
                             )
                             .tvClickable { onPlay(item) }
@@ -381,12 +444,12 @@ internal fun AppleTvHeroBanner(
                         Icon(
                             imageVector = Icons.Filled.PlayArrow,
                             contentDescription = null,
-                            tint = if (playSolidWhite) Color.Black else Color.White,
+                            tint = playFg,
                             modifier = Modifier.size(19.dp),
                         )
                         Text(
                             text = "Play",
-                            color = if (playSolidWhite) Color.Black else Color.White,
+                            color = playFg,
                             fontSize = if (isTv) 14.sp else 13.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -437,7 +500,7 @@ internal fun AppleTvHeroBanner(
                                             true
                                         }
                                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                            goToPage(if (safeIndex < uniqueItems.lastIndex) safeIndex + 1 else 0)
+                                            goToLogicalPage(if (safeIndex < uniqueItems.lastIndex) safeIndex + 1 else 0)
                                             true
                                         }
                                         else -> false
@@ -456,7 +519,7 @@ internal fun AppleTvHeroBanner(
                                     color = if (nextFocused) Color.Transparent else HeroNextGlassBorder,
                                     shape = CircleShape,
                                 )
-                                .tvClickable { goToPage(if (safeIndex < uniqueItems.lastIndex) safeIndex + 1 else 0) },
+                                .tvClickable { goToLogicalPage(if (safeIndex < uniqueItems.lastIndex) safeIndex + 1 else 0) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -498,7 +561,7 @@ internal fun AppleTvHeroBanner(
                                 .size(width = if (isActive) 18.dp else 6.dp, height = 5.dp)
                                 .clip(HeroDotShape)
                                 .background(if (isActive) Color.White else HeroDotInactive)
-                                .then(if (!isTv) Modifier.tvClickable { goToPage(i) } else Modifier),
+                                .then(if (!isTv) Modifier.tvClickable { goToLogicalPage(i) } else Modifier),
                         )
                     }
                 }
@@ -519,17 +582,17 @@ internal fun AppleTvHeroBanner(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = startPadding, end = endPadding, top = if (isTv) 16.dp else 12.dp),
+                            .padding(start = startPadding, end = endPadding, top = if (isTv) 12.dp else 10.dp),
                     ) {
                         topBarOverlay()
                     }
                 }
-                Spacer(modifier = Modifier.height(if (isTv) 62.dp else 52.dp))
+                Spacer(modifier = Modifier.height(if (isTv) 20.dp else 24.dp))
                 HeroDetailsAndControls()
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = if (isTv) 10.dp else 8.dp, bottom = if (isTv) 12.dp else 10.dp),
+                        .padding(top = 4.dp, bottom = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     HeroDotsRow()
@@ -550,12 +613,12 @@ internal fun AppleTvHeroBanner(
             HeroDetailsAndControls(
                 controlsModifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(bottom = if (isTv) 30.dp else 24.dp),
+                    .padding(bottom = if (isTv) 22.dp else 20.dp),
             )
             HeroDotsRow(
                 dotsModifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = if (isTv) 10.dp else 8.dp),
+                    .padding(bottom = if (isTv) 6.dp else 6.dp),
             )
         }
     }
@@ -797,27 +860,31 @@ internal fun SearchSuggestionsPanel(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+internal val LocalPlatformBringIntoViewSpec = androidx.compose.runtime.staticCompositionLocalOf<BringIntoViewSpec?> { null }
+
+internal fun isCarouselItemFullyVisibleLeft(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    index: Int,
+): Boolean {
+    val info = listState.layoutInfo
+    val item = info.visibleItemsInfo.find { it.index == index } ?: return false
+    return item.offset >= info.viewportStartOffset - info.beforeContentPadding
+}
+
 internal fun stepCarouselFocus(
     scope: kotlinx.coroutines.CoroutineScope,
     listState: androidx.compose.foundation.lazy.LazyListState,
     targetIndex: Int,
     requesterAt: (Int) -> FocusRequester,
 ) {
-    // Fast synchronous path when the target item is already composed (zero coroutine / 1-frame hitch!).
+    // Fast synchronous path when the target item is already composed:
+    // let PivotBringIntoViewSpec glide the carousel smoothly without competing manual scroll calls.
     if (runCatching { requesterAt(targetIndex).requestFocus() }.isSuccess) {
-        val info = listState.layoutInfo
-        val itemInfo = info.visibleItemsInfo.find { it.index == targetIndex }
-        if (itemInfo != null) {
-            val outRight = itemInfo.offset + itemInfo.size > info.viewportEndOffset
-            val outLeft = itemInfo.offset < info.viewportStartOffset
-            if (outRight || outLeft) {
-                scope.launch { runCatching { listState.scrollToItem(targetIndex) } }
-            }
-        }
         return
     }
     scope.launch {
-        runCatching { listState.scrollToItem(targetIndex) }
+        runCatching { listState.animateScrollToItem(targetIndex) }
         repeat(4) {
             if (runCatching { requesterAt(targetIndex).requestFocus() }.isSuccess) return@launch
             delay(16L)
@@ -825,7 +892,7 @@ internal fun stepCarouselFocus(
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun CategoriesShelf(
     genres: List<String>,
@@ -872,11 +939,12 @@ internal fun CategoriesShelf(
                 )
             }
         }
+        val pivotSpec = LocalPlatformBringIntoViewSpec.current ?: LocalBringIntoViewSpec.current
+        androidx.compose.runtime.CompositionLocalProvider(LocalBringIntoViewSpec provides pivotSpec) {
         LazyRow(
             state = rowListState,
             modifier = Modifier
-                .fillMaxWidth()
-                .focusRestorer(),
+                .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
             contentPadding = PaddingValues(
                 start = if (isTv) 66.dp else 16.dp,
@@ -910,20 +978,14 @@ internal fun CategoriesShelf(
                                         false
                                     }
                                 }
-                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                    if (idx < genres.lastIndex) {
-                                        stepCarouselFocus(rowScope, rowListState, idx + 1) {
-                                            focusRequesterForGenre(genres[it])
-                                        }
-                                    }
-                                    true
-                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> idx >= genres.lastIndex
                                 else -> false
                             }
                         },
                     onClick = { onSelectCategory(category) },
                 )
             }
+        }
         }
     }
 }
@@ -1061,21 +1123,34 @@ internal fun DiscoverFilterPill(
     modifier: Modifier = Modifier,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val bgColor = when {
-        isFocused -> Color.White
-        selected -> Color.White.copy(alpha = 0.20f)
-        else -> Color(0xFF0E0E12).copy(alpha = 0.68f)
-    }
-    val textColor = when {
-        isFocused -> Color.Black
-        selected -> Color.White
-        else -> Color.White.copy(alpha = 0.80f)
-    }
-    val borderColor = when {
-        isFocused -> Color.Transparent
-        selected -> Color.White.copy(alpha = 0.34f)
-        else -> Color.White.copy(alpha = 0.14f)
-    }
+    val pillColorSpec = tween<Color>(durationMillis = 135, easing = AppleTvEaseOut)
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.White
+            selected -> Color.White.copy(alpha = 0.20f)
+            else -> Color(0xFF0E0E12).copy(alpha = 0.68f)
+        },
+        animationSpec = pillColorSpec,
+        label = "filterPillBg",
+    )
+    val textColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.Black
+            selected -> Color.White
+            else -> Color.White.copy(alpha = 0.80f)
+        },
+        animationSpec = pillColorSpec,
+        label = "filterPillFg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.Transparent
+            selected -> Color.White.copy(alpha = 0.34f)
+            else -> Color.White.copy(alpha = 0.14f)
+        },
+        animationSpec = pillColorSpec,
+        label = "filterPillBorder",
+    )
 
     Box(
         modifier = modifier
@@ -1087,8 +1162,7 @@ internal fun DiscoverFilterPill(
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
-            .clip(PillShape)
-            .background(bgColor)
+            .background(bgColor, PillShape)
             .border(1.dp, borderColor, PillShape)
             .tvClickable(onClick = onClick)
             .padding(horizontal = 14.dp),
@@ -1225,7 +1299,7 @@ private val CwThumbScrim = Brush.verticalGradient(
     1f to Color.Black.copy(alpha = 0.78f),
 )
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun ContinueWatchingRow(
     items: List<PlaybackProgress>,
@@ -1245,11 +1319,12 @@ internal fun ContinueWatchingRow(
             style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
             modifier = Modifier.padding(horizontal = if (isTv) 66.dp else 16.dp),
         )
+        val pivotSpec = LocalPlatformBringIntoViewSpec.current ?: LocalBringIntoViewSpec.current
+        androidx.compose.runtime.CompositionLocalProvider(LocalBringIntoViewSpec provides pivotSpec) {
         LazyRow(
             state = rowListState,
             modifier = Modifier
-                .fillMaxWidth()
-                .focusRestorer(),
+                .fillMaxWidth(),
             contentPadding = PaddingValues(
                 start = if (isTv) 66.dp else 16.dp,
                 end = if (isTv) 20.dp else 16.dp,
@@ -1283,14 +1358,7 @@ internal fun ContinueWatchingRow(
                                         false
                                     }
                                 }
-                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                    if (idx < items.lastIndex) {
-                                        stepCarouselFocus(rowScope, rowListState, idx + 1) {
-                                            focusRequesterForKey("cw-${items[it].mediaKey}")
-                                        }
-                                    }
-                                    true
-                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> idx >= items.lastIndex
                                 else -> false
                             }
                         },
@@ -1298,6 +1366,7 @@ internal fun ContinueWatchingRow(
                     onRemove = { onRemove(progress) },
                 )
             }
+        }
         }
     }
 }
@@ -1313,7 +1382,7 @@ private fun ContinueWatchingCard(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val cardWidth = if (isTv) 268.dp else 224.dp
+    val cardWidth = if (isTv) 252.dp else 224.dp
     val density = LocalDensity.current
     val thumbWidthPx = with(density) { cardWidth.roundToPx() }.coerceAtLeast(448)
     val thumbHeightPx = (thumbWidthPx * 9) / 16
@@ -1348,6 +1417,7 @@ private fun ContinueWatchingCard(
     Column(
         modifier = modifier
             .width(cardWidth)
+            .zIndex(if (isFocused) 1f else 0f)
             .onFocusChanged { isFocused = it.isFocused }
             .tvClickable(onClick = onResume),
         verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -1359,10 +1429,10 @@ private fun ContinueWatchingCard(
                 .tvFocusEffect(
                     focused = isFocused,
                     cornerRadius = 14.dp,
-                    focusedScale = 1.065f,
-                    softSheen = true,
+                    focusedScale = 1.09f,
+                    ringWidth = 0.dp,
+                    clipShape = PosterCardShape,
                 )
-                .clip(PosterCardShape)
                 .background(if (isFocused) FocusedCwBrush else RestCwBrush),
         ) {
             if (imageRequest != null) {
@@ -1462,7 +1532,7 @@ private fun ContinueWatchingCard(
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun NativePosterCarousel(
     title: String,
@@ -1496,16 +1566,17 @@ internal fun NativePosterCarousel(
             style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
             modifier = Modifier.padding(horizontal = if (isTv) 66.dp else 16.dp),
         )
+        val pivotSpec = LocalPlatformBringIntoViewSpec.current ?: LocalBringIntoViewSpec.current
+        androidx.compose.runtime.CompositionLocalProvider(LocalBringIntoViewSpec provides pivotSpec) {
         LazyRow(
             state = rowListState,
             modifier = Modifier
-                .fillMaxWidth()
-                .focusRestorer(),
+                .fillMaxWidth(),
             contentPadding = PaddingValues(
                 start = if (isTv) 66.dp else 16.dp,
                 end = if (isTv) 20.dp else 16.dp,
-                top = if (isTv) 12.dp else 6.dp,
-                bottom = if (isTv) 12.dp else 6.dp,
+                top = if (isTv) 16.dp else 6.dp,
+                bottom = if (isTv) 16.dp else 6.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 12.dp),
         ) {
@@ -1539,18 +1610,14 @@ internal fun NativePosterCarousel(
                                         false
                                     }
                                 }
-                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                    if (idx < uniqueItems.lastIndex) {
-                                        stepCarouselFocus(rowScope, rowListState, idx + 1, ::requesterFor)
-                                    }
-                                    true
-                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> idx >= uniqueItems.lastIndex
                                 else -> false
                             }
                         },
                     onClick = { onSelectContent(content) },
                 )
             }
+        }
         }
     }
 }
@@ -1594,12 +1661,12 @@ internal fun NativePosterCard(
     Column(
         modifier = modifier
             .then(if (posterWidth != null) Modifier.width(posterWidth) else Modifier.fillMaxWidth())
+            .zIndex(if (isFocused) 1f else 0f)
             .onFocusChanged { isFocused = it.isFocused }
             .tvClickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Apple TV-style artwork card: soft floating pop-up lift (1.075x) with whisper-thin sheen
-        // instead of a harsh boxed white layout outline.
+        // Apple TV-style borderless artwork card: pops boldly to 1.09x with zIndex lift (zero extra RAM/GPU).
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1607,10 +1674,10 @@ internal fun NativePosterCard(
                 .tvFocusEffect(
                     focused = isFocused,
                     cornerRadius = 14.dp,
-                    focusedScale = 1.075f,
-                    softSheen = true,
+                    focusedScale = 1.09f,
+                    ringWidth = 0.dp,
+                    clipShape = PosterCardShape,
                 )
-                .clip(PosterCardShape)
                 .background(StreamFlowColors.SurfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
@@ -1632,15 +1699,14 @@ internal fun NativePosterCard(
             if (ratingText != null) {
                 Text(
                     text = ratingText,
-                    color = if (isFocused) StreamFlowColors.FavoriteGold else Color.White.copy(alpha = 0.88f),
+                    color = StreamFlowColors.FavoriteGold,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
-                        .clip(PosterBadgeShape)
-                        .background(if (isFocused) RatingBadgeBg else Color.Black.copy(alpha = 0.52f))
+                        .background(RatingBadgeBg, PosterBadgeShape)
                         .padding(horizontal = 5.dp, vertical = 2.dp),
                 )
             }

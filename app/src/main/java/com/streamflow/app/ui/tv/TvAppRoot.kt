@@ -422,6 +422,7 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         onClearSearchHistory = { viewModel.clearSearchHistory() },
                         onSelectContent = { nativeContentStack.add(it) },
                         canAutoFocusSearch = !isSidebarOpen && !hasAnyOverlay,
+                        isOverlayCovered = hasAnyOverlay,
                         onRequestOpenSidebar = openSidebar,
                         modifier = Modifier.padding(start = contentStartInset, end = 20.dp, top = tvSafeVertical),
                     )
@@ -449,7 +450,7 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         onDeleteNativeSource = { viewModel.deleteNativeSource(it) },
                         onProbeAddon = { source -> viewModel.probeAddonSource(source) },
                         onOpenWebsites = { navigateTo(StreamFlowDestination.LIBRARY) },
-                        onRefreshCatalog = { viewModel.refreshNativeCatalog() },
+                        onRefreshCatalog = { viewModel.refreshAllSources() },
                         modifier = Modifier.padding(start = contentStartInset, end = 20.dp, top = tvSafeVertical),
                     )
                 }
@@ -1085,11 +1086,12 @@ private fun TvFloatingSidebar(
                 .width(sidebarWidth)
                 .wrapContentHeight()
                 .clip(sidebarShape)
-                // Apple TV floating matte dark glass drawer (matches reference 1.jpg)
-                .background(if (isOpen) Color(0xFF1C1C20).copy(alpha = 0.95f) else Color(0xFF0A0A0D).copy(alpha = 0.52f))
+                // Apple TV floating matte dark glass drawer — higher opacity when collapsed so
+                // scrolled posters/titles never wash out the navigation icons.
+                .background(if (isOpen) Color(0xFF141418).copy(alpha = 0.96f) else Color(0xFF050507).copy(alpha = 0.80f))
                 .border(
                     width = 1.dp,
-                    color = Color.White.copy(alpha = if (isOpen) 0.14f else 0.07f),
+                    color = Color.White.copy(alpha = if (isOpen) 0.14f else 0.12f),
                     shape = sidebarShape,
                 )
                 .focusProperties { canFocus = false }

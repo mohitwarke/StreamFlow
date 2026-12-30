@@ -44,29 +44,63 @@ private val AmoledBlackPalette = StreamFlowPalette(
     dangerSurface = Color(0xFF3A1214),
 )
 
-private val DarkSlatePalette = StreamFlowPalette(
-    background = Color(0xFF0B0B0F),
-    surface = Color(0xFF16161B),
-    surfaceVariant = Color(0xFF24242B),
+private val AppleTvCharcoalPalette = StreamFlowPalette(
+    background = Color(0xFF111114),
+    surface = Color(0xFF1C1C22),
+    surfaceVariant = Color(0xFF282830),
     primary = Color(0xFF0A84FF),
     onPrimary = Color(0xFFFFFFFF),
     onBackground = Color(0xFFFFFFFF),
-    onSurface = Color(0xFFE5E5EA),
-    muted = Color(0xFF98989F),
+    onSurface = Color(0xFFEBEBF0),
+    muted = Color(0xFF9898A0),
     focusBorder = Color(0xFFFFFFFF),
-    cardBorder = Color(0xFF33333A),
+    cardBorder = Color(0xFF34343D),
+    favoriteGold = Color(0xFFFFD60A),
+    danger = Color(0xFFFF453A),
+    dangerSurface = Color(0xFF3A1214),
+)
+
+private val DarkSlatePalette = StreamFlowPalette(
+    background = Color(0xFF0C1118),
+    surface = Color(0xFF141C27),
+    surfaceVariant = Color(0xFF202B3A),
+    primary = Color(0xFF0A84FF),
+    onPrimary = Color(0xFFFFFFFF),
+    onBackground = Color(0xFFFFFFFF),
+    onSurface = Color(0xFFE5E9F0),
+    muted = Color(0xFF939EAE),
+    focusBorder = Color(0xFFFFFFFF),
+    cardBorder = Color(0xFF2A3648),
+    favoriteGold = Color(0xFFFFD60A),
+    danger = Color(0xFFFF453A),
+    dangerSurface = Color(0xFF3A1214),
+)
+
+private val WarmObsidianPalette = StreamFlowPalette(
+    background = Color(0xFF120E0D),
+    surface = Color(0xFF1E1816),
+    surfaceVariant = Color(0xFF2A2220),
+    primary = Color(0xFF0A84FF),
+    onPrimary = Color(0xFFFFFFFF),
+    onBackground = Color(0xFFFFFFFF),
+    onSurface = Color(0xFFEDE6E4),
+    muted = Color(0xFFA09591),
+    focusBorder = Color(0xFFFFFFFF),
+    cardBorder = Color(0xFF382E2B),
     favoriteGold = Color(0xFFFFD60A),
     danger = Color(0xFFFF453A),
     dangerSurface = Color(0xFF3A1214),
 )
 
 object StreamFlowColors {
-    private var activePalette by mutableStateOf(AmoledBlackPalette)
+    private var activePalette by mutableStateOf(AppleTvCharcoalPalette)
 
     fun apply(mode: AppThemeMode) {
         activePalette = when (mode) {
             AppThemeMode.AMOLED_BLACK -> AmoledBlackPalette
+            AppThemeMode.APPLE_TV_CHARCOAL -> AppleTvCharcoalPalette
             AppThemeMode.DARK_SLATE -> DarkSlatePalette
+            AppThemeMode.WARM_OBSIDIAN -> WarmObsidianPalette
         }
     }
 
@@ -88,7 +122,7 @@ object StreamFlowColors {
 @Composable
 fun StreamFlowTheme(
     formFactor: DeviceFormFactor,
-    themeMode: AppThemeMode = AppThemeMode.AMOLED_BLACK,
+    themeMode: AppThemeMode = AppThemeMode.APPLE_TV_CHARCOAL,
     content: @Composable () -> Unit,
 ) {
     StreamFlowColors.apply(themeMode)

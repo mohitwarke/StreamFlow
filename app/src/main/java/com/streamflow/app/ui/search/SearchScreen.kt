@@ -46,7 +46,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -72,6 +71,7 @@ import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.discover.DiscoverFilterPill
 import com.streamflow.app.ui.discover.NativePosterCard
 import com.streamflow.app.ui.discover.SearchSuggestionsPanel
+import com.streamflow.app.ui.discover.isCarouselItemFullyVisibleLeft
 import com.streamflow.app.ui.discover.stepCarouselFocus
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
@@ -111,6 +111,7 @@ fun SearchScreen(
     onSelectContent: (StreamContent) -> Unit,
     modifier: Modifier = Modifier,
     canAutoFocusSearch: Boolean = true,
+    isOverlayCovered: Boolean = false,
     onRequestOpenSidebar: (() -> Unit)? = null,
 ) {
     val formFactor = LocalDeviceFormFactor.current
@@ -126,6 +127,10 @@ fun SearchScreen(
     val suggestionListState = rememberLazyListState()
     val historyListState = rememberLazyListState()
     val historyRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val posterFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    var lastOpenedContentId by rememberSaveable { mutableStateOf<String?>(null) }
+    var wasOverlayCovered by remember { mutableStateOf(false) }
+    var hasDoneInitialFocus by rememberSaveable { mutableStateOf(false) }
     val rowScope = rememberCoroutineScope()
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
@@ -137,8 +142,25 @@ fun SearchScreen(
     val posterHeightPx = with(density) { (posterWidth * 1.5f).roundToPx() }
     val cols = if (isTv) 6 else 3
 
-    LaunchedEffect(canAutoFocusSearch, isTv) {
-        if (!canAutoFocusSearch) return@LaunchedEffect
+    LaunchedEffect(canAutoFocusSearch, isTv, isOverlayCovered) {
+        if (isOverlayCovered) {
+            wasOverlayCovered = true
+            return@LaunchedEffect
+        }
+        if (wasOverlayCovered) {
+            wasOverlayCovered = false
+            if (isTv) {
+                val restoreId = lastOpenedContentId
+                val target = restoreId?.let { posterFocusRequesters[it] } ?: firstFilterFocus
+                repeat(6) {
+                    if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
+                    delay(36L)
+                }
+            }
+            return@LaunchedEffect
+        }
+        if (!canAutoFocusSearch || hasDoneInitialFocus) return@LaunchedEffect
+        hasDoneInitialFocus = true
         delay(80L)
         if (isTv) {
             runCatching { firstFilterFocus.requestFocus() }
@@ -319,8 +341,7 @@ fun SearchScreen(
         item(key = "search-filters") {
             LazyRow(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRestorer(),
+                    .fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(horizontal = if (isTv) 10.dp else 4.dp, vertical = 6.dp),
             ) {
@@ -385,8 +406,7 @@ fun SearchScreen(
                     LazyRow(
                         state = suggestionListState,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRestorer(),
+                            .fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(horizontal = if (isTv) 10.dp else 4.dp, vertical = 4.dp),
                     ) {
@@ -413,14 +433,7 @@ fun SearchScreen(
                                                     false
                                                 }
                                             }
-                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                                if (idx < QuickSearchSuggestions.lastIndex) {
-                                                    stepCarouselFocus(rowScope, suggestionListState, idx + 1) {
-                                                        suggestionRequesters[it]
-                                                    }
-                                                }
-                                                true
-                                            }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> idx >= QuickSearchSuggestions.lastIndex
                                             else -> false
                                         }
                                     },
@@ -445,19 +458,33 @@ fun SearchScreen(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Text(
-                            text = "Clear All",
-                            color = Color.White.copy(alpha = 0.72f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.tvClickable(onClick = onClearSearchHistory),
-                        )
+                        if (isTv) {
+                            DiscoverFilterPill(
+                                label = "Clear All",
+                                selected = false,
+                                onClick = onClearSearchHistory,
+                                modifier = Modifier.onPreviewKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (ev.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                        else -> false
+                                    }
+                                },
+                            )
+                        } else {
+                            Text(
+                                text = "Clear All",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.tvClickable(onClick = onClearSearchHistory),
+                            )
+                        }
                     }
                     LazyRow(
                         state = historyListState,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRestorer(),
+                            .fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(horizontal = if (isTv) 10.dp else 4.dp, vertical = 4.dp),
                     ) {
@@ -482,20 +509,18 @@ fun SearchScreen(
                                                     false
                                                 }
                                             }
-                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                                if (idx < searchHistory.lastIndex) {
-                                                    stepCarouselFocus(rowScope, historyListState, idx + 1) {
-                                                        historyRequesters.getOrPut(searchHistory[it]) { FocusRequester() }
-                                                    }
-                                                }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> idx >= searchHistory.lastIndex
+                                            KeyEvent.KEYCODE_DEL,
+                                            KeyEvent.KEYCODE_MENU -> {
+                                                // Allow removing an individual history item on TV without an inner focus stop.
+                                                onRemoveSearchQuery(past)
                                                 true
                                             }
                                             else -> false
                                         }
                                     }
                                     .tvFocusEffect(focused = chipFocused, cornerRadius = 17.dp, focusedScale = 1.04f, ringWidth = 0.dp)
-                                    .clip(RoundedCornerShape(17.dp))
-                                    .background(if (chipFocused) Color.White else Color(0xFF0E0E12).copy(alpha = 0.68f))
+                                    .background(if (chipFocused) Color.White else Color(0xFF0E0E12).copy(alpha = 0.68f), RoundedCornerShape(17.dp))
                                     .border(
                                         width = 1.dp,
                                         color = if (chipFocused) Color.Transparent else Color.White.copy(alpha = 0.14f),
@@ -528,7 +553,7 @@ fun SearchScreen(
                                     tint = if (chipFocused) Color.Black.copy(alpha = 0.6f) else StreamFlowColors.Muted,
                                     modifier = Modifier
                                         .size(13.dp)
-                                        .tvClickable { onRemoveSearchQuery(past) },
+                                        .then(if (!isTv) Modifier.tvClickable { onRemoveSearchQuery(past) } else Modifier),
                                 )
                             }
                         }
@@ -571,22 +596,52 @@ fun SearchScreen(
                 items = rows,
                 key = { rowIdx, _ -> "search-row-$rowIdx" },
                 contentType = { _, _ -> "poster-grid-row" },
-            ) { _, rowItems ->
+            ) { rowIdx, rowItems ->
+                val rowRequesters = remember(rowIdx, rowItems.size) { List(rowItems.size) { FocusRequester() } }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = if (isTv) 6.dp else 2.dp, vertical = 4.dp),
+                        .padding(horizontal = if (isTv) 10.dp else 2.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
                 ) {
-                    rowItems.forEach { content ->
+                    rowItems.forEachIndexed { colIdx, content ->
+                        val cardReq = posterFocusRequesters.getOrPut(content.id) { rowRequesters[colIdx] }
                         NativePosterCard(
                             content = content,
                             posterWidth = null,
                             posterWidthPx = posterWidthPx,
                             posterHeightPx = posterHeightPx,
                             rankNumber = null,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(cardReq)
+                                .onPreviewKeyEvent { ev ->
+                                    if (!isTv || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (ev.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            if (colIdx > 0) {
+                                                val prevId = rowItems[colIdx - 1].id
+                                                val prevReq = posterFocusRequesters[prevId] ?: rowRequesters[colIdx - 1]
+                                                runCatching { prevReq.requestFocus() }
+                                                true
+                                            } else {
+                                                // Only column 0 opens the left sidebar
+                                                false
+                                            }
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            if (colIdx < rowItems.lastIndex) {
+                                                val nextId = rowItems[colIdx + 1].id
+                                                val nextReq = posterFocusRequesters[nextId] ?: rowRequesters[colIdx + 1]
+                                                runCatching { nextReq.requestFocus() }
+                                            }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                },
                             onClick = {
+                                lastOpenedContentId = content.id
                                 if (query.isNotBlank()) onSaveSearchQuery(query)
                                 onSelectContent(content)
                             },

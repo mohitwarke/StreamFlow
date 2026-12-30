@@ -393,6 +393,7 @@ class MovieBoxScraper(private val http: ScraperHttp) : NativeScraper {
     // ---- main ----------------------------------------------------------------------------------
 
     override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
+        if (!Regex("^\\d+$").matches(req.tmdbId)) return emptyList()
         val type = if (req.isMovie) "movie" else "tv"
         val cacheKey = "$type:${req.tmdbId}:${req.season}:${req.episode}"
         resultCache[cacheKey]?.let { if (System.currentTimeMillis() - it.first < 600_000) return it.second }

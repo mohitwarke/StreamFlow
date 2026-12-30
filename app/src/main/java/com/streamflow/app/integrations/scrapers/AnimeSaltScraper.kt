@@ -27,35 +27,42 @@ class AnimeSaltScraper(private val http: ScraperHttp) : NativeScraper {
         val raw = http.tmdbDetails(if (req.isMovie) "movie" else "tv", req.tmdbId) ?: return emptyList()
         val title = (if (req.isMovie) raw.str("title") else raw.str("name")) ?: raw.str("original_title") ?: raw.str("original_name") ?: ""
         if (title.isBlank()) return emptyList()
-        // The catalogue is anime (+ a few cartoons): skip everything ARM does not know as anime.
-        if (!http.isAnimeTmdb(req.tmdbId, req.isMovie)) return emptyList()
+        // Anime-only gating is handled once by the NativeScrapers adapter before scheduling.
         val titles = listOfNotNull(title, raw.str("original_title"), raw.str("original_name"))
             .map { normTitle(it) }.filter { it.isNotEmpty() }.distinct()
-        val base = domains.candidates("animesalt", "https://animesalt.cx").firstOrNull() ?: return emptyList()
+        val bases = domains.candidates("animesalt", "https://animesalt.cx").take(2)
+        for (base in bases) {
+            val card = findCard(base, title, titles, req.isMovie) ?: run {
+                domains.markDead(base)
+                continue
+            }
+            val watchUrl = if (req.isMovie) card.url else episodeUrl(base, card.url, req) ?: continue
 
-        val card = findCard(base, title, titles, req.isMovie) ?: return emptyList()
-        val watchUrl = if (req.isMovie) card.url else episodeUrl(base, card.url, req) ?: return emptyList()
+            val page = http.fetch(watchUrl, pageHeaders(base), timeoutMs = 7_000, maxBytes = 2 * 1024 * 1024)?.takeIf { it.ok }
+                ?: run {
+                    domains.markDead(base)
+                    continue
+                }
+            val hash = RAVOK_RX.find(page.text)?.groupValues?.get(1) ?: continue
 
-        val page = http.fetch(watchUrl, pageHeaders(base), timeoutMs = 7_000, maxBytes = 2 * 1024 * 1024)?.takeIf { it.ok }
-            ?: return emptyList()
-        val hash = RAVOK_RX.find(page.text)?.groupValues?.get(1) ?: return emptyList()
-
-        val hlsHeaders = mapOf("Referer" to "$base/", "User-Agent" to UA)
-        val stream = resolveRavok(base, hash, hlsHeaders) ?: return emptyList()
-        val ep = if (req.isMovie) "" else " S%02dE%02d".format(req.season, req.episode)
-        val quality = qualityLabel(stream.height)
-        return listOf(
-            ScraperResult(
-                name = "AnimeSalt · HLS · $quality",
-                title = title + ep,
-                language = stream.language,
-                url = stream.url,
-                quality = quality,
-                provider = "AnimeSalt",
-                type = "hls",
-                headers = hlsHeaders
+            val hlsHeaders = mapOf("Referer" to "$base/", "User-Agent" to UA)
+            val stream = resolveRavok(base, hash, hlsHeaders) ?: continue
+            val ep = if (req.isMovie) "" else " S%02dE%02d".format(req.season, req.episode)
+            val quality = qualityLabel(stream.height)
+            return listOf(
+                ScraperResult(
+                    name = "AnimeSalt · HLS · $quality",
+                    title = title + ep,
+                    language = stream.language,
+                    url = stream.url,
+                    quality = quality,
+                    provider = "AnimeSalt",
+                    type = "hls",
+                    headers = hlsHeaders
+                )
             )
-        )
+        }
+        return emptyList()
     }
 
     // ---- search ---------------------------------------------------------------------------------------------
@@ -175,8 +182,8 @@ class AnimeSaltScraper(private val http: ScraperHttp) : NativeScraper {
             val mh = HashMap(hlsHeaders)
             if (cookie != null) mh["Cookie"] = cookie
             val master = http.fetch(source, mh, timeoutMs = 6_000, maxBytes = 512 * 1024) ?: return null
-            if (master.code == 403 && attempt == 0) { // the token is sometimes refused on a brand-new session: ask again
-                delay(700)
+            if (master.code == 403 && attempt == 0) { // token sometimes refused on a brand-new session: retry quickly
+                delay(180)
                 continue
             }
             if (!master.ok || !master.text.trimStart().startsWith("#EXTM3U")) return null
@@ -184,7 +191,7 @@ class AnimeSaltScraper(private val http: ScraperHttp) : NativeScraper {
             val info = http.probeHls(source, hlsHeaders, timeoutMs = 6_000)
             if (info != null && !info.playable) {
                 if (attempt == 0) {
-                    delay(700)
+                    delay(180)
                     continue
                 }
                 return null

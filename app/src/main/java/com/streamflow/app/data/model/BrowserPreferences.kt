@@ -6,8 +6,10 @@ enum class UserAgentMode(val label: String, val description: String) {
 }
 
 enum class AppThemeMode(val label: String, val description: String) {
-    AMOLED_BLACK("AMOLED Black (Default)", "Pure #000000 black background for high contrast and OLED/TV screens"),
-    DARK_SLATE("Dark Slate", "Deep navy-slate dark theme"),
+    AMOLED_BLACK("Pure Black (OLED)", "Pure #000000 black background for OLED contrast"),
+    APPLE_TV_CHARCOAL("Charcoal (Default)", "Static #111114 deep cinema graphite background"),
+    DARK_SLATE("Deep Slate", "Deep #0C1118 navy-slate dark background"),
+    WARM_OBSIDIAN("Warm Obsidian", "Warm #120E0D theater charcoal background"),
 }
 
 enum class WebsiteRenderMode(val label: String, val description: String) {
@@ -62,7 +64,7 @@ data class BrowserPreferences(
     val lowRenderMode: Boolean = false,
     val screenTransitions: Boolean = true,
     val sidebarHintShown: Boolean = false,
-    val themeMode: AppThemeMode = AppThemeMode.AMOLED_BLACK,
+    val themeMode: AppThemeMode = AppThemeMode.APPLE_TV_CHARCOAL,
     val defaultVideoQuality: DefaultVideoQuality = DefaultVideoQuality.AUTO,
     val preferredAudioLanguage: PreferredAudioLanguage = PreferredAudioLanguage.AUTO,
     val preferredSubtitleLanguage: PreferredSubtitleLanguage = PreferredSubtitleLanguage.OFF,

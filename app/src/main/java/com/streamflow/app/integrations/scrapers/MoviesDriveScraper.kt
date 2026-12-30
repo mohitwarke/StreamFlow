@@ -29,56 +29,76 @@ class MoviesDriveScraper(private val http: ScraperHttp) : NativeScraper {
         if (!Regex("^\\d+$").matches(req.tmdbId)) return emptyList()
         val brief = http.tmdbBrief(if (req.isMovie) "movie" else "tv", req.tmdbId)
         if (brief.title.isBlank()) return emptyList()
-        val base = domains.candidates("moviesdrive", "https://new7.moviesdrive.cyou").firstOrNull() ?: return emptyList()
-
-        val posts = ArrayList<String>()
-        if (req.isMovie) {
-            if (Regex("^tt\\d+$").matches(brief.imdbId)) {
-                val hits = search(base, brief.imdbId) ?: run { domains.markDead(base); return emptyList() }
-                pickMovie(hits, brief)?.let { posts += it }
-            }
-            if (posts.isEmpty()) {
-                val hits = search(base, brief.title) ?: run { domains.markDead(base); return emptyList() }
-                pickMovie(hits, brief)?.let { posts += it }
-            }
-        } else {
-            val hits = search(base, brief.title) ?: run { domains.markDead(base); return emptyList() }
-            for (h in hits) {
-                if (posts.size >= 2) break
-                if (h.imdb.isNotEmpty() && brief.imdbId.isNotEmpty() && !h.imdb.equals(brief.imdbId, true)) continue
-                if (!postOk(h.title, brief.title, brief.year, false)) continue
-                if (!seasonOk(h.title, req.season)) continue
-                posts += h.permalink
-            }
-        }
-        if (posts.isEmpty()) return emptyList()
-
-        var rels: List<Rel> = emptyList()
-        for (permalink in posts) {
-            val url = if (permalink.startsWith("http")) permalink else base + (if (permalink.startsWith("/")) permalink else "/$permalink")
-            val html = http.fetch(url, HTML_HEADERS, timeoutMs = 8_000, maxBytes = 4 * 1024 * 1024)?.takeIf { it.ok }?.text ?: continue
-            rels = if (req.isMovie) movieReleases(html, base) else episodeReleases(html, req, base)
-            if (rels.isNotEmpty()) break
-        }
-        if (rels.isEmpty()) return emptyList()
-
-        val chosen = rels.sortedBy { qualityRank(it.quality) }.take(MAX_RELEASES)
-        val cands = ArrayList<HubCand>()
-        parallelUntil<Rel, List<HubCand>>(chosen, timeoutMs = 16_000) { rel ->
-            rel.resolve()
-                .filter { l ->
-                    // Pixel / cryptonewz buttons are ad interstitials, not files.
-                    l.server != "PixelDrain" &&
-                        !Regex("cryptonewz|pixel\\.hubcloud|pixeldrain", RegexOption.IGNORE_CASE).containsMatchIn(l.url)
+        val bases = domains.candidates("moviesdrive", "https://new7.moviesdrive.cyou").take(2)
+        for (base in bases) {
+            val posts = ArrayList<String>()
+            var searchReachable = true
+            if (req.isMovie) {
+                if (Regex("^tt\\d+$").matches(brief.imdbId)) {
+                    val hits = search(base, brief.imdbId)
+                    if (hits == null) {
+                        searchReachable = false
+                    } else {
+                        pickMovie(hits, brief)?.let { posts += it }
+                    }
                 }
-                .map { l ->
-                    val link = HubLink(encodePath(l.url), l.server, l.size, l.file, l.headers)
-                    val q = rel.quality.takeIf { it > 0 } ?: qualityNumber(l.file.orEmpty())
-                    HubCand(link, l.file ?: rel.title, q, l.size ?: rel.size, rel.title)
+                if (searchReachable && posts.isEmpty()) {
+                    val hits = search(base, brief.title)
+                    if (hits == null) {
+                        searchReachable = false
+                    } else {
+                        pickMovie(hits, brief)?.let { posts += it }
+                    }
                 }
-                .takeIf { it.isNotEmpty() }
-        }.forEach { cands += it }
-        return http.verifyAndMap(cands, "MoviesDrive", timeoutMs = 10_000).map { tidy(it) }
+            } else {
+                val hits = search(base, brief.title)
+                if (hits == null) {
+                    searchReachable = false
+                } else {
+                    for (h in hits) {
+                        if (posts.size >= 2) break
+                        if (h.imdb.isNotEmpty() && brief.imdbId.isNotEmpty() && !h.imdb.equals(brief.imdbId, true)) continue
+                        if (!postOk(h.title, brief.title, brief.year, false)) continue
+                        if (!seasonOk(h.title, req.season)) continue
+                        posts += h.permalink
+                    }
+                }
+            }
+            if (!searchReachable) {
+                domains.markDead(base)
+                continue
+            }
+            if (posts.isEmpty()) continue
+
+            var rels: List<Rel> = emptyList()
+            for (permalink in posts) {
+                val url = if (permalink.startsWith("http")) permalink else base + (if (permalink.startsWith("/")) permalink else "/$permalink")
+                val html = http.fetch(url, HTML_HEADERS, timeoutMs = 8_000, maxBytes = 4 * 1024 * 1024)?.takeIf { it.ok }?.text ?: continue
+                rels = if (req.isMovie) movieReleases(html, base) else episodeReleases(html, req, base)
+                if (rels.isNotEmpty()) break
+            }
+            if (rels.isEmpty()) continue
+
+            val chosen = rels.sortedBy { qualityRank(it.quality) }.take(MAX_RELEASES)
+            val cands = ArrayList<HubCand>()
+            parallelUntil<Rel, List<HubCand>>(chosen, timeoutMs = 16_000) { rel ->
+                rel.resolve()
+                    .filter { l ->
+                        // Pixel / cryptonewz buttons are ad interstitials, not files.
+                        l.server != "PixelDrain" &&
+                            !Regex("cryptonewz|pixel\\.hubcloud|pixeldrain", RegexOption.IGNORE_CASE).containsMatchIn(l.url)
+                    }
+                    .map { l ->
+                        val link = HubLink(encodePath(l.url), l.server, l.size, l.file, l.headers)
+                        val q = rel.quality.takeIf { it > 0 } ?: qualityNumber(l.file.orEmpty())
+                        HubCand(link, l.file ?: rel.title, q, l.size ?: rel.size, rel.title)
+                    }
+                    .takeIf { it.isNotEmpty() }
+            }.forEach { cands += it }
+            val mapped = http.verifyAndMap(cands, "MoviesDrive", timeoutMs = 10_000).map { tidy(it) }
+            if (mapped.isNotEmpty()) return mapped
+        }
+        return emptyList()
     }
 
     // ---- search ---------------------------------------------------------------------------------------------

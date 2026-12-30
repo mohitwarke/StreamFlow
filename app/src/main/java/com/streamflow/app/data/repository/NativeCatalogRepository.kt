@@ -8,6 +8,7 @@ import com.streamflow.app.core.database.NativeSourceEntity
 import com.streamflow.app.core.database.WatchlistDao
 import com.streamflow.app.core.database.toStreamContent
 import com.streamflow.app.core.database.toWatchlistEntity
+import com.streamflow.app.integrations.addons.AddonHttpException
 import com.streamflow.app.integrations.addons.AddonJsonParser
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
 import com.streamflow.app.integrations.addons.StremioAddonClient
@@ -31,22 +32,34 @@ import com.streamflow.app.integrations.providers.TmdbCatalogClient
 import com.streamflow.app.integrations.providers.TmdbContentDetails
 import com.streamflow.app.integrations.providers.TmdbEpisodeDetails
 import com.streamflow.app.playback.PlaybackCompatibilityChecker
+import com.streamflow.app.playback.ProviderOutcome
 import com.streamflow.app.playback.SourceResolutionUpdate
 import com.streamflow.app.playback.SourceResolver
 import com.streamflow.app.playback.StreamCandidateProvider
 import com.streamflow.app.playback.StreamFormat
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.transformWhile
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.io.IOException
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class NativeSourceInfo(
@@ -120,6 +133,8 @@ interface NativeCatalogRepository {
     suspend fun addAddonSource(name: String, rawManifestUrl: String): Result<NativeSourceInfo> =
         Result.failure(UnsupportedOperationException("Addons not supported"))
     suspend fun deleteNativeSource(id: String)
+    fun evictResolutionCacheFor(content: StreamContent, season: Int = 1, episode: Int = 1) {}
+    fun clearResolutionCache() {}
 }
 
 class LocalNativeCatalogRepository(
@@ -129,11 +144,177 @@ class LocalNativeCatalogRepository(
     private val addonClient: StremioAddonClient = StremioAddonClient(),
     private val nativeScrapers: NativeScrapers = NativeScrapers(),
     private val pluginManager: PluginManager? = null,
+    private val scraperConcurrency: Int = LocalNativeCatalogRepository.SCRAPER_CONCURRENCY,
+    private val pluginConcurrency: Int = SourceResolver.DEFAULT_MAX_PLUGIN_CONCURRENCY,
     private val sourceResolver: SourceResolver = SourceResolver(
-        maxConcurrency = LocalNativeCatalogRepository.SCRAPER_CONCURRENCY,
+        maxConcurrency = scraperConcurrency,
+        maxPluginConcurrency = pluginConcurrency,
     ),
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) : NativeCatalogRepository {
+
+    private data class CachedResolution(
+        val update: SourceResolutionUpdate,
+        val expiresAtMs: Long,
+    )
+
+    /**
+     * Persistent per-resolution session. Provider work runs in [resolutionScope] independently of UI
+     * collectors: leaving Details for the player can drop the collector for longer than a timeout and
+     * reattaching later still receives the latest snapshot while only unfinished providers continue.
+     */
+    private class ResolutionSession {
+        val flow = MutableSharedFlow<SourceResolutionUpdate>(
+            replay = 1,
+            extraBufferCapacity = 32,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+        private val lock = Any()
+        private var job: Job? = null
+        private var cancelled = false
+        private val terminalSent = AtomicBoolean(false)
+
+        fun attach(job: Job) {
+            val shouldCancel = synchronized(lock) {
+                if (cancelled) true else {
+                    this.job = job
+                    false
+                }
+            }
+            if (shouldCancel) job.cancel()
+        }
+
+        fun isCancelled(): Boolean = synchronized(lock) { cancelled }
+
+        /** Emits the single terminal snapshot; returns false if another terminal already won. */
+        fun emitTerminalUpdate(update: SourceResolutionUpdate): Boolean {
+            if (!terminalSent.compareAndSet(false, true)) return false
+            flow.tryEmit(update)
+            return true
+        }
+
+        fun emitTerminal() {
+            val last = flow.replayCache.lastOrNull() ?: SourceResolutionUpdate()
+            emitTerminalUpdate(
+                last.copy(
+                    completedSources = last.totalSources,
+                    isSearching = false,
+                ),
+            )
+        }
+
+        fun cancelAndTerminate() {
+            val running = synchronized(lock) {
+                cancelled = true
+                job
+            }
+            running?.cancel()
+            emitTerminal()
+        }
+    }
+
+    private val resolutionCacheLock = Any()
+    private val resolutionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightResolutions = ConcurrentHashMap<String, ResolutionSession>()
+    private val resolutionCache = object : LinkedHashMap<String, CachedResolution>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedResolution>?): Boolean =
+            size > MAX_RESOLUTION_CACHE_ENTRIES
+    }
+
+    private fun getCachedResolution(cacheKey: String): SourceResolutionUpdate? = synchronized(resolutionCacheLock) {
+        val entry = resolutionCache[cacheKey]
+        if (entry != null && clock() < entry.expiresAtMs) entry.update else {
+            if (entry != null) resolutionCache.remove(cacheKey)
+            null
+        }
+    }
+
+    private fun cacheResolutionLocked(cacheKey: String, update: SourceResolutionUpdate) {
+        val hasDebridLink = update.candidates.any {
+            it.sourceName.contains("RD", ignoreCase = true) ||
+                it.sourceName.contains("Torrentio", ignoreCase = true)
+        }
+        val ttl = when {
+            update.candidates.isEmpty() -> EMPTY_RESOLUTION_CACHE_TTL_MS
+            hasDebridLink -> DEBRID_RESOLUTION_CACHE_TTL_MS
+            else -> RESOLUTION_CACHE_TTL_MS
+        }
+        resolutionCache[cacheKey] = CachedResolution(
+            update = update,
+            expiresAtMs = clock() + ttl,
+        )
+    }
+
+    private fun cancelSessions(matches: (String) -> Boolean) {
+        val keys = inFlightResolutions.keys.filter(matches)
+        for (key in keys) {
+            inFlightResolutions.remove(key)?.cancelAndTerminate()
+        }
+    }
+
+    private fun resolutionCacheKey(
+        content: StreamContent,
+        sources: List<NativeSourceInfo>,
+        season: Int,
+        episode: Int,
+        disabledScraperIds: Set<String>,
+        debridConfig: DebridConfig,
+        enabledPluginIds: Set<String>,
+    ): String {
+        val directPart = content.streamUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val stableId = when {
+            directPart != null -> "direct:${content.sourceId}:${directPart.hashCode()}"
+            content.tmdbId != null && content.tmdbId > 0 -> "tmdb:${content.tmdbId}"
+            !content.imdbId.isNullOrBlank() -> "imdb:${content.imdbId.trim().lowercase()}"
+            else -> "title:${content.sourceId}:${content.title.trim().lowercase()}:${content.releaseYear ?: 0}"
+        }
+        val pluginVersions = pluginManager?.state?.value?.plugins
+            ?.filter { it.id in enabledPluginIds }
+            ?.sortedBy { it.id }
+            ?.joinToString(",") { "${it.id}@${it.version}" }
+            ?: enabledPluginIds.sorted().joinToString(",")
+        val configSig = buildString {
+            append(disabledScraperIds.sorted().joinToString(","))
+            append('|')
+            append(debridConfig.preferredProviderId)
+            append(':')
+            append(debridConfig.apiKeys.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value.hashCode()}" })
+            append('|')
+            append(pluginVersions)
+            append('|')
+            append(sources.filter { it.isAddon }.map { it.playlistUrl }.sorted().joinToString(","))
+        }.hashCode()
+        return "$stableId|${content.contentType.name}|s$season|e$episode|cfg:$configSig"
+    }
+
+    private fun contentIdentityPrefix(content: StreamContent, season: Int, episode: Int): String {
+        val directPart = content.streamUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val stableId = when {
+            directPart != null -> "direct:${content.sourceId}:${directPart.hashCode()}"
+            content.tmdbId != null && content.tmdbId > 0 -> "tmdb:${content.tmdbId}"
+            !content.imdbId.isNullOrBlank() -> "imdb:${content.imdbId.trim().lowercase()}"
+            else -> "title:${content.sourceId}:${content.title.trim().lowercase()}:${content.releaseYear ?: 0}"
+        }
+        return "$stableId|${content.contentType.name}|s$season|e$episode|"
+    }
+
+    override fun evictResolutionCacheFor(content: StreamContent, season: Int, episode: Int) {
+        val prefix = contentIdentityPrefix(content, season, episode)
+        // Keep cache eviction and session cancellation atomic with terminal cache inserts so a
+        // finishing session cannot re-populate stale entries after an eviction.
+        synchronized(resolutionCacheLock) {
+            resolutionCache.entries.removeIf { it.key.startsWith(prefix) }
+            cancelSessions { it.startsWith(prefix) }
+        }
+    }
+
+    override fun clearResolutionCache() {
+        addonClient.clearManifestCache()
+        synchronized(resolutionCacheLock) {
+            resolutionCache.clear()
+            cancelSessions { true }
+        }
+    }
 
     @Volatile
     private var latestTmdbApiKey: String = BuildConfig.TMDB_API_KEY
@@ -280,6 +461,96 @@ class LocalNativeCatalogRepository(
         debridConfig: DebridConfig,
         enabledPluginIds: Set<String>,
     ): Flow<SourceResolutionUpdate> {
+        val cacheKey = resolutionCacheKey(
+            content = content,
+            sources = sources,
+            season = season,
+            episode = episode,
+            disabledScraperIds = disabledScraperIds,
+            debridConfig = debridConfig,
+            enabledPluginIds = enabledPluginIds,
+        )
+        getCachedResolution(cacheKey)?.let { cached ->
+            return flowOf(cached)
+        }
+
+        val session: ResolutionSession = inFlightResolutions[cacheKey] ?: run {
+            val created = ResolutionSession()
+            val winner = inFlightResolutions.putIfAbsent(cacheKey, created)
+            if (winner != null) {
+                winner
+            } else {
+                // A session may have completed between the cache check and reserving this key.
+                getCachedResolution(cacheKey)?.let { cached ->
+                    inFlightResolutions.remove(cacheKey, created)
+                    return flowOf(cached)
+                }
+
+                val providers = buildResolutionProviders(
+                    content = content,
+                    sources = sources,
+                    season = season,
+                    episode = episode,
+                    disabledScraperIds = disabledScraperIds,
+                    debridConfig = debridConfig,
+                    enabledPluginIds = enabledPluginIds,
+                )
+
+                fun finish(update: SourceResolutionUpdate) {
+                    val active = synchronized(resolutionCacheLock) {
+                        if (created.isCancelled()) {
+                            false
+                        } else {
+                            cacheResolutionLocked(cacheKey, update)
+                            inFlightResolutions.remove(cacheKey, created)
+                            true
+                        }
+                    }
+                    if (active) created.emitTerminalUpdate(update)
+                }
+
+                val job = resolutionScope.launch {
+                    try {
+                        sourceResolver.resolve(providers).collect { update ->
+                            if (!update.isSearching) {
+                                finish(update)
+                            } else if (!created.isCancelled()) {
+                                created.flow.emit(update)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        inFlightResolutions.remove(cacheKey, created)
+                        created.emitTerminal()
+                        throw e
+                    } catch (_: Exception) {
+                        val last = created.flow.replayCache.lastOrNull()
+                        val fallback = (last ?: SourceResolutionUpdate()).copy(
+                            completedSources = last?.totalSources ?: 0,
+                            isSearching = false,
+                        )
+                        finish(fallback)
+                    }
+                }
+                created.attach(job)
+                created
+            }
+        }
+
+        return session.flow.transformWhile { update ->
+            emit(update)
+            update.isSearching
+        }
+    }
+
+    private fun buildResolutionProviders(
+        content: StreamContent,
+        sources: List<NativeSourceInfo>,
+        season: Int,
+        episode: Int,
+        disabledScraperIds: Set<String>,
+        debridConfig: DebridConfig,
+        enabledPluginIds: Set<String>,
+    ): List<StreamCandidateProvider> {
         val providers = mutableListOf<StreamCandidateProvider>()
 
         val directUrl = content.streamUrl?.trim()?.takeIf { it.isNotEmpty() }
@@ -290,6 +561,7 @@ class LocalNativeCatalogRepository(
                     override val providerId: String = content.sourceId
                     override val displayName: String = content.sourceName
                     override val budgetMs: Long = 1_500L
+                    override val isPriority: Boolean = true
                     override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> = listOf(
                         ResolvedStreamCandidate(
                             id = "direct-${content.id}",
@@ -319,10 +591,19 @@ class LocalNativeCatalogRepository(
                     override val providerId: String = source.id
                     override val displayName: String = source.name
                     override val budgetMs: Long = 8_000L
-                    override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> {
-                        val manifest = addonClient.fetchManifest(source.playlistUrl).getOrNull()
-                            ?: return emptyList()
-                        return addonClient.fetchStreams(manifest, content, season, episode)
+                    override val supportsRetry: Boolean = true
+                    override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> =
+                        (fetchOutcome() as? ProviderOutcome.Success)?.candidates.orEmpty()
+
+                    override suspend fun fetchOutcome(): ProviderOutcome {
+                        val manifestRes = addonClient.fetchManifest(source.playlistUrl)
+                        val manifest = manifestRes.getOrElse { err ->
+                            return when (err) {
+                                is AddonHttpException -> ProviderOutcome.HttpError(err.statusCode, err.message)
+                                else -> ProviderOutcome.NetworkError(err.message)
+                            }
+                        }
+                        return addonClient.fetchStreamsOutcome(manifest, content, season, episode)
                     }
                 },
             )
@@ -348,8 +629,7 @@ class LocalNativeCatalogRepository(
                 ).orEmpty(),
             )
         }
-
-        return sourceResolver.resolve(providers)
+        return providers
     }
 
     private suspend fun resolveScrapeRequest(
@@ -363,17 +643,22 @@ class LocalNativeCatalogRepository(
         val tmdbId = content.tmdbId?.takeIf { it > 0 }?.toString()
             ?: content.imdbId?.let { imdb ->
                 val key = latestTmdbApiKey
-                if (key.isBlank()) null else TmdbCatalogClient.findByImdbId(key, imdb)?.tmdbId?.takeIf { it > 0 }
+                if (key.isBlank()) null else kotlinx.coroutines.withTimeoutOrNull(3_500L) {
+                    TmdbCatalogClient.findByImdbId(key, imdb)?.tmdbId?.takeIf { it > 0 }
+                }
             }?.toString()
-            ?: return null
+            ?: ""
+        val title = content.title.trim()
+        val imdbId = content.imdbId?.trim().orEmpty()
+        if (tmdbId.isBlank() && imdbId.isBlank() && title.isBlank()) return null
         return ScrapeRequest(
             tmdbId = tmdbId,
             mediaType = if (isMovie) "movie" else "tv",
             season = season.coerceAtLeast(1),
             episode = episode.coerceAtLeast(1),
-            title = content.title.trim(),
+            title = title,
             year = content.releaseYear?.takeIf { it > 0 },
-            imdbId = content.imdbId?.trim().orEmpty(),
+            imdbId = imdbId,
         )
     }
 
@@ -632,6 +917,10 @@ class LocalNativeCatalogRepository(
     companion object {
         private const val MAX_PLAYLIST_CHARS = 750_000
         private const val MAX_CATALOGS_PER_ADDON = 2
-        const val SCRAPER_CONCURRENCY = 16
+        private const val MAX_RESOLUTION_CACHE_ENTRIES = 24
+        private const val RESOLUTION_CACHE_TTL_MS = 5 * 60_000L
+        private const val DEBRID_RESOLUTION_CACHE_TTL_MS = 2 * 60_000L
+        private const val EMPTY_RESOLUTION_CACHE_TTL_MS = 30_000L
+        const val SCRAPER_CONCURRENCY = 10
     }
 }

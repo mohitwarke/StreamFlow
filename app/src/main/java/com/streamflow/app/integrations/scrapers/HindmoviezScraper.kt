@@ -24,25 +24,28 @@ class HindmoviezScraper(private val http: ScraperHttp) : NativeScraper {
         if (!Regex("^\\d+$").matches(req.tmdbId)) return emptyList()
         val brief = http.tmdbBrief(if (req.isMovie) "movie" else "tv", req.tmdbId)
         if (brief.title.isBlank()) return emptyList()
-        val base = domains.candidates("hindmoviez", "https://hindmovie.vin").firstOrNull() ?: return emptyList()
+        val bases = domains.candidates("hindmoviez", "https://hindmovie.vin").take(2)
         val headers = mapOf("User-Agent" to ScraperHttp.SAFARI_UA, "Accept" to "text/html,*/*;q=0.8")
+        for (base in bases) {
+            val searchHtml = http.fetch("$base/?s=${URLEncoder.encode(brief.title, "UTF-8")}", headers, timeoutMs = 7_000, maxBytes = 2 * 1024 * 1024)
+                ?.takeIf { it.ok }?.text ?: run { domains.markDead(base); continue }
+            val post = pickPost(searchHtml, brief, req) ?: continue
+            val html = http.fetch(post, headers, timeoutMs = 8_000, maxBytes = 3 * 1024 * 1024)?.takeIf { it.ok }?.text ?: continue
 
-        val searchHtml = http.fetch("$base/?s=${URLEncoder.encode(brief.title, "UTF-8")}", headers, timeoutMs = 7_000, maxBytes = 2 * 1024 * 1024)
-            ?.takeIf { it.ok }?.text ?: run { domains.markDead(base); return emptyList() }
-        val post = pickPost(searchHtml, brief, req) ?: return emptyList()
-        val html = http.fetch(post, headers, timeoutMs = 8_000, maxBytes = 3 * 1024 * 1024)?.takeIf { it.ok }?.text ?: return emptyList()
-
-        val rels = parseReleases(html, req)
-        val chosen = rels.sortedBy { qualityRank(it.quality) }.take(MAX_RELEASES)
-        val cands = ArrayList<HubCand>()
-        // Keep this chain short: stale mvlink ids 404, and Google links are probed right after they are resolved.
-        parallelUntil<Rel, HubCand>(chosen, timeoutMs = 18_000) { rel ->
-            val hs = hshareLink(rel, req, headers) ?: return@parallelUntil null
-            val file = Regex("[?&]id=([^&]+)").find(hs)?.groupValues?.get(1)?.let { java.net.URLDecoder.decode(it, "UTF-8") } ?: rel.label
-            val link = resolver.hshare(hs) ?: return@parallelUntil null
-            HubCand(link, file, rel.quality.takeIf { it > 0 } ?: qualityNumber(file), link.size ?: sizeOf(rel.label), "${rel.label} $file")
-        }.forEach { cands += it }
-        return http.verifyAndMap(cands, "Hindmoviez")
+            val rels = parseReleases(html, req)
+            val chosen = rels.sortedBy { qualityRank(it.quality) }.take(MAX_RELEASES)
+            val cands = ArrayList<HubCand>()
+            // Keep this chain short: stale mvlink ids 404, and Google links are probed right after they are resolved.
+            parallelUntil<Rel, HubCand>(chosen, timeoutMs = 18_000) { rel ->
+                val hs = hshareLink(rel, req, headers) ?: return@parallelUntil null
+                val file = Regex("[?&]id=([^&]+)").find(hs)?.groupValues?.get(1)?.let { java.net.URLDecoder.decode(it, "UTF-8") } ?: rel.label
+                val link = resolver.hshare(hs) ?: return@parallelUntil null
+                HubCand(link, file, rel.quality.takeIf { it > 0 } ?: qualityNumber(file), link.size ?: sizeOf(rel.label), "${rel.label} $file")
+            }.forEach { cands += it }
+            val mapped = http.verifyAndMap(cands, "Hindmoviez")
+            if (mapped.isNotEmpty()) return mapped
+        }
+        return emptyList()
     }
 
     private fun pickPost(html: String, brief: TmdbBrief, req: ScrapeRequest): String? {

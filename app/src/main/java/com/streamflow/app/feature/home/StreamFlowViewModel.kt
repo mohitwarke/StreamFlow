@@ -494,10 +494,38 @@ class StreamFlowViewModel(
         }
     }
 
+    fun refreshAllSources() {
+        val repo = nativeCatalogRepository
+        val manager = pluginManager
+        viewModelScope.launch {
+            statusMessage.value = "Refreshing sources & clearing cache…"
+            repo?.clearResolutionCache()
+            com.streamflow.app.playback.ProviderHealthTracker.shared.reset()
+            SourceHealthProbe.clearAll()
+            refreshNativeCatalog()
+            val repos = uiState.value.pluginState.repositories
+            var refreshedCount = 0
+            var failedCount = 0
+            if (manager != null && repos.isNotEmpty()) {
+                repos.forEach { pluginRepo ->
+                    manager.refreshRepository(pluginRepo.url)
+                        .onSuccess { refreshedCount++ }
+                        .onFailure { failedCount++ }
+                }
+            }
+            statusMessage.value = when {
+                repos.isEmpty() -> "Sources & catalog refreshed"
+                failedCount == 0 -> "Refreshed catalog & $refreshedCount plugin repo(s)"
+                else -> "Refreshed $refreshedCount repo(s), $failedCount failed"
+            }
+        }
+    }
+
     fun addM3uSource(name: String, rawUrl: String) {
         val repo = nativeCatalogRepository ?: return
         viewModelScope.launch {
             repo.addM3uSource(name, rawUrl).onSuccess { added ->
+                repo.clearResolutionCache()
                 statusMessage.value = "Added M3U source: ${added.name}"
                 refreshNativeCatalog()
             }.onFailure { error ->
@@ -511,6 +539,7 @@ class StreamFlowViewModel(
         viewModelScope.launch {
             statusMessage.value = "Verifying addon manifest…"
             repo.addAddonSource(name, rawManifestUrl).onSuccess { added ->
+                repo.clearResolutionCache()
                 statusMessage.value = "Added addon: ${added.name}"
                 refreshNativeCatalog()
             }.onFailure { error ->
@@ -545,6 +574,7 @@ class StreamFlowViewModel(
         viewModelScope.launch {
             statusMessage.value = "Fetching plugin repository…"
             manager.addRepository(rawUrl).onSuccess { repo ->
+                nativeCatalogRepository?.clearResolutionCache()
                 statusMessage.value = "Added plugin repository: ${repo.name}"
             }.onFailure { error ->
                 statusMessage.value = error.message ?: "Unable to add plugin repository"
@@ -557,6 +587,7 @@ class StreamFlowViewModel(
         viewModelScope.launch {
             statusMessage.value = "Refreshing plugin repository…"
             manager.refreshRepository(repoUrl).onSuccess { repo ->
+                nativeCatalogRepository?.clearResolutionCache()
                 statusMessage.value = "Refreshed plugin repository: ${repo.name}"
             }.onFailure { error ->
                 statusMessage.value = error.message ?: "Unable to refresh plugin repository"
@@ -574,6 +605,7 @@ class StreamFlowViewModel(
             pluginIds.forEach { pluginId ->
                 preferencesRepository.setPluginEnabled(pluginId, false)
             }
+            nativeCatalogRepository?.clearResolutionCache()
             statusMessage.value = "Removed plugin repository"
         }
     }
@@ -593,9 +625,11 @@ class StreamFlowViewModel(
                     }
                 }
                 preferencesRepository.setPluginEnabled(pluginId, true)
+                nativeCatalogRepository?.clearResolutionCache()
                 statusMessage.value = "$name plugin enabled"
             } else {
                 preferencesRepository.setPluginEnabled(pluginId, false)
+                nativeCatalogRepository?.clearResolutionCache()
                 statusMessage.value = "$name plugin disabled"
             }
         }
@@ -604,6 +638,7 @@ class StreamFlowViewModel(
     fun setScraperEnabled(providerId: String, enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setScraperEnabled(providerId, enabled)
+            nativeCatalogRepository?.clearResolutionCache()
             val name = scraperProviders.firstOrNull { it.id == providerId }?.name ?: providerId
             statusMessage.value = if (enabled) {
                 "$name scraper enabled"
@@ -619,6 +654,7 @@ class StreamFlowViewModel(
         viewModelScope.launch {
             if (key.isEmpty()) {
                 preferencesRepository.setDebridApiKey(provider.id, "")
+                nativeCatalogRepository?.clearResolutionCache()
                 statusMessage.value = "${provider.displayName} API key cleared"
                 return@launch
             }
@@ -629,6 +665,7 @@ class StreamFlowViewModel(
                 return@launch
             }
             preferencesRepository.setDebridApiKey(provider.id, key)
+            nativeCatalogRepository.clearResolutionCache()
             statusMessage.value = "${provider.displayName} connected — Torrentio debrid ready"
         }
     }
@@ -637,6 +674,7 @@ class StreamFlowViewModel(
         val provider = DebridProviders.byId(providerId) ?: return
         viewModelScope.launch {
             preferencesRepository.setPreferredDebridProvider(provider.id)
+            nativeCatalogRepository?.clearResolutionCache()
             statusMessage.value = "${provider.displayName} set as preferred debrid provider"
         }
     }
@@ -646,9 +684,17 @@ class StreamFlowViewModel(
         preferred: ResolvedStreamCandidate? = null,
     ): List<ResolvedStreamCandidate> {
         if (rawCandidates.isEmpty()) return emptyList()
-        val ordered = SourceHealthProbe.filterAndOrderPlayable(rawCandidates)
-        if (preferred == null) return ordered
-        return listOf(preferred) + ordered.filterNot { it.url == preferred.url }
+        if (preferred != null) {
+            // Explicit user selection starts directly without blocking on probing 8 other candidates first.
+            return listOf(preferred) + rawCandidates
+                .filterNot { it.url == preferred.url || SourceHealthProbe.isRecentlyFailed(it) }
+        }
+        // Probe only the top 2 candidates needed for auto-play/immediate failover instead of blocking on 8.
+        val head = rawCandidates.take(AUTO_PLAY_PROBE_COUNT)
+        val tail = rawCandidates.drop(AUTO_PLAY_PROBE_COUNT)
+            .filterNot { SourceHealthProbe.isRecentlyFailed(it) }
+        val probedHead = SourceHealthProbe.filterAndOrderPlayable(head)
+        return (probedHead + tail).distinctBy { it.url }
     }
 
     suspend fun resolveQueuePlayback(
@@ -665,6 +711,8 @@ class StreamFlowViewModel(
                 val reordered = listOf(candidate) + ordered.filterNot { it.url == candidate.url }
                 return result to reordered
             }
+            // Evict cached resolution so a stale/dead signed link is not served again on retry.
+            nativeCatalogRepository?.evictResolutionCacheFor(content, season ?: 1, episode ?: 1)
         }
         val fallback = resolveDirectPlayback(content, season, episode)
         return fallback to ordered
@@ -782,6 +830,7 @@ class StreamFlowViewModel(
         val repo = nativeCatalogRepository ?: return
         viewModelScope.launch {
             repo.deleteNativeSource(source.id)
+            repo.clearResolutionCache()
             statusMessage.value = "Removed source: ${source.name}"
             refreshNativeCatalog()
         }
@@ -1211,12 +1260,10 @@ class StreamFlowViewModel(
 
     fun toggleThemeMode() {
         viewModelScope.launch {
-            val next = when (uiState.value.preferences.themeMode) {
-                AppThemeMode.AMOLED_BLACK -> AppThemeMode.DARK_SLATE
-                AppThemeMode.DARK_SLATE -> AppThemeMode.AMOLED_BLACK
-            }
+            val entries = AppThemeMode.entries
+            val next = entries[(entries.indexOf(uiState.value.preferences.themeMode) + 1) % entries.size]
             preferencesRepository.setThemeMode(next)
-            statusMessage.value = "Theme set to ${next.label}"
+            statusMessage.value = "Background: ${next.label}"
         }
     }
 
@@ -1465,6 +1512,7 @@ class StreamFlowViewModel(
     private companion object {
         const val AUTO_UPDATE_CHECK_INTERVAL_MS = 30 * 60_000L
         const val AUTO_UPDATE_RETRY_MS = 45_000L
+        private const val AUTO_PLAY_PROBE_COUNT = 2
     }
 
     fun postStatusMessage(message: String) {

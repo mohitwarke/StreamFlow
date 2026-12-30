@@ -21,26 +21,27 @@ class Hdhub4uScraper(private val http: ScraperHttp) : NativeScraper {
 
     override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
         if (!Regex("^\\d+$").matches(req.tmdbId)) return emptyList()
-        if (System.currentTimeMillis() < skipUntil) return emptyList()
         val brief = http.tmdbBrief(if (req.isMovie) "movie" else "tv", req.tmdbId)
         if (brief.title.isBlank()) return emptyList()
-        val bases = domains.candidates("hdhub4u", "https://new19.hdhub4u.cl")
-        val base = bases.firstOrNull() ?: return emptyList()
+        val bases = domains.candidates("hdhub4u", "https://new19.hdhub4u.cl").take(2)
+        for (base in bases) {
+            val permalink = search(brief, req, base) ?: continue
+            val postUrl = if (permalink.startsWith("/")) base + permalink else base + "/" + permalink.substringAfter("://").substringAfter('/')
+            val html = http.fetch(postUrl, mapOf("User-Agent" to ScraperHttp.SAFARI_UA), timeoutMs = 8_000, maxBytes = 3 * 1024 * 1024)
+                ?.takeIf { it.ok }?.text ?: run { domains.markDead(base); continue }
 
-        val permalink = search(brief, req, base) ?: return emptyList()
-        val postUrl = if (permalink.startsWith("/")) base + permalink else base + "/" + permalink.substringAfter("://").substringAfter('/')
-        val html = http.fetch(postUrl, mapOf("User-Agent" to ScraperHttp.SAFARI_UA), timeoutMs = 8_000, maxBytes = 3 * 1024 * 1024)
-            ?.takeIf { it.ok }?.text ?: run { domains.markDead(base); return emptyList() }
-
-        val rels = parseReleases(html, req)
-        val chosen = rels.sortedBy { qualityRank(it.quality) }.take(MAX_RELEASES)
-        val cands = ArrayList<HubCand>()
-        parallelUntil<Rel, List<HubCand>>(chosen, timeoutMs = 16_000) { rel ->
-            val links = resolver.resolve(rel.href)
-            links.map { HubCand(it, it.file ?: rel.label, rel.quality.takeIf { q -> q > 0 } ?: qualityNumber(it.file.orEmpty()), it.size ?: sizeOf(rel.label), rel.label) }
-                .takeIf { it.isNotEmpty() }
-        }.forEach { cands += it }
-        return http.verifyAndMap(cands, "HDhub4u")
+            val rels = parseReleases(html, req)
+            val chosen = rels.sortedBy { qualityRank(it.quality) }.take(MAX_RELEASES)
+            val cands = ArrayList<HubCand>()
+            parallelUntil<Rel, List<HubCand>>(chosen, timeoutMs = 16_000) { rel ->
+                val links = resolver.resolve(rel.href)
+                links.map { HubCand(it, it.file ?: rel.label, rel.quality.takeIf { q -> q > 0 } ?: qualityNumber(it.file.orEmpty()), it.size ?: sizeOf(rel.label), rel.label) }
+                    .takeIf { it.isNotEmpty() }
+            }.forEach { cands += it }
+            val mapped = http.verifyAndMap(cands, "HDhub4u")
+            if (mapped.isNotEmpty()) return mapped
+        }
+        return emptyList()
     }
 
     private suspend fun search(brief: TmdbBrief, req: ScrapeRequest, base: String): String? {
@@ -55,12 +56,7 @@ class Hdhub4uScraper(private val http: ScraperHttp) : NativeScraper {
             val url = "$SEARCH?q=${URLEncoder.encode(term, "UTF-8")}&query_by=post_title,category,stars,director,imdb_id" +
                 "&query_by_weights=4,2,2,2,4&sort_by=sort_by_date:desc&limit=10&highlight_fields=none&use_cache=true&page=1"
             val r = http.fetch(url, headers, timeoutMs = 6_000, maxBytes = 1024 * 1024)
-            if (r == null) {
-                if (consecutiveFailures.incrementAndGet() >= 2) { skipUntil = System.currentTimeMillis() + 5 * 60_000L; consecutiveFailures.set(0) }
-                return emptyList()
-            }
-            consecutiveFailures.set(0)
-            if (!r.ok) return emptyList()
+            if (r == null || !r.ok) return emptyList()
             val hits = runCatching { org.json.JSONObject(r.text).optJSONArray("hits") }.getOrNull() ?: return emptyList()
             return (0 until hits.length()).mapNotNull { hits.optJSONObject(it)?.optJSONObject("document") }
         }
@@ -126,7 +122,5 @@ class Hdhub4uScraper(private val http: ScraperHttp) : NativeScraper {
     private companion object {
         const val SEARCH = "https://search.pingora.fyi/collections/post/documents/search"
         const val MAX_RELEASES = 4
-        @Volatile var skipUntil = 0L
-        val consecutiveFailures = java.util.concurrent.atomic.AtomicInteger(0)
     }
 }

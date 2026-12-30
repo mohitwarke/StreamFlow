@@ -9,13 +9,19 @@ import com.streamflow.app.integrations.debrid.DebridTorrent
 import com.streamflow.app.integrations.debrid.videoMimeTypeForFileName
 import com.streamflow.app.playback.PlaybackCompatibilityChecker
 import com.streamflow.app.playback.PlaybackDecisionState
+import com.streamflow.app.playback.ProviderOutcome
 import com.streamflow.app.playback.StreamCandidateProvider
 import com.streamflow.app.playback.StreamFormat
 import com.streamflow.app.playback.StreamScoring
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Registry of built-in native scrapers (adapted from upstream GPLv3 sources; see THIRD_PARTY_NOTICES.md) plus adapters that expose
@@ -49,15 +55,18 @@ class NativeScrapers(
             if (scraper.id == TORRENTIO_SCRAPER_ID && !debridReady) return@filter false
             if (enabledIds == null) scraper.id !in LAST_RESORT_IDS else scraper.id in enabledIds
         }
-        val requestMutex = Mutex()
-        var requestResolved = false
-        var cachedRequest: ScrapeRequest? = null
-        suspend fun sharedRequest(): ScrapeRequest? = requestMutex.withLock {
-            if (!requestResolved) {
-                cachedRequest = requestProvider()
-                requestResolved = true
+        val requestStarted = AtomicBoolean(false)
+        val requestDeferred = CompletableDeferred<ScrapeRequest?>()
+        suspend fun sharedRequest(): ScrapeRequest? {
+            if (requestStarted.compareAndSet(false, true)) {
+                var resolved: ScrapeRequest? = null
+                try {
+                    resolved = withTimeoutOrNull(4_000L) { requestProvider() }
+                } finally {
+                    requestDeferred.complete(resolved)
+                }
             }
-            cachedRequest
+            return requestDeferred.await()
         }
 
         return eligible.map { scraper ->
@@ -75,31 +84,48 @@ class NativeScrapers(
                 }
                 override val isPriority: Boolean = scraper.id in PRIORITY_IDS
                 override val isLastResort: Boolean = scraper.id in LAST_RESORT_IDS
-                override val supportsRetry: Boolean = scraper.id !in LAST_RESORT_IDS
+                override val isAnimeOnly: Boolean = scraper.id in ANIME_ONLY_IDS
+                override val supportsRetry: Boolean = scraper.id !in LAST_RESORT_IDS && scraper.id !in ANIME_ONLY_IDS
 
-                override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> {
-                    val request = sharedRequest() ?: return emptyList()
+                override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> =
+                    (fetchOutcome() as? ProviderOutcome.Success)?.candidates.orEmpty()
+
+                override suspend fun fetchOutcome(): ProviderOutcome {
+                    val request = sharedRequest() ?: return ProviderOutcome.Skipped("missing-request")
+                    // Every built-in native scraper keys on a numeric TMDB id (IMDb/title fallback in
+                    // resolveScrapeRequest only fills the request for plugins/addons when TMDB is slow).
+                    if (!Regex("^\\d+$").matches(request.tmdbId)) return ProviderOutcome.Skipped("no-tmdb-id")
                     if (scraper.id in ANIME_ONLY_IDS) {
                         val isAnime = withTimeoutOrNull(ANIME_CHECK_WAIT_MS) {
-                            http.isAnimeTmdb(request.tmdbId, isMovie = request.isMovie)
-                        } ?: return emptyList()
-                        if (!isAnime) return emptyList()
+                            http.isAnimeTmdbOrNull(request.tmdbId, isMovie = request.isMovie)
+                        } ?: return ProviderOutcome.NetworkError("anime-lookup-failed")
+                        if (!isAnime) return ProviderOutcome.Skipped("not-anime")
                     }
+                    // Let SourceResolver own the single outer timeout so hangs record Timeout properly.
+                    val tracker = ScrapeErrorTracker()
                     val results = try {
-                        withTimeoutOrNull(scraper.budgetMs) { scraper.getStreams(request) }.orEmpty()
+                        withContext(tracker) {
+                            scraper.getStreams(request)
+                        }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
-                        emptyList()
+                    } catch (e: IOException) {
+                        return ProviderOutcome.NetworkError(e.message)
+                    } catch (e: Exception) {
+                        return ProviderOutcome.NetworkError(e.message)
                     }
                     val playable = if (scraper.id == TORRENTIO_SCRAPER_ID) {
                         if (debridReady) resolveTorrentio(results, request, debridConfig) else emptyList()
                     } else {
                         results
                     }
-                    return playable
+                    val mapped = playable
                         .mapNotNull { it.toResolvedCandidate(scraper, providerBoost) }
                         .take(MAX_RESULTS_PER_SCRAPER)
+                    if (mapped.isNotEmpty()) return ProviderOutcome.Success(mapped)
+                    tracker.lastTransientHttpCode?.let { return ProviderOutcome.HttpError(it) }
+                    tracker.lastNetworkError?.let { return ProviderOutcome.NetworkError(it) }
+                    return if (request.tmdbId.isBlank()) ProviderOutcome.Skipped("no-tmdb-id") else ProviderOutcome.Empty
                 }
             }
         }
@@ -349,13 +375,7 @@ class NativeScrapers(
             }
         }
 
-        private fun subtitleMimeType(url: String): String {
-            val lower = url.substringBefore('?').substringBefore('#').lowercase()
-            return when {
-                lower.endsWith(".srt") -> "application/x-subrip"
-                lower.endsWith(".ass") || lower.endsWith(".ssa") -> "text/x-ssa"
-                else -> "text/vtt"
-            }
-        }
+        private fun subtitleMimeType(url: String): String =
+            com.streamflow.app.player.SubtitleMimeType.infer(url)
     }
 }

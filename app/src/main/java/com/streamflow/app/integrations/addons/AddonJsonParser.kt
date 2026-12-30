@@ -239,11 +239,7 @@ object AddonJsonParser {
                     val subUrl = sObj.optString("url").trim()
                     if (!BrowserPolicy.isNavigationAllowed(subUrl)) continue
                     val lang = sObj.optString("lang").trim().takeIf { it.isNotEmpty() }
-                    val mime = when {
-                        subUrl.lowercase().contains(".srt") -> "application/x-subrip"
-                        subUrl.lowercase().contains(".ass") || subUrl.lowercase().contains(".ssa") -> "text/x-ssa"
-                        else -> "text/vtt"
-                    }
+                    val mime = com.streamflow.app.player.SubtitleMimeType.infer(subUrl)
                     subtitles.add(
                         DetectedSubtitleTrack(
                             url = subUrl,

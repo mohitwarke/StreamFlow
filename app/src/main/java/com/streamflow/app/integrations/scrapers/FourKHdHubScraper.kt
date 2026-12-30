@@ -21,30 +21,33 @@ class FourKHdHubScraper(private val http: ScraperHttp) : NativeScraper {
         if (!Regex("^\\d+$").matches(req.tmdbId)) return emptyList()
         val brief = http.tmdbBrief(if (req.isMovie) "movie" else "tv", req.tmdbId)
         if (brief.title.isBlank()) return emptyList()
-        val base = domains.candidates("4khdhub", "https://4khdhub.lol").firstOrNull() ?: return emptyList()
+        val bases = domains.candidates("4khdhub", "https://4khdhub.lol").take(2)
         val headers = mapOf("User-Agent" to ScraperHttp.SAFARI_UA, "Accept" to "text/html,*/*;q=0.8")
-
         val q = URLEncoder.encode((brief.title + " " + brief.year).trim(), "UTF-8")
-        val searchHtml = http.fetch("$base/?s=$q", headers, timeoutMs = 7_000, maxBytes = 2 * 1024 * 1024)
-            ?.takeIf { it.ok }?.text ?: run { domains.markDead(base); return emptyList() }
-        val pageUrl = pickPost(searchHtml, brief, req, base) ?: return emptyList()
-        val html = http.fetch(pageUrl, headers, timeoutMs = 8_000, maxBytes = 4 * 1024 * 1024)?.takeIf { it.ok }?.text ?: return emptyList()
+        for (base in bases) {
+            val searchHtml = http.fetch("$base/?s=$q", headers, timeoutMs = 7_000, maxBytes = 2 * 1024 * 1024)
+                ?.takeIf { it.ok }?.text ?: run { domains.markDead(base); continue }
+            val pageUrl = pickPost(searchHtml, brief, req, base) ?: continue
+            val html = http.fetch(pageUrl, headers, timeoutMs = 8_000, maxBytes = 4 * 1024 * 1024)?.takeIf { it.ok }?.text ?: continue
 
-        val rels = if (req.isMovie) parseMovie(html) else parseEpisodes(html, req)
-        val chosen = rels.sortedBy { qualityRank(it.quality) }.take(MAX_RELEASES)
-        val cands = ArrayList<HubCand>()
-        parallelUntil<Rel, List<HubCand>>(chosen, timeoutMs = 16_000) { rel ->
-            // HubCloud first (it carries FSL / 10Gbps); HubDrive is only the fallback
-            val ordered = rel.hrefs.sortedBy { if (it.contains("hubcloud", true)) 0 else 1 }
-            var links = emptyList<HubLink>()
-            for (h in ordered) {
-                links = resolver.resolve(h)
-                if (links.isNotEmpty()) break
-            }
-            links.map { HubCand(it, it.file ?: rel.title, rel.quality.takeIf { q -> q > 0 } ?: qualityNumber(it.file.orEmpty()), it.size ?: rel.size, rel.langText) }
-                .takeIf { it.isNotEmpty() }
-        }.forEach { cands += it }
-        return http.verifyAndMap(cands, "4KHDHub", timeoutMs = 10_000)
+            val rels = if (req.isMovie) parseMovie(html) else parseEpisodes(html, req)
+            val chosen = rels.sortedBy { qualityRank(it.quality) }.take(MAX_RELEASES)
+            val cands = ArrayList<HubCand>()
+            parallelUntil<Rel, List<HubCand>>(chosen, timeoutMs = 16_000) { rel ->
+                // HubCloud first (it carries FSL / 10Gbps); HubDrive is only the fallback
+                val ordered = rel.hrefs.sortedBy { if (it.contains("hubcloud", true)) 0 else 1 }
+                var links = emptyList<HubLink>()
+                for (h in ordered) {
+                    links = resolver.resolve(h)
+                    if (links.isNotEmpty()) break
+                }
+                links.map { HubCand(it, it.file ?: rel.title, rel.quality.takeIf { q -> q > 0 } ?: qualityNumber(it.file.orEmpty()), it.size ?: rel.size, rel.langText) }
+                    .takeIf { it.isNotEmpty() }
+            }.forEach { cands += it }
+            val mapped = http.verifyAndMap(cands, "4KHDHub", timeoutMs = 10_000)
+            if (mapped.isNotEmpty()) return mapped
+        }
+        return emptyList()
     }
 
     /** `.movie-card` entries: href + title + year; movies end in "-movie-N", series in "-series-N". */

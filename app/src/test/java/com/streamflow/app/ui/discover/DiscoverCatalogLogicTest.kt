@@ -257,4 +257,22 @@ class DiscoverCatalogLogicTest {
         assertEquals("1h 5m", formatMinutesSeconds(65 * 60_000L))
         assertEquals("2h 0m", formatMinutesSeconds(120 * 60_000L))
     }
+
+    @Test
+    fun heroVirtualPagesLoopSeamlesslyFromFirstToLastSlide() {
+        val initial = heroInitialVirtualPage(4)
+        assertEquals(0, initial % 4)
+        assertEquals(0, heroLogicalIndex(initial, 4))
+        assertEquals(3, heroLogicalIndex(initial - 1, 4))
+        assertEquals(1, heroLogicalIndex(initial + 1, 4))
+        assertEquals(0, heroInitialVirtualPage(1))
+        assertEquals(3, heroLogicalIndex(-1, 4))
+        assertEquals(0, heroLogicalIndex(5, 0))
+
+        val lastPage = 1_999
+        val wrapped = nextHeroVirtualPage(lastPage, 2_000, initial)
+        assertEquals(initial, wrapped)
+        assertEquals(0, heroLogicalIndex(wrapped, 4))
+        assertEquals(initial + 1, nextHeroVirtualPage(initial, 2_000, initial))
+    }
 }

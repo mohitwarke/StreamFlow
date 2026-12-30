@@ -63,11 +63,17 @@ class AppContainer(context: Context) {
         )
     }
 
+    val performanceProfile: DevicePerformanceProfile by lazy {
+        DevicePerformanceDetector.detect(appContext)
+    }
+
     val nativeCatalogRepository: NativeCatalogRepository by lazy {
         LocalNativeCatalogRepository(
             watchlistDao = database.watchlistDao(),
             nativeSourceDao = database.nativeSourceDao(),
             pluginManager = pluginManager,
+            scraperConcurrency = performanceProfile.scraperConcurrency,
+            pluginConcurrency = performanceProfile.pluginConcurrency,
         )
     }
 

@@ -26,9 +26,6 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /**
@@ -47,6 +44,7 @@ class CloudStreamPluginRuntime(
 
     private val cache = ConcurrentHashMap<String, LoadedExtension>()
     private val loadLock = Any()
+    private val executionGate = PluginExecutionGate()
 
     override suspend fun execute(
         descriptor: PluginDescriptor,
@@ -55,21 +53,23 @@ class CloudStreamPluginRuntime(
     ): List<ScraperResult> {
         val ctx = context ?: return emptyList()
         if (!file.exists() || file.length() <= 0L) return emptyList()
-        return withTimeoutOrNull(EXTENSION_TIMEOUT_MS) {
-            withContext(Dispatchers.IO) {
-                try {
-                    AcraApplication.context = ctx
-                    val apis = loadApis(ctx, file)
-                    val api = apis.firstOrNull() ?: return@withContext emptyList()
-                    executeApi(api, descriptor, request)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    Log.w(TAG, "CloudStream extension ${descriptor.name} failed: ${e.javaClass.simpleName}: ${e.message}")
+        return executionGate.run(descriptor.id, EXTENSION_TIMEOUT_MS) {
+            try {
+                AcraApplication.context = ctx
+                val apis = loadApis(ctx, file)
+                val api = apis.firstOrNull()
+                if (api == null) {
                     emptyList()
+                } else {
+                    kotlinx.coroutines.runBlocking { executeApi(api, descriptor, request) }
                 }
+            } catch (e: java.io.IOException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "CloudStream extension ${descriptor.name} failed: ${e.javaClass.simpleName}: ${e.message}")
+                throw IllegalStateException(e.message ?: e.javaClass.simpleName, e)
             }
-        } ?: emptyList()
+        }
     }
 
     private suspend fun executeApi(
@@ -79,24 +79,47 @@ class CloudStreamPluginRuntime(
     ): List<ScraperResult> {
         val query = request.title.trim()
         if (query.isEmpty()) return emptyList()
-        val results = runCatching { api.search(query, 1)?.items.orEmpty() }.getOrElse { error ->
+        val results = try {
+            api.search(query, 1)?.items.orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: java.io.IOException) {
+            throw e
+        } catch (error: Throwable) {
             Log.d(TAG, "${descriptor.name} search failed: ${error.message}")
-            emptyList()
+            throw IllegalStateException("${descriptor.name} search failed: ${error.message ?: error.javaClass.simpleName}", error)
         }
         if (results.isEmpty()) return emptyList()
         val match = bestSearchMatch(results, query, request)
-        val loaded = runCatching { api.load(match.url) }.getOrNull() ?: return emptyList()
+        val loaded = try {
+            api.load(match.url)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: java.io.IOException) {
+            throw e
+        } catch (error: Throwable) {
+            Log.d(TAG, "${descriptor.name} load failed: ${error.message}")
+            throw IllegalStateException("${descriptor.name} load failed: ${error.message ?: error.javaClass.simpleName}", error)
+        } ?: return emptyList()
         val data = selectEpisodeData(loaded, request) ?: return emptyList()
 
         val links = Collections.synchronizedList(mutableListOf<ExtractorLink>())
         val subtitles = Collections.synchronizedList(mutableListOf<SubtitleFile>())
-        runCatching {
+        try {
             api.loadLinks(
                 data = data,
                 isCasting = false,
                 subtitleCallback = { subtitle -> subtitles.add(subtitle) },
                 callback = { link -> links.add(link) },
             )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: java.io.IOException) {
+            throw e
+        } catch (error: Throwable) {
+            if (links.isEmpty()) {
+                throw IllegalStateException("${descriptor.name} loadLinks failed: ${error.message ?: error.javaClass.simpleName}", error)
+            }
         }
         if (links.isEmpty()) return emptyList()
 
@@ -356,7 +379,8 @@ class CloudStreamPluginRuntime(
 
     private companion object {
         const val TAG = "CloudStreamPlugin"
-        const val EXTENSION_TIMEOUT_MS = 45_000L
+        // Stay below PluginManager's 45s provider budget and surface a typed timeout to the resolver.
+        const val EXTENSION_TIMEOUT_MS = 40_000L
         const val MAX_RESULTS = 24
     }
 }

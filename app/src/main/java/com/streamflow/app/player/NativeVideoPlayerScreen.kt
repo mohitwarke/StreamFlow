@@ -90,7 +90,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -170,7 +169,7 @@ fun NativeVideoPlayerScreen(
     initialPositionMs: Long = 0L,
     candidates: List<ResolvedStreamCandidate> = emptyList(),
     initialCandidateIndex: Int = 0,
-    onCandidateFailed: (ResolvedStreamCandidate) -> Unit = { SourceHealthProbe.markFailed(it.url) },
+    onCandidateFailed: (ResolvedStreamCandidate) -> Unit = { SourceHealthProbe.markFailed(it) },
     onProgressSaved: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     onFallbackToWebPlayer: (() -> Unit)? = null,
     onClose: () -> Unit,
@@ -342,7 +341,7 @@ fun NativeVideoPlayerScreen(
     LaunchedEffect(activeStream.url, isPlaying, isBuffering, errorMessage) {
         val current = activeCandidate ?: return@LaunchedEffect
         if (errorMessage == null && !isBuffering && isPlaying) {
-            SourceHealthProbe.markHealthy(current.url)
+            SourceHealthProbe.markHealthy(current)
         } else if (errorMessage != null) {
             if (current.url !in failedCandidateUrls) {
                 failedCandidateUrls.add(current.url)
@@ -839,16 +838,16 @@ fun NativeVideoPlayerScreen(
                             )
                         }
 
-                        // Row 2: Player option pills (concise Apple TV glass bar)
+                        // Row 2: Player option pills (concise Apple TV glass bar — fits all 7 on 1080p TV)
                         LazyRow(
                             modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                         ) {
                             item(key = "opt-quality-sources") {
                                 val badge = if (candidates.size > 1) "$selectedQualityLabel • ${candidates.size}" else selectedQualityLabel
                                 UniversalActionButton(
-                                    label = "Quality: $badge",
+                                    label = badge,
                                     icon = Icons.Filled.HighQuality,
                                     onClick = { activeTrackDialog = TrackDialogType.QUALITY_AND_SOURCES },
                                 )
@@ -860,14 +859,16 @@ fun NativeVideoPlayerScreen(
                                     ""
                                 }
                                 UniversalActionButton(
-                                    label = "Audio: $selectedAudioLabel$multiTag",
+                                    label = "$selectedAudioLabel$multiTag",
                                     icon = Icons.Filled.Audiotrack,
                                     onClick = { activeTrackDialog = TrackDialogType.AUDIO },
                                 )
                             }
                             item(key = "opt-cc") {
+                                val availableSubCount = (playbackState.subtitleTracks.size - 1).coerceAtLeast(0)
+                                val subBadge = if (availableSubCount > 0) " ($availableSubCount)" else ""
                                 UniversalActionButton(
-                                    label = "CC: $selectedSubtitleLabel",
+                                    label = "CC: $selectedSubtitleLabel$subBadge",
                                     icon = Icons.Filled.ClosedCaption,
                                     onClick = { activeTrackDialog = TrackDialogType.SUBTITLES },
                                 )
@@ -895,7 +896,7 @@ fun NativeVideoPlayerScreen(
                             if (candidates.size > 1) {
                                 item(key = "opt-next-source") {
                                     UniversalActionButton(
-                                        label = "Next Server",
+                                        label = "Next",
                                         icon = Icons.Filled.SkipNext,
                                         onClick = { switchToNextAvailableCandidate() },
                                     )
@@ -1175,8 +1176,13 @@ fun NativeVideoPlayerScreen(
                     ),
                 )
             }
+            val availableSubCount = (options.size - 1).coerceAtLeast(0)
             TrackPickerDialog(
-                title = "Select Captions / Subtitles",
+                title = if (availableSubCount > 0) {
+                    "Captions / Subtitles ($availableSubCount available)"
+                } else {
+                    "Captions / Subtitles"
+                },
                 items = options,
                 onSelect = { chosen ->
                     controller?.selectSubtitleTrack(chosen.id)
@@ -1267,8 +1273,7 @@ private fun QualityAndSourcesSplitDialog(
                 Column(
                     modifier = Modifier
                         .weight(if (hasSources) 0.44f else 1f)
-                        .verticalScroll(rememberScrollState())
-                        .focusRestorer(),
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
@@ -1303,8 +1308,7 @@ private fun QualityAndSourcesSplitDialog(
                     Column(
                         modifier = Modifier
                             .weight(0.56f)
-                            .verticalScroll(rememberScrollState())
-                            .focusRestorer(),
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
@@ -1348,7 +1352,7 @@ private fun PlayerSourceOptionRow(
     val subColor = if (isFocused) Color.Black.copy(alpha = 0.65f) else StreamFlowColors.Muted
 
     val tags = remember(candidate) { StreamScoring.capabilityTags(candidate) }
-    val isVerified = SourceHealthProbe.isKnownHealthy(candidate.url)
+    val isVerified = SourceHealthProbe.isKnownHealthy(candidate)
     val detailParts = listOfNotNull(
         candidate.language,
         candidate.size,
@@ -1447,8 +1451,10 @@ private fun PlayerHudBadge(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (accent) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.10f))
+            .background(
+                if (accent) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.10f),
+                RoundedCornerShape(50),
+            )
             .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
         Text(
@@ -1552,11 +1558,8 @@ private fun importLocalSubtitleFile(context: Context, uri: Uri): LocalSubtitleCh
     val extension = displayName.substringAfterLast('.', "srt").lowercase()
     val head = String(bytes, 0, minOf(bytes.size, 64), Charsets.UTF_8).trimStart().lowercase()
     val mimeType = when {
-        head.startsWith("webvtt") -> "text/vtt"
-        extension == "vtt" -> "text/vtt"
-        extension == "ssa" || extension == "ass" -> "text/x-ssa"
-        extension == "ttml" || extension == "xml" -> "application/ttml+xml"
-        else -> "application/x-subrip"
+        head.startsWith("webvtt") -> SubtitleMimeType.TEXT_VTT
+        else -> SubtitleMimeType.infer(displayName)
     }
     val safeExtension = extension.takeIf { it.matches(Regex("[a-z0-9]{1,5}")) } ?: "srt"
     val dir = File(context.cacheDir, "local_subtitles").apply { mkdirs() }

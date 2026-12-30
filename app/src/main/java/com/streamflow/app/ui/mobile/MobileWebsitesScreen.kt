@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -56,6 +57,15 @@ fun MobileWebsitesScreen(
     }
 
     val columns = if (LocalConfiguration.current.screenWidthDp >= 600) 3 else 2
+    val favoritesGroup = androidx.compose.runtime.remember(websites) {
+        websites.filter { it.isFavorite }
+    }
+    val recentlyUsedGroup = androidx.compose.runtime.remember(websites) {
+        websites
+            .filter { (it.lastVisitedAt ?: 0L) > 0L }
+            .sortedByDescending { it.lastVisitedAt ?: 0L }
+            .take(6)
+    }
     val streamingGroup = androidx.compose.runtime.remember(filtered) {
         filtered.filter { it.category != WebsiteCategory.OFFICIAL }
     }
@@ -68,7 +78,7 @@ fun MobileWebsitesScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(key = "mobile-websites-header") {
@@ -117,6 +127,56 @@ fun MobileWebsitesScreen(
         }
 
         if (selectedCategory == null && searchQuery.isBlank()) {
+            if (favoritesGroup.isNotEmpty()) {
+                item(key = "mobile-web-favorites-header") {
+                    Text(
+                        text = "Favorites (${favoritesGroup.size})",
+                        style = StreamFlowType.sectionTitleMobile,
+                    )
+                }
+                item(key = "mobile-web-favorites-shelf") {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(end = 4.dp),
+                    ) {
+                        items(favoritesGroup, key = { "fav-${it.id}" }) { website ->
+                            MobileWebsiteCard(
+                                website = website,
+                                onOpen = { onOpenWebsite(website) },
+                                onToggleFavorite = { onToggleFavorite(website) },
+                                onEdit = { onEditWebsite(website) },
+                                onDelete = { onDeleteWebsite(website) },
+                                modifier = Modifier.width(196.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            if (recentlyUsedGroup.isNotEmpty()) {
+                item(key = "mobile-web-recent-header") {
+                    Text(
+                        text = "Recently Used",
+                        style = StreamFlowType.sectionTitleMobile,
+                    )
+                }
+                item(key = "mobile-web-recent-shelf") {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(end = 4.dp),
+                    ) {
+                        items(recentlyUsedGroup, key = { "recent-${it.id}" }) { website ->
+                            MobileWebsiteCard(
+                                website = website,
+                                onOpen = { onOpenWebsite(website) },
+                                onToggleFavorite = { onToggleFavorite(website) },
+                                onEdit = { onEditWebsite(website) },
+                                onDelete = { onDeleteWebsite(website) },
+                                modifier = Modifier.width(196.dp),
+                            )
+                        }
+                    }
+                }
+            }
             if (streamingRows.isNotEmpty()) {
                 item(key = "mobile-web-streaming-header") {
                     Text(

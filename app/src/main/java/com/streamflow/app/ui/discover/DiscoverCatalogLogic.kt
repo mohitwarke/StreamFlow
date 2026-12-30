@@ -241,3 +241,15 @@ internal fun formatMinutesSeconds(ms: Long): String {
     val m = (totalSec % 3600L) / 60L
     return if (h > 0L) "${h}h ${m}m" else "${m}m"
 }
+
+/** Maps a virtual looping pager page to its logical Hero item index (safe for negative pages). */
+internal fun heroLogicalIndex(virtualPage: Int, itemCount: Int): Int =
+    if (itemCount <= 0) 0 else ((virtualPage % itemCount) + itemCount) % itemCount
+
+/** Initial virtual page that starts near the middle of the looping range on logical slide 0. */
+internal fun heroInitialVirtualPage(itemCount: Int): Int =
+    if (itemCount > 1) (1_000 / itemCount) * itemCount else 0
+
+/** Next virtual page for auto-advance, wrapping seamlessly back to [initialPage] at the end. */
+internal fun nextHeroVirtualPage(currentPage: Int, pageCount: Int, initialPage: Int): Int =
+    if (currentPage + 1 < pageCount) currentPage + 1 else initialPage

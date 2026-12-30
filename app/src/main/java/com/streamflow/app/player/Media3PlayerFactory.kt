@@ -6,8 +6,11 @@ import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -54,6 +57,28 @@ object Media3PlayerFactory {
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(20_000)
 
+        // Many external subtitle CDNs (OpenSubtitles, Wyzie, etc.) reject requests carrying a
+        // foreign video CDN's Referer/Origin/Cookie headers with 403. Keep video headers strictly
+        // scoped away from cross-origin sidecar subtitle URLs.
+        val crossOriginSubtitleUrls = stream.subtitleTracks
+            .mapNotNull { it.url.trim().takeIf(String::isNotEmpty) }
+            .filterNot { subUrl -> SubtitleMimeType.isSameOriginFamily(stream.url, subUrl) }
+            .toSet()
+        val cleanSubtitleHttpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(stream.userAgent)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+        val routedHttpFactory: DataSource.Factory = if (crossOriginSubtitleUrls.isEmpty()) {
+            httpFactory
+        } else {
+            HostScopedSubtitleHttpDataSourceFactory(
+                primaryFactory = httpFactory,
+                cleanSubtitleFactory = cleanSubtitleHttpFactory,
+                crossOriginSubtitleUrls = crossOriginSubtitleUrls,
+            )
+        }
+
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 12_000,
@@ -70,7 +95,7 @@ object Media3PlayerFactory {
 
         return ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(
-                DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory)),
+                DefaultMediaSourceFactory(DefaultDataSource.Factory(context, routedHttpFactory)),
             )
             .setLoadControl(loadControl)
             .build()
@@ -106,26 +131,92 @@ object Media3PlayerFactory {
         stream: DetectedMediaStream,
         localSubtitles: List<LocalSubtitleConfig> = emptyList(),
     ): MediaItem {
-        val subtitleConfigs = stream.subtitleTracks.map { sub ->
-            MediaItem.SubtitleConfiguration.Builder(sub.url.toUri())
-                .setMimeType(sub.mimeType)
-                .setLanguage(sub.language)
-                .setLabel(sub.label)
-                .build()
-        } + localSubtitles.map { sub ->
+        val labelCounts = mutableMapOf<String, Int>()
+        fun uniqueLabel(raw: String): String {
+            val base = raw.trim().ifEmpty { "Subtitle" }
+            val seen = (labelCounts[base] ?: 0) + 1
+            labelCounts[base] = seen
+            return if (seen == 1) base else "$base $seen"
+        }
+
+        val remoteConfigs = stream.subtitleTracks
+            .distinctBy { it.url.trim() }
+            .filter { it.url.isNotBlank() }
+            .map { sub ->
+                val resolvedMime = SubtitleMimeType.infer(sub.url, sub.mimeType)
+                MediaItem.SubtitleConfiguration.Builder(sub.url.trim().toUri())
+                    .setMimeType(resolvedMime)
+                    .setLanguage(sub.language?.trim()?.takeIf { it.isNotEmpty() })
+                    .setLabel(uniqueLabel(sub.label))
+                    .build()
+            }
+        val localConfigs = localSubtitles.map { sub ->
+            val resolvedMime = SubtitleMimeType.infer(sub.label, sub.mimeType)
             MediaItem.SubtitleConfiguration.Builder(sub.uri.toUri())
-                .setMimeType(sub.mimeType)
+                .setMimeType(resolvedMime)
                 .setLanguage("und")
-                .setLabel(sub.label)
+                .setLabel(uniqueLabel(sub.label))
                 .build()
         }
         val mediaItemBuilder = MediaItem.Builder()
             .setUri(stream.url)
-            .setSubtitleConfigurations(subtitleConfigs)
+            .setSubtitleConfigurations(remoteConfigs + localConfigs)
         stream.mimeType?.trim()?.takeIf { it.isNotEmpty() }?.let { mime ->
             mediaItemBuilder.setMimeType(mime)
         }
         return mediaItemBuilder.build()
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class HostScopedSubtitleHttpDataSourceFactory(
+    private val primaryFactory: DataSource.Factory,
+    private val cleanSubtitleFactory: DataSource.Factory,
+    private val crossOriginSubtitleUrls: Set<String>,
+) : DataSource.Factory {
+    override fun createDataSource(): DataSource = RoutedDataSource(
+        primaryFactory = primaryFactory,
+        cleanSubtitleFactory = cleanSubtitleFactory,
+        crossOriginSubtitleUrls = crossOriginSubtitleUrls,
+    )
+
+    private class RoutedDataSource(
+        private val primaryFactory: DataSource.Factory,
+        private val cleanSubtitleFactory: DataSource.Factory,
+        private val crossOriginSubtitleUrls: Set<String>,
+    ) : DataSource {
+        private val listeners = mutableListOf<TransferListener>()
+        private var delegate: DataSource? = null
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            listeners.add(transferListener)
+            delegate?.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val url = dataSpec.uri.toString().trim()
+            val chosenFactory = if (url in crossOriginSubtitleUrls) cleanSubtitleFactory else primaryFactory
+            val source = chosenFactory.createDataSource()
+            listeners.forEach { source.addTransferListener(it) }
+            delegate = source
+            return source.open(dataSpec)
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+            delegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+        override fun getUri() = delegate?.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            delegate?.responseHeaders ?: emptyMap()
+
+        override fun close() {
+            try {
+                delegate?.close()
+            } finally {
+                delegate = null
+            }
+        }
     }
 }
 

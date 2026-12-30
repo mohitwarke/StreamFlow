@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -159,7 +160,7 @@ fun MobileSettingsScreen(
                 MobileSettingsHeader("Appearance & Browser Preferences")
                 MobileSettingsGroup {
                     MobileSettingsActionRow(
-                        title = "App Theme",
+                        title = "Background Color",
                         subtitle = preferences.themeMode.description,
                         trailingText = preferences.themeMode.label,
                         onClick = onToggleThemeMode,
@@ -414,8 +415,8 @@ private fun MobileSettingsGroup(content: @Composable ColumnScope.() -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Color.White.copy(alpha = 0.065f))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), shape),
+            .background(Color(0xFF0E0E12).copy(alpha = 0.82f))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), shape),
         content = content,
     )
 }
@@ -484,10 +485,12 @@ private fun MobileSettingsActionRow(
             }
             Text(
                 text = trailingText,
-                color = if (isDanger) StreamFlowColors.Danger else Color.White.copy(alpha = 0.58f),
-                fontSize = 13.sp,
+                color = if (isDanger) StreamFlowColors.Danger else Color.White.copy(alpha = 0.64f),
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 152.dp),
             )
         }
     }

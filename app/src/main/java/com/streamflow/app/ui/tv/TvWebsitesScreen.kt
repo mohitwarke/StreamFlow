@@ -25,7 +25,6 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -36,6 +35,7 @@ import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.ui.components.TvAddWebsiteCard
 import com.streamflow.app.ui.components.TvWebsiteCard
+import com.streamflow.app.ui.discover.isCarouselItemFullyVisibleLeft
 import com.streamflow.app.ui.discover.stepCarouselFocus
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
@@ -118,8 +118,7 @@ fun TvWebsitesScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-                .focusRestorer(),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             rowItems.forEachIndexed { colIdx, website ->
@@ -203,8 +202,7 @@ fun TvWebsitesScreen(
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRestorer(),
+                    .fillMaxWidth(),
             ) {
                 itemsIndexed(
                     items = items,
@@ -228,14 +226,7 @@ fun TvWebsitesScreen(
                                             false
                                         }
                                     }
-                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                        if (idx < items.lastIndex) {
-                                            stepCarouselFocus(scope, listState, idx + 1) { target ->
-                                                cardFocusRequesters.getOrPut("$shelfKey-${items[target].id}") { FocusRequester() }
-                                            }
-                                        }
-                                        true
-                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> idx >= items.lastIndex
                                     else -> false
                                 }
                             },

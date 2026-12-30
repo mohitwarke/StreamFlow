@@ -71,7 +71,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -113,8 +112,10 @@ import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.snapshotFlow
 
 private const val PosterAspectRatio = 2f / 3f
 
@@ -784,8 +785,42 @@ fun NativeDiscoverScreen(
         continueWatching.isNotEmpty()
     val blendContinueWatchingIntoHero = showFullBleedHero && showContinueWatchingOnHome
 
-    val bringIntoViewSpec = if (isTv) TvKeepVisibleBringIntoViewSpec else LocalBringIntoViewSpec.current
-    CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
+    // Idle-only 1-row-ahead Coil prefetch via snapshotFlow so scrolling triggers ZERO recompositions.
+    val prefetchContext = LocalContext.current
+    LaunchedEffect(isTv, groupedCategories, posterWidthPx, posterHeightPx) {
+        if (!isTv || groupedCategories.isEmpty()) return@LaunchedEffect
+        snapshotFlow {
+            outerListState.firstVisibleItemIndex to outerListState.isScrollInProgress
+        }
+            .distinctUntilChanged()
+            .collectLatest { (firstIdx, scrolling) ->
+                if (scrolling) return@collectLatest
+                delay(140L)
+                val nextCategoryIdx = (firstIdx + 1).coerceIn(0, groupedCategories.lastIndex)
+                val nextItems = groupedCategories.getOrNull(nextCategoryIdx)?.second?.take(7).orEmpty()
+                val loader = coil.Coil.imageLoader(prefetchContext)
+                nextItems.forEach { item ->
+                    val url = item.posterUrl?.takeIf { it.isNotBlank() } ?: return@forEach
+                    loader.enqueue(
+                        ImageRequest.Builder(prefetchContext)
+                            .data(url)
+                            .memoryCacheKey(url)
+                            .diskCacheKey(url)
+                            .size(posterWidthPx, posterHeightPx)
+                            .allowHardware(true)
+                            .crossfade(false)
+                            .build(),
+                    )
+                }
+            }
+    }
+
+    val platformBringIntoViewSpec = LocalBringIntoViewSpec.current
+    val bringIntoViewSpec = if (isTv) TvKeepVisibleBringIntoViewSpec else platformBringIntoViewSpec
+    CompositionLocalProvider(
+        LocalPlatformBringIntoViewSpec provides platformBringIntoViewSpec,
+        LocalBringIntoViewSpec provides bringIntoViewSpec,
+    ) {
     LazyColumn(
         state = outerListState,
         modifier = modifier.fillMaxSize(),
@@ -797,7 +832,7 @@ fun NativeDiscoverScreen(
                 AppleTvHeroBanner(
                     items = heroItems,
                     isTv = isTv,
-                    autoRotate = isTv && !isOverlayCovered,
+                    autoRotate = !isOverlayCovered,
                     startPadding = shelfStartPad,
                     endPadding = shelfEndPad,
                     onPlay = { item ->

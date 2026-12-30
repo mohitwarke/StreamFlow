@@ -77,7 +77,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -280,7 +279,6 @@ internal fun SourcesDrawerDialog(
                             .fillMaxWidth()
                             .weight(1f)
                             .verticalScroll(rememberScrollState())
-                            .focusRestorer()
                             .padding(top = 12.dp, bottom = 24.dp),
                     ) {
                         SourcesSection(
@@ -311,6 +309,7 @@ internal fun RelatedSection(
     items: List<StreamContent>,
     isLoading: Boolean,
     isTv: Boolean,
+    focusRequesterForId: ((String) -> FocusRequester)? = null,
     onSelectRelated: (StreamContent) -> Unit,
 ) {
     if (!isLoading && items.isEmpty()) return
@@ -354,6 +353,7 @@ internal fun RelatedSection(
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
                     ) {
                         rowItems.forEachIndexed { colIdx, item ->
+                            val itemRequester = focusRequesterForId?.invoke(item.id)
                             // Reuse Homescreen NativePosterCard so ALL thumbnails match Apple TV style uniformly!
                             NativePosterCard(
                                 content = item,
@@ -363,6 +363,7 @@ internal fun RelatedSection(
                                 rankNumber = null,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .then(if (itemRequester != null) Modifier.focusRequester(itemRequester) else Modifier)
                                     .onPreviewKeyEvent { ev ->
                                         if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                         when (ev.nativeKeyEvent.keyCode) {
@@ -518,14 +519,7 @@ internal fun EpisodesSection(
                                         }
                                         true
                                     }
-                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                        if (idx < episodes.lastIndex) {
-                                            stepCarouselFocus(epScope, epListState, idx + 1) { target ->
-                                                focusRequesterForEpisode(episodes[target].episodeNumber)
-                                            }
-                                        }
-                                        true
-                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> idx >= episodes.lastIndex
                                     else -> false
                                 }
                             },
@@ -572,8 +566,7 @@ private fun AppleTvSeasonTab(
                     focusedScale = 1.055f,
                     ringWidth = 0.dp,
                 )
-                .clip(SeasonTabShape)
-                .background(bgColor)
+                .background(bgColor, SeasonTabShape)
                 .tvClickable(onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
@@ -592,8 +585,7 @@ private fun AppleTvSeasonTab(
             modifier = Modifier
                 .width(if (selected && !isFocused) 24.dp else 0.dp)
                 .height(2.dp)
-                .clip(SeasonTabShape)
-                .background(Color.White.copy(alpha = if (selected && !isFocused) 0.90f else 0f)),
+                .background(Color.White.copy(alpha = if (selected && !isFocused) 0.90f else 0f), SeasonTabShape),
         )
     }
 }
@@ -620,7 +612,7 @@ private fun EpisodeCard(
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
     var isFocused by remember { mutableStateOf(false) }
     var isLongPressedExpanded by remember { mutableStateOf(false) }
-    val showExpandedOverview = (isTv && isFocused) || isLongPressedExpanded
+    val showExpandedOverview = isLongPressedExpanded
     val cardWidth = if (isTv) 308.dp else 256.dp
     val interactionSource = remember { MutableInteractionSource() }
     val stillDensity = LocalDensity.current
@@ -669,10 +661,10 @@ private fun EpisodeCard(
                 .tvFocusEffect(
                     focused = isFocused,
                     cornerRadius = 14.dp,
-                    focusedScale = 1.06f,
-                    softSheen = true,
+                    focusedScale = 1.07f,
+                    ringWidth = 0.dp,
+                    clipShape = EpisodeThumbShape,
                 )
-                .clip(EpisodeThumbShape)
                 .background(StreamFlowColors.SurfaceVariant),
         ) {
             if (imageRequest != null) {
@@ -706,8 +698,7 @@ private fun EpisodeCard(
                     modifier = Modifier
                         .size(46.dp)
                         .align(Alignment.Center)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.94f)),
+                        .background(Color.White.copy(alpha = 0.94f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isStarting) {
@@ -753,8 +744,7 @@ private fun EpisodeCard(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(10.dp)
-                        .clip(EpisodeRuntimeShape)
-                        .background(Color.Black.copy(alpha = 0.72f))
+                        .background(Color.Black.copy(alpha = 0.72f), EpisodeRuntimeShape)
                         .padding(horizontal = 7.dp, vertical = 3.dp),
                 )
             }
@@ -997,8 +987,8 @@ private fun StreamSourceRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val isVerified = SourceHealthProbe.isKnownHealthy(candidate.url)
-            val isFailed = SourceHealthProbe.isRecentlyFailed(candidate.url)
+            val isVerified = SourceHealthProbe.isKnownHealthy(candidate)
+            val isFailed = SourceHealthProbe.isRecentlyFailed(candidate)
             val detail = listOfNotNull(
                 candidate.sourceName,
                 candidate.language,

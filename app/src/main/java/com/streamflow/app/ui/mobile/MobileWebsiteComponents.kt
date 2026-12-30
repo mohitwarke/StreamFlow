@@ -84,7 +84,11 @@ fun MobilePillButton(
     val bg = when {
         danger -> StreamFlowColors.Danger
         primary -> Color.White
-        else -> Color.White.copy(alpha = 0.12f)
+        else -> Color(0xFF0E0E12).copy(alpha = 0.78f)
+    }
+    val borderColor = when {
+        danger || primary -> Color.Transparent
+        else -> Color.White.copy(alpha = 0.14f)
     }
     val fg = when {
         danger -> Color.White
@@ -94,8 +98,9 @@ fun MobilePillButton(
     Row(
         modifier = modifier
             .heightIn(min = 40.dp)
+            .background(bg, shape)
+            .border(1.dp, borderColor, shape)
             .clip(shape)
-            .background(bg)
             .tvClickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -128,19 +133,25 @@ fun MobileFilterPill(
 ) {
     val shape = RoundedCornerShape(50)
     val bgColor by animateColorAsState(
-        targetValue = if (selected) Color.White else Color.White.copy(alpha = 0.08f),
+        targetValue = if (selected) Color.White else Color(0xFF0E0E12).copy(alpha = 0.74f),
         animationSpec = tween(190),
         label = "mobileFilterPillBg",
     )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) Color.Transparent else Color.White.copy(alpha = 0.14f),
+        animationSpec = tween(190),
+        label = "mobileFilterPillBorder",
+    )
     val contentColor by animateColorAsState(
-        targetValue = if (selected) Color.Black else Color.White.copy(alpha = 0.78f),
+        targetValue = if (selected) Color.Black else Color.White.copy(alpha = 0.88f),
         animationSpec = tween(190),
         label = "mobileFilterPillText",
     )
     Box(
         modifier = modifier
+            .background(bgColor, shape)
+            .border(1.dp, borderColor, shape)
             .clip(shape)
-            .background(bgColor)
             .tvClickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
@@ -167,9 +178,8 @@ fun MobileSearchField(
         modifier = modifier
             .fillMaxWidth()
             .height(46.dp)
-            .clip(shape)
-            .background(Color.White.copy(alpha = 0.08f))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), shape)
+            .background(Color(0xFF0E0E12).copy(alpha = 0.80f), shape)
+            .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -235,10 +245,10 @@ fun MobileWebsiteCard(
             .clip(shape)
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF24242A), Color(0xFF17171C)),
+                    listOf(Color(0xFF15151B).copy(alpha = 0.94f), Color(0xFF0D0D11).copy(alpha = 0.96f)),
                 ),
             )
-            .border(1.dp, Color.White.copy(alpha = 0.08f), shape)
+            .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -261,7 +271,7 @@ fun MobileWebsiteCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = onToggleFavorite,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
                         imageVector = if (website.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
@@ -273,7 +283,7 @@ fun MobileWebsiteCard(
                 Box {
                     IconButton(
                         onClick = { menuExpanded = true },
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.MoreVert,

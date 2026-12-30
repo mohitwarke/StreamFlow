@@ -9,14 +9,20 @@ import com.streamflow.app.integrations.scrapers.NativeScrapers
 import com.streamflow.app.integrations.scrapers.ScrapeRequest
 import com.streamflow.app.integrations.scrapers.ScraperHttp
 import com.streamflow.app.integrations.scrapers.ScraperResult
+import com.streamflow.app.playback.ProviderOutcome
 import com.streamflow.app.playback.StreamCandidateProvider
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -40,8 +46,17 @@ class PluginManager(
     val state: StateFlow<PluginRepositoryState> = _state.asStateFlow()
 
     private val stateMutex = Mutex()
-    private val requestMutex = Mutex()
+    private val inFlightPluginIds = ConcurrentHashMap.newKeySet<String>()
     private var initialized = false
+
+    private sealed interface SharedRequestResult {
+        data class Resolved(val request: ScrapeRequest?) : SharedRequestResult
+        data object Retry : SharedRequestResult
+    }
+
+    private class SharedRequestAttempt {
+        val result = CompletableDeferred<SharedRequestResult>()
+    }
 
     suspend fun initialize() {
         stateMutex.withLock {
@@ -200,14 +215,57 @@ class PluginManager(
         }
         if (eligible.isEmpty() || enabledPluginIds.isEmpty()) return emptyList()
 
-        var requestResolved = false
+        val requestLock = Any()
+        var requestAttempt: SharedRequestAttempt? = null
         var cachedRequest: ScrapeRequest? = null
-        suspend fun sharedRequest(): ScrapeRequest? = requestMutex.withLock {
-            if (!requestResolved) {
-                cachedRequest = requestProvider()
-                requestResolved = true
+        var requestResolved = false
+        suspend fun sharedRequest(): ScrapeRequest? {
+            while (true) {
+                var owner = false
+                val attempt: SharedRequestAttempt
+                synchronized(requestLock) {
+                    if (requestResolved) return cachedRequest
+                    val existing = requestAttempt
+                    if (existing != null) {
+                        attempt = existing
+                    } else {
+                        attempt = SharedRequestAttempt()
+                        requestAttempt = attempt
+                        owner = true
+                    }
+                }
+                if (owner) {
+                    var outcome: SharedRequestResult = SharedRequestResult.Retry
+                    try {
+                        val resolved = withTimeoutOrNull(4_000L) { requestProvider() }
+                        synchronized(requestLock) {
+                            cachedRequest = resolved
+                            requestResolved = true
+                            if (requestAttempt === attempt) requestAttempt = null
+                        }
+                        outcome = SharedRequestResult.Resolved(resolved)
+                    } catch (e: CancellationException) {
+                        // Cancelling the first provider must not poison the shared lookup for the others.
+                        synchronized(requestLock) {
+                            if (requestAttempt === attempt) requestAttempt = null
+                        }
+                        throw e
+                    } catch (_: Throwable) {
+                        synchronized(requestLock) {
+                            cachedRequest = null
+                            requestResolved = true
+                            if (requestAttempt === attempt) requestAttempt = null
+                        }
+                        outcome = SharedRequestResult.Resolved(null)
+                    } finally {
+                        attempt.result.complete(outcome)
+                    }
+                }
+                when (val result = attempt.result.await()) {
+                    is SharedRequestResult.Resolved -> return result.request
+                    SharedRequestResult.Retry -> continue
+                }
             }
-            cachedRequest
         }
 
         return eligible.map { descriptor ->
@@ -223,30 +281,54 @@ class PluginManager(
                 }
                 override val isPriority: Boolean = false
                 override val isLastResort: Boolean = false
-                override val supportsRetry: Boolean = true
+                override val isPlugin: Boolean = true
+                override val isAnimeOnly: Boolean = descriptor.isAnimeOnly
+                override val supportsRetry: Boolean = false
 
-                override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> {
-                    val request = sharedRequest() ?: return emptyList()
+                override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> =
+                    (fetchOutcome() as? ProviderOutcome.Success)?.candidates.orEmpty()
+
+                override suspend fun fetchOutcome(): ProviderOutcome {
+                    val request = sharedRequest() ?: return ProviderOutcome.Skipped("missing-request")
                     if (descriptor.isAnimeOnly) {
+                        if (request.tmdbId.isBlank()) return ProviderOutcome.Skipped("no-tmdb-id")
                         val isAnime = withTimeoutOrNull(ANIME_CHECK_WAIT_MS) {
-                            http.isAnimeTmdb(request.tmdbId, isMovie = request.isMovie)
-                        } ?: return emptyList()
-                        if (!isAnime) return emptyList()
+                            http.isAnimeTmdbOrNull(request.tmdbId, isMovie = request.isMovie)
+                        } ?: return ProviderOutcome.NetworkError("anime-lookup-failed")
+                        if (!isAnime) return ProviderOutcome.Skipped("not-anime")
+                    }
+                    // Prevent overlapping executions of the same blocking plugin file after a timeout.
+                    // The runtime gate also keeps the plugin busy until a timed-out worker actually exits.
+                    if (!inFlightPluginIds.add(descriptor.id)) {
+                        return ProviderOutcome.Skipped("plugin-busy")
                     }
                     val results = try {
-                        withTimeoutOrNull(budgetMs) {
-                            runtime.execute(descriptor, file, request)
-                        }.orEmpty()
+                        runtime.execute(descriptor, file, request)
+                    } catch (error: PluginTimeoutException) {
+                        logDebug("Plugin ${descriptor.name} timed out: ${error.message}")
+                        return ProviderOutcome.Timeout
+                    } catch (error: PluginBusyException) {
+                        logDebug("Plugin ${descriptor.name} is still running: ${error.message}")
+                        return ProviderOutcome.Skipped("plugin-busy")
                     } catch (e: CancellationException) {
-                        throw e
+                        if (!currentCoroutineContext().isActive) throw e
+                        // A runtime-internal timeout/cancellation must not cancel the whole resolution.
+                        logDebug("Plugin ${descriptor.name} cancelled internally: ${e.message}")
+                        return ProviderOutcome.Timeout
+                    } catch (error: IOException) {
+                        logDebug("Plugin ${descriptor.name} network error: ${error.message}")
+                        return ProviderOutcome.NetworkError(error.message)
                     } catch (error: Throwable) {
                         logDebug("Plugin ${descriptor.name} failed: ${error.message}")
-                        emptyList()
+                        return ProviderOutcome.NetworkError(error.message)
+                    } finally {
+                        inFlightPluginIds.remove(descriptor.id)
                     }
-                    return results
+                    val mapped = results
                         .mapNotNull { result -> NativeScrapers.resultToCandidate(adapter, result, 0) }
                         .distinctBy { it.url }
                         .take(MAX_RESULTS_PER_PLUGIN)
+                    return if (mapped.isEmpty()) ProviderOutcome.Empty else ProviderOutcome.Success(mapped)
                 }
             }
         }

@@ -161,7 +161,9 @@ class Media3PlaybackController(
             keepScreenOn = true
             subtitleView?.apply {
                 setStyle(buildCaptionStyle(preferences.subtitleStylePreset))
+                setApplyEmbeddedFontSizes(false)
                 setFractionalTextSize(preferences.subtitleTextScale.fractionalSize)
+                setBottomPaddingFraction(0.08f)
             }
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -178,7 +180,9 @@ class Media3PlaybackController(
         applyAspectToView(target)
         target.subtitleView?.apply {
             setStyle(buildCaptionStyle(preferences.subtitleStylePreset))
+            setApplyEmbeddedFontSizes(false)
             setFractionalTextSize(preferences.subtitleTextScale.fractionalSize)
+            setBottomPaddingFraction(0.08f)
         }
     }
 
@@ -313,7 +317,12 @@ class Media3PlaybackController(
         selectedAudioId = activeAudioId
             ?: selectedAudioId?.takeIf { id -> audios.any { it.id == id } }
             ?: audios.firstOrNull()?.id
-        selectedSubtitleId = activeSubtitleId ?: SUBTITLE_OFF_TRACK_ID
+        val textDisabled = C.TRACK_TYPE_TEXT in exoPlayer.trackSelectionParameters.disabledTrackTypes
+        selectedSubtitleId = activeSubtitleId
+            ?: selectedSubtitleId.takeIf { id ->
+                !textDisabled && id != SUBTITLE_OFF_TRACK_ID && subtitles.any { it.id == id }
+            }
+            ?: SUBTITLE_OFF_TRACK_ID
 
         // Apply one-shot saved per-series track preferences after the track list is discovered.
         pendingSavedAudioLabel?.let { wanted ->
@@ -327,9 +336,12 @@ class Media3PlaybackController(
             if (wanted.equals("Off", ignoreCase = true)) {
                 applySubtitleSelection(subtitles.first())
             } else {
-                subtitles.firstOrNull { it.label.equals(wanted, ignoreCase = true) }?.let { option ->
-                    applySubtitleSelection(option)
-                }
+                val match = subtitles.firstOrNull { it.label.equals(wanted, ignoreCase = true) }
+                    ?: subtitles.drop(1).firstOrNull {
+                        it.label.contains(wanted, ignoreCase = true) ||
+                            wanted.contains(it.label, ignoreCase = true)
+                    }
+                match?.let { option -> applySubtitleSelection(option) }
             }
         }
         publishTracks()
@@ -474,9 +486,13 @@ class Media3PlaybackController(
         localSubtitles.removeAll { it.label == label }
         localSubtitles.add(LocalSubtitleConfig(uri.toString(), mimeType, label))
         val wasPlaying = exoPlayer.playWhenReady
+        val resumePosMs = currentPositionMs()
         // Re-attach subtitle configurations and auto-select the newly loaded local track.
         pendingSavedSubtitleLabel = label
-        exoPlayer.setMediaItem(Media3PlayerFactory.buildMediaItem(stream, localSubtitles.toList()), false)
+        exoPlayer.setMediaItem(
+            Media3PlayerFactory.buildMediaItem(stream, localSubtitles.toList()),
+            resumePosMs,
+        )
         exoPlayer.prepare()
         if (wasPlaying) exoPlayer.play()
     }

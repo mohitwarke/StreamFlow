@@ -3,11 +3,14 @@ package com.streamflow.app.integrations.debrid
 import com.streamflow.app.integrations.scrapers.ScraperHttp
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -25,11 +28,15 @@ class DebridResolver(
     private val http: ScraperHttp = ScraperHttp.shared,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val cacheTtlMs: Long = CACHE_TTL_MS,
+    private val realDebridBase: String = REAL_DEBRID_BASE,
+    private val premiumizeBase: String = PREMIUMIZE_BASE,
+    private val torboxBase: String = TORBOX_BASE,
 ) {
-    private data class CacheEntry(val link: DebridLink, val expiresAtMs: Long)
+    private data class CacheEntry(val link: DebridLink?, val expiresAtMs: Long)
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
     private val cacheLock = Mutex()
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     suspend fun validate(providerId: String, apiKey: String): Boolean {
         val provider = DebridProviders.byId(providerId) ?: return false
@@ -38,17 +45,17 @@ class DebridResolver(
         return withTimeoutOrNull(VALIDATE_TIMEOUT_MS) {
             val response = when (provider.id) {
                 DEBRID_REAL_DEBRID_ID -> http.fetch(
-                    "$REAL_DEBRID_BASE/user",
+                    "$realDebridBase/user",
                     authHeaders(key),
                     timeoutMs = VALIDATE_TIMEOUT_MS,
                 )
                 DEBRID_PREMIUMIZE_ID -> http.fetch(
-                    "$PREMIUMIZE_BASE/api/account/info",
+                    "$premiumizeBase/api/account/info",
                     authHeaders(key),
                     timeoutMs = VALIDATE_TIMEOUT_MS,
                 )
                 DEBRID_TORBOX_ID -> http.fetch(
-                    "$TORBOX_BASE/v1/api/user/me",
+                    "$torboxBase/v1/api/user/me",
                     authHeaders(key),
                     timeoutMs = VALIDATE_TIMEOUT_MS,
                 )
@@ -79,13 +86,26 @@ class DebridResolver(
 
         return coroutineScope {
             val semaphore = Semaphore(concurrency.coerceAtLeast(1))
-            candidates.map { torrent ->
-                async {
-                    semaphore.withPermit {
+            val channel = Channel<DebridResolvedTorrent?>(candidates.size)
+            val jobs = candidates.map { torrent ->
+                launch {
+                    val resolved = semaphore.withPermit {
                         resolveSingle(credential, torrent)?.let { DebridResolvedTorrent(torrent, it) }
                     }
+                    channel.send(resolved)
                 }
-            }.awaitAll().filterNotNull()
+            }
+            var firstHit: DebridResolvedTorrent? = null
+            for (i in candidates.indices) {
+                val item = channel.receive()
+                if (item != null) {
+                    firstHit = item
+                    break
+                }
+            }
+            // Cancel remaining magnet resolutions immediately once the first working link arrives.
+            jobs.forEach { it.cancel() }
+            if (firstHit != null) listOf(firstHit) else emptyList()
         }
     }
 
@@ -105,16 +125,16 @@ class DebridResolver(
             append(':')
             append(torrent.episode ?: 0)
         }
-        val cached = cacheLock.withLock {
+        val cachedEntry = cacheLock.withLock {
             val entry = cache[key]
             if (entry != null && entry.expiresAtMs > nowMs()) {
-                entry.link
+                entry
             } else {
                 if (entry != null) cache.remove(key)
                 null
             }
         }
-        if (cached != null) return cached
+        if (cachedEntry != null) return cachedEntry.link
 
         val link = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
             when (credential.provider.id) {
@@ -124,19 +144,18 @@ class DebridResolver(
                 else -> null
             }
         }
-        if (link != null) {
-            cacheLock.withLock {
-                val now = nowMs()
-                cache.entries.removeAll { it.value.expiresAtMs <= now }
-                cache[key] = CacheEntry(link, now + cacheTtlMs)
-            }
+        cacheLock.withLock {
+            val now = nowMs()
+            cache.entries.removeAll { it.value.expiresAtMs <= now }
+            val ttl = if (link != null) cacheTtlMs else NEGATIVE_CACHE_TTL_MS
+            cache[key] = CacheEntry(link, now + ttl)
         }
         return link
     }
 
     private suspend fun resolveRealDebrid(apiKey: String, torrent: DebridTorrent): DebridLink? {
         val add = postForm(
-            url = "$REAL_DEBRID_BASE/torrents/addMagnet",
+            url = "$realDebridBase/torrents/addMagnet",
             apiKey = apiKey,
             fields = listOf("magnet" to buildMagnet(torrent)),
             timeoutMs = API_TIMEOUT_MS,
@@ -149,7 +168,7 @@ class DebridResolver(
             var selectedFile: DebridFile? = null
             repeat(5) { attempt ->
                 val infoResponse = http.fetch(
-                    "$REAL_DEBRID_BASE/torrents/info/$id",
+                    "$realDebridBase/torrents/info/$id",
                     authHeaders(apiKey),
                     timeoutMs = API_TIMEOUT_MS,
                 )
@@ -171,7 +190,7 @@ class DebridResolver(
                         ) ?: return null
                         val chosenId = file.id ?: return null
                         val selectResponse = postForm(
-                            url = "$REAL_DEBRID_BASE/torrents/selectFiles/$id",
+                            url = "$realDebridBase/torrents/selectFiles/$id",
                             apiKey = apiKey,
                             fields = listOf("files" to chosenId),
                             timeoutMs = API_TIMEOUT_MS,
@@ -186,7 +205,7 @@ class DebridResolver(
                     val restrictedLink = links.optString(0).trim()
                     if (restrictedLink.isNotEmpty()) {
                         val unrestrict = postForm(
-                            url = "$REAL_DEBRID_BASE/unrestrict/link",
+                            url = "$realDebridBase/unrestrict/link",
                             apiKey = apiKey,
                             fields = listOf("link" to restrictedLink),
                             timeoutMs = API_TIMEOUT_MS,
@@ -214,15 +233,17 @@ class DebridResolver(
             }
             return null
         } finally {
-            if (!resolved) runCatching {
-                withContext(NonCancellable) {
-                    withTimeoutOrNull(CLEANUP_TIMEOUT_MS) {
-                        http.fetch(
-                            "$REAL_DEBRID_BASE/torrents/delete/$id",
-                            authHeaders(apiKey),
-                            method = "DELETE",
-                            timeoutMs = CLEANUP_TIMEOUT_MS,
-                        )
+            if (!resolved) {
+                cleanupScope.launch {
+                    runCatching {
+                        withTimeoutOrNull(CLEANUP_TIMEOUT_MS) {
+                            http.fetch(
+                                "$realDebridBase/torrents/delete/$id",
+                                authHeaders(apiKey),
+                                method = "DELETE",
+                                timeoutMs = CLEANUP_TIMEOUT_MS,
+                            )
+                        }
                     }
                 }
             }
@@ -231,7 +252,7 @@ class DebridResolver(
 
     private suspend fun resolvePremiumize(apiKey: String, torrent: DebridTorrent): DebridLink? {
         val response = postForm(
-            url = "$PREMIUMIZE_BASE/api/transfer/directdl",
+            url = "$premiumizeBase/api/transfer/directdl",
             apiKey = apiKey,
             fields = listOf("src" to buildMagnet(torrent)),
             timeoutMs = API_TIMEOUT_MS,
@@ -281,7 +302,7 @@ class DebridResolver(
             ),
         )
         val create = http.fetch(
-            "$TORBOX_BASE/v1/api/torrents/createtorrent",
+            "$torboxBase/v1/api/torrents/createtorrent",
             authHeaders(apiKey) + mapOf("Content-Type" to "multipart/form-data; boundary=$boundary"),
             method = "POST",
             body = multipart,
@@ -294,7 +315,7 @@ class DebridResolver(
         val torrentId = createData.intValue("torrent_id") ?: createData.intValue("id") ?: return null
 
         val list = http.fetch(
-            "$TORBOX_BASE/v1/api/torrents/mylist?id=$torrentId&bypass_cache=true",
+            "$torboxBase/v1/api/torrents/mylist?id=$torrentId&bypass_cache=true",
             authHeaders(apiKey),
             timeoutMs = API_TIMEOUT_MS,
         )
@@ -327,7 +348,7 @@ class DebridResolver(
             )
         )
         val linkResponse = http.fetch(
-            "$TORBOX_BASE/v1/api/torrents/requestdl?$query",
+            "$torboxBase/v1/api/torrents/requestdl?$query",
             authHeaders(apiKey),
             timeoutMs = API_TIMEOUT_MS,
         )
@@ -446,6 +467,7 @@ class DebridResolver(
         const val RESOLVE_TIMEOUT_MS = 10_000L
         const val CLEANUP_TIMEOUT_MS = 3_000L
         const val CACHE_TTL_MS = 5 * 60_000L
+        const val NEGATIVE_CACHE_TTL_MS = 60_000L
         const val MAX_ATTEMPTS = 4
         const val MAX_CONCURRENCY = 4
     }

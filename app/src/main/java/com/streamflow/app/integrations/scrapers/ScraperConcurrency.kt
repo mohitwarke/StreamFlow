@@ -5,26 +5,32 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 
 /**
- * Runs [block] for every item concurrently, each under its own [timeoutMs]. Non-null results are collected in
- * completion order; as soon as [enough] says the collected list is sufficient (or everything settled) the
- * remaining work is cancelled and the list returned. Failures and timeouts of single items are swallowed.
+ * Runs [block] for every item concurrently (bounded to [maxConcurrency]), each under its own [timeoutMs].
+ * Non-null results are collected in completion order; as soon as [enough] says the collected list is sufficient
+ * (or everything settled) the remaining work is cancelled and the list returned.
  */
 suspend fun <T, R : Any> parallelUntil(
     items: List<T>,
     timeoutMs: Long,
+    maxConcurrency: Int = 6,
     enough: (List<R>) -> Boolean = { false },
     block: suspend (T) -> R?,
 ): List<R> {
     if (items.isEmpty()) return emptyList()
     return coroutineScope {
+        val semaphore = Semaphore(maxConcurrency.coerceAtLeast(1))
         val channel = Channel<R?>(items.size)
         val jobs = items.map { item ->
             launch {
                 val result: R? = try {
-                    withTimeout(timeoutMs) { block(item) }
+                    semaphore.withPermit {
+                        withTimeout(timeoutMs) { block(item) }
+                    }
                 } catch (_: TimeoutCancellationException) {
                     null
                 } catch (e: CancellationException) {

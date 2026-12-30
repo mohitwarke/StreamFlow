@@ -1,9 +1,7 @@
 package com.streamflow.app.playback
 
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.joinAll
@@ -14,21 +12,55 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** Typed provider execution outcome separating real failures from empty/skipped results. */
+sealed interface ProviderOutcome {
+    data class Success(val candidates: List<ResolvedStreamCandidate>) : ProviderOutcome
+    data object Empty : ProviderOutcome
+    data class Skipped(val reason: String? = null) : ProviderOutcome
+    data object Timeout : ProviderOutcome
+    data class HttpError(val statusCode: Int, val message: String? = null) : ProviderOutcome
+    data class NetworkError(val message: String? = null) : ProviderOutcome
+}
+
+val ProviderOutcome.isTransientFailure: Boolean
+    get() = when (this) {
+        is ProviderOutcome.NetworkError -> true
+        is ProviderOutcome.HttpError -> statusCode == 429 || statusCode >= 500
+        else -> false
+    }
+
 interface StreamCandidateProvider {
     val providerId: String
     val displayName: String
     val budgetMs: Long get() = 8_000L
 
-    /** Priority-tier providers resolve before lower-tier results are exposed. */
+    /** Priority-tier providers rank ahead of lower-tier candidates when published. */
     val isPriority: Boolean get() = false
 
     /** Last-resort providers run only when no regular source produced a candidate. */
     val isLastResort: Boolean get() = false
 
-    /** Allows one bounded second attempt after all regular first attempts finish. */
+    /** Low-priority plugin providers run inside a separate bounded pool. */
+    val isPlugin: Boolean get() = false
+
+    /** Anime-only providers can be skipped or deprioritized before scheduling. */
+    val isAnimeOnly: Boolean get() = false
+
+    /**
+     * Allows one bounded retry strictly on transient errors (network / HTTP 429 / 5xx).
+     * Timeouts and plain [ProviderOutcome.Empty] results are never retried blindly.
+     */
     val supportsRetry: Boolean get() = false
 
-    suspend fun fetchCandidates(): List<ResolvedStreamCandidate>
+    /** Opt-in retry for empty results only when justified by diagnostics. */
+    val supportsEmptyRetry: Boolean get() = false
+
+    suspend fun fetchCandidates(): List<ResolvedStreamCandidate> = emptyList()
+
+    suspend fun fetchOutcome(): ProviderOutcome {
+        val candidates = fetchCandidates()
+        return if (candidates.isEmpty()) ProviderOutcome.Empty else ProviderOutcome.Success(candidates)
+    }
 }
 
 data class SourceResolutionUpdate(
@@ -40,16 +72,18 @@ data class SourceResolutionUpdate(
 
 /**
  * Parallel, bounded stream resolver adapted for 2 GB RAM Android TVs:
- * - Runs up to [maxConcurrency] regular sources simultaneously.
- * - Enforces per-source timeout budgets so slow/offline sources never stall playback.
- * - Priority-tier results (CNCVerse / HdHub) are held ahead of lower tiers for up to [PRIORITY_WAIT_MS].
- * - Empty retry-capable sources get one second attempt (max [SECOND_ASKS_AT_ONCE]) after the first round.
+ * - Runs regular sources, plugins, and retries in separate bounded permit pools.
+ * - Owns per-provider timeout budgets so hangs record [ProviderOutcomeKind.TIMEOUT] cleanly.
+ * - Publishes candidates immediately as each source completes (priority boosts ranking only).
+ * - Retries strictly on transient failures (never on timeout or plain empty by default).
+ * - Merges duplicate URLs so subtitles and non-null headers/cookies survive across providers.
  * - Last-resort sources (Torrentio) run only when every regular source produced nothing.
- * - Emits deduplicated, priority-ranked results incrementally as each source completes.
  */
 class SourceResolver(
     private val maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
+    private val maxPluginConcurrency: Int = DEFAULT_MAX_PLUGIN_CONCURRENCY,
     private val health: ProviderHealthTracker = ProviderHealthTracker(),
+    private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     fun resolve(providers: List<StreamCandidateProvider>): Flow<SourceResolutionUpdate> = channelFlow {
         if (providers.isEmpty()) {
@@ -57,26 +91,37 @@ class SourceResolver(
             return@channelFlow
         }
 
-        val now = System.currentTimeMillis()
-        val (healthyProviders, openProviders) = providers.partition { !health.isOpen(it.providerId, now) }
-        val skippedCount = openProviders.size
+        val now = clock()
+        // Reserve half-open slots for regular providers only; last-resort providers acquire lazily
+        // only when regular sources produce nothing so skipped providers never leak reservations.
+        val regularCandidates = providers.filterNot { it.isLastResort }
+        val lastResortCandidates = providers.filter { it.isLastResort }
+        val regular = mutableListOf<StreamCandidateProvider>()
+        var skippedCount = 0
+        for (provider in regularCandidates) {
+            if (health.tryAcquireExecution(provider.providerId, now)) {
+                regular.add(provider)
+            } else {
+                skippedCount++
+            }
+        }
+        val lastResort = lastResortCandidates.filter { !health.isOpen(it.providerId, now) }
+        skippedCount += (lastResortCandidates.size - lastResort.size)
         val total = providers.size
-        val regular = healthyProviders.filterNot { it.isLastResort }
-        val lastResort = healthyProviders.filter { it.isLastResort }
-        val semaphore = Semaphore(maxConcurrency.coerceAtLeast(1))
-        val retrySemaphore = Semaphore(SECOND_ASKS_AT_ONCE)
+        // Schedule priority and faster-budget providers ahead of heavier ones to avoid head-of-line blocking.
+        regular.sortWith(
+            compareByDescending<StreamCandidateProvider> { it.isPriority }
+                .thenBy { it.isPlugin }
+                .thenBy { it.isAnimeOnly }
+                .thenBy { it.budgetMs },
+        )
+
+        val mainSemaphore = Semaphore(maxConcurrency.coerceAtLeast(1))
+        val pluginSemaphore = Semaphore(maxPluginConcurrency.coerceAtLeast(1))
+        val retrySemaphore = Semaphore(MAX_RETRIES_AT_ONCE)
         val mutex = Mutex()
         val collected = linkedMapOf<String, ResolvedStreamCandidate>()
-
-        val priorityCount = regular.count { it.isPriority }
-        val priorityPending = AtomicInteger(priorityCount)
-        val priorityDone = CompletableDeferred<Unit>().also {
-            if (priorityCount == 0) it.complete(Unit)
-        }
-        val firstRoundLeft = AtomicInteger(regular.size)
-        val firstRoundDone = CompletableDeferred<Unit>().also {
-            if (regular.isEmpty()) it.complete(Unit)
-        }
+        var completed = skippedCount
 
         send(
             SourceResolutionUpdate(
@@ -97,42 +142,124 @@ class SourceResolver(
             )
             return@channelFlow
         }
-        var completed = skippedCount
 
-        suspend fun execute(provider: StreamCandidateProvider): List<ResolvedStreamCandidate> = try {
-            semaphore.withPermit {
-                val result = withTimeoutOrNull(provider.budgetMs.coerceAtLeast(500L)) {
-                    provider.fetchCandidates()
-                }
-                if (result == null) {
-                    // Timed out: mark failure so repeated hangs open the provider circuit breaker.
-                    health.recordFailure(provider.providerId)
-                    emptyList()
-                } else {
+        fun recordOutcome(provider: StreamCandidateProvider, outcome: ProviderOutcome, latencyMs: Long) {
+            val nowMs = clock()
+            when (outcome) {
+                is ProviderOutcome.Success -> {
                     health.recordSuccess(provider.providerId)
-                    result
+                    health.recordDiagnostic(
+                        provider.providerId,
+                        ProviderOutcomeKind.SUCCESS,
+                        latencyMs,
+                        outcome.candidates.size,
+                        nowMs,
+                    )
+                }
+                ProviderOutcome.Empty -> {
+                    health.recordEmpty(provider.providerId)
+                    health.recordDiagnostic(
+                        provider.providerId,
+                        ProviderOutcomeKind.EMPTY,
+                        latencyMs,
+                        0,
+                        nowMs,
+                    )
+                }
+                is ProviderOutcome.Skipped -> {
+                    health.releaseHalfOpen(provider.providerId)
+                    health.recordDiagnostic(
+                        provider.providerId,
+                        ProviderOutcomeKind.SKIPPED,
+                        latencyMs,
+                        0,
+                        nowMs,
+                    )
+                }
+                ProviderOutcome.Timeout -> {
+                    health.recordFailure(
+                        provider.providerId,
+                        nowMs = nowMs,
+                        baseCooldownOverrideMs = ProviderHealthTracker.DEFAULT_TIMEOUT_COOLDOWN_MS,
+                    )
+                    health.recordDiagnostic(
+                        provider.providerId,
+                        ProviderOutcomeKind.TIMEOUT,
+                        latencyMs,
+                        0,
+                        nowMs,
+                    )
+                }
+                is ProviderOutcome.HttpError -> {
+                    // Only transient server/rate-limit errors (429 / 5xx) trip the circuit breaker; 4xx do not.
+                    if (outcome.isTransientFailure) {
+                        health.recordFailure(provider.providerId, nowMs = nowMs)
+                    } else {
+                        health.recordEmpty(provider.providerId)
+                    }
+                    health.recordDiagnostic(
+                        provider.providerId,
+                        ProviderOutcomeKind.HTTP_ERROR,
+                        latencyMs,
+                        0,
+                        nowMs,
+                    )
+                }
+                is ProviderOutcome.NetworkError -> {
+                    health.recordFailure(provider.providerId, nowMs = nowMs)
+                    health.recordDiagnostic(
+                        provider.providerId,
+                        ProviderOutcomeKind.NETWORK_ERROR,
+                        latencyMs,
+                        0,
+                        nowMs,
+                    )
                 }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            health.recordFailure(provider.providerId)
-            emptyList()
+        }
+
+        suspend fun execute(
+            provider: StreamCandidateProvider,
+            permitPool: Semaphore,
+        ): ProviderOutcome {
+            var outcomeRecorded = false
+            return try {
+                permitPool.withPermit {
+                    val startMs = clock()
+                    val result = withTimeoutOrNull(provider.budgetMs.coerceAtLeast(500L)) {
+                        provider.fetchOutcome()
+                    } ?: ProviderOutcome.Timeout
+                    val latencyMs = (clock() - startMs).coerceAtLeast(0L)
+                    recordOutcome(provider, result, latencyMs)
+                    outcomeRecorded = true
+                    result
+                }
+            } catch (e: CancellationException) {
+                if (!outcomeRecorded) health.releaseHalfOpen(provider.providerId)
+                throw e
+            } catch (e: Exception) {
+                val err = ProviderOutcome.NetworkError(e.message)
+                recordOutcome(provider, err, 0L)
+                outcomeRecorded = true
+                err
+            }
         }
 
         suspend fun publish(results: List<ResolvedStreamCandidate>?, advanceBy: Int) {
             val snapshot = mutex.withLock {
-                results?.forEach { item ->
-                    val existing = collected[item.url]
-                    if (existing == null || item.priorityScore > existing.priorityScore) {
-                        collected[item.url] = item
+                results?.forEach { incoming ->
+                    val existing = collected[incoming.url]
+                    collected[incoming.url] = if (existing == null) {
+                        incoming
+                    } else {
+                        mergeCandidates(existing, incoming)
                     }
                 }
                 completed += advanceBy
                 SourceResolutionUpdate(
                     candidates = collected.values
                         .sortedWith(
-                            compareBy<ResolvedStreamCandidate> { SourceHealthProbe.isRecentlyFailed(it.url) }
+                            compareBy<ResolvedStreamCandidate> { SourceHealthProbe.isRecentlyFailed(it) }
                                 .thenByDescending { it.hasMultiAudio }
                                 .thenByDescending { it.priorityScore },
                         )
@@ -145,32 +272,54 @@ class SourceResolver(
             send(snapshot)
         }
 
-        val jobs = regular.map { provider ->
+        val retryJobs = mutableListOf<kotlinx.coroutines.Job>()
+        val retryMutex = Mutex()
+
+        val completedOutcomes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val firstPassJobs = regular.map { provider ->
             launch {
-                var results = execute(provider)
-                if (provider.isPriority && priorityPending.decrementAndGet() <= 0) {
-                    priorityDone.complete(Unit)
+                try {
+                    val pool = if (provider.isPlugin) pluginSemaphore else mainSemaphore
+                    val outcome = execute(provider, pool)
+                    completedOutcomes.add(provider.providerId)
+                    val firstCandidates = (outcome as? ProviderOutcome.Success)?.candidates
+                    // Advance progress immediately when the first attempt completes; never wait behind retries.
+                    val shouldRetry = (outcome.isTransientFailure && provider.supportsRetry) ||
+                        (outcome is ProviderOutcome.Empty && provider.supportsEmptyRetry)
+                    publish(firstCandidates, advanceBy = if (shouldRetry) 0 else 1)
+
+                    if (shouldRetry) {
+                        val job = launch {
+                            val retryOutcome = withTimeoutOrNull(RETRY_LIMIT_MS) {
+                                // Dedicated retry pool never competes with queued first attempts.
+                                execute(provider, retrySemaphore)
+                            } ?: ProviderOutcome.Timeout.also {
+                                recordOutcome(provider, it, RETRY_LIMIT_MS)
+                            }
+                            val retryCandidates = (retryOutcome as? ProviderOutcome.Success)?.candidates
+                            publish(retryCandidates, advanceBy = 1)
+                        }
+                        retryMutex.withLock { retryJobs.add(job) }
+                    }
+                } finally {
+                    if (provider.providerId !in completedOutcomes) {
+                        health.releaseHalfOpen(provider.providerId)
+                    }
                 }
-                if (firstRoundLeft.decrementAndGet() <= 0) {
-                    firstRoundDone.complete(Unit)
-                }
-                if (results.isEmpty() && provider.supportsRetry && firstRoundLeft.get() <= 0) {
-                    results = withTimeoutOrNull(SECOND_ASK_LIMIT_MS) {
-                        retrySemaphore.withPermit { execute(provider) }
-                    }.orEmpty()
-                } else if (results.isEmpty() && provider.supportsRetry) {
-                    withTimeoutOrNull(FIRST_ROUND_WAIT_MS) { firstRoundDone.await() }
-                    results = withTimeoutOrNull(SECOND_ASK_LIMIT_MS) {
-                        retrySemaphore.withPermit { execute(provider) }
-                    }.orEmpty()
-                }
-                if (results.isNotEmpty() && !provider.isPriority) {
-                    withTimeoutOrNull(PRIORITY_WAIT_MS) { priorityDone.await() }
-                }
-                publish(results, 1)
             }
         }
-        jobs.joinAll()
+        try {
+            firstPassJobs.joinAll()
+            val pendingRetries = retryMutex.withLock { retryJobs.toList() }
+            pendingRetries.joinAll()
+        } finally {
+            // Release any half-open reservation that never entered execute() due to cancellation.
+            for (provider in regular) {
+                if (provider.providerId !in completedOutcomes) {
+                    health.releaseHalfOpen(provider.providerId)
+                }
+            }
+        }
 
         if (lastResort.isNotEmpty()) {
             val hasRegularResults = mutex.withLock { collected.isNotEmpty() }
@@ -178,18 +327,54 @@ class SourceResolver(
                 publish(null, lastResort.size)
             } else {
                 for (provider in lastResort) {
-                    publish(execute(provider), 1)
+                    if (!health.tryAcquireExecution(provider.providerId, clock())) {
+                        publish(null, 1)
+                        continue
+                    }
+                    var executed = false
+                    try {
+                        val outcome = execute(provider, mainSemaphore)
+                        executed = true
+                        publish((outcome as? ProviderOutcome.Success)?.candidates, 1)
+                    } finally {
+                        if (!executed) health.releaseHalfOpen(provider.providerId)
+                    }
                 }
             }
         }
     }
 
+    private fun mergeCandidates(
+        existing: ResolvedStreamCandidate,
+        incoming: ResolvedStreamCandidate,
+    ): ResolvedStreamCandidate {
+        val primary = if (incoming.priorityScore > existing.priorityScore) incoming else existing
+        val secondary = if (primary === incoming) existing else incoming
+        val mergedSubs = (primary.subtitleTracks + secondary.subtitleTracks)
+            .distinctBy { it.url }
+        val mergedHeaders = LinkedHashMap<String, String>(secondary.extraHeaders.size + primary.extraHeaders.size).apply {
+            putAll(secondary.extraHeaders)
+            putAll(primary.extraHeaders)
+        }
+        return primary.copy(
+            refererUrl = primary.refererUrl ?: secondary.refererUrl,
+            originUrl = primary.originUrl ?: secondary.originUrl,
+            cookieHeader = primary.cookieHeader ?: secondary.cookieHeader,
+            userAgent = primary.userAgent ?: secondary.userAgent,
+            mimeType = primary.mimeType ?: secondary.mimeType,
+            language = primary.language ?: secondary.language,
+            size = primary.size ?: secondary.size,
+            subtitleTracks = mergedSubs,
+            extraHeaders = mergedHeaders,
+            hasMultiAudio = primary.hasMultiAudio || secondary.hasMultiAudio,
+        )
+    }
+
     companion object {
         const val DEFAULT_MAX_CONCURRENCY = 4
-        const val SECOND_ASKS_AT_ONCE = 4
-        const val PRIORITY_WAIT_MS = 7_000L
-        const val FIRST_ROUND_WAIT_MS = 10_000L
-        const val SECOND_ASK_LIMIT_MS = 12_000L
+        const val DEFAULT_MAX_PLUGIN_CONCURRENCY = 2
+        const val MAX_RETRIES_AT_ONCE = 2
+        const val RETRY_LIMIT_MS = 10_000L
         private const val MAX_RESULTS = 40
     }
 }

@@ -1,6 +1,8 @@
 package com.streamflow.app.ui.components
 
 import android.view.KeyEvent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -84,22 +86,35 @@ fun UniversalActionButton(
     val isExpanded = !expandable || isActive
 
     val showSolidWhite = isActive || (!isTv && isPrimary)
-    val containerColor = when {
-        showSolidWhite -> FocusedFill
-        isPrimary -> ObsidianPrimaryFill
-        isHighlighted -> Color.White.copy(alpha = 0.20f)
-        else -> ObsidianGlassFill
-    }
-    val contentColor = when {
-        showSolidWhite -> FocusedContent
-        else -> Color.White.copy(alpha = 0.94f)
-    }
-    val borderColor = when {
-        showSolidWhite -> Color.Transparent
-        isPrimary -> ObsidianPrimaryBorder
-        isHighlighted -> Color.White.copy(alpha = 0.30f)
-        else -> ObsidianGlassBorder
-    }
+    val colorSpec = tween<Color>(durationMillis = 135, easing = AppleTvEaseOut)
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            showSolidWhite -> FocusedFill
+            isPrimary -> ObsidianPrimaryFill
+            isHighlighted -> Color.White.copy(alpha = 0.20f)
+            else -> ObsidianGlassFill
+        },
+        animationSpec = colorSpec,
+        label = "actionBtnBg",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when {
+            showSolidWhite -> FocusedContent
+            else -> Color.White.copy(alpha = 0.94f)
+        },
+        animationSpec = colorSpec,
+        label = "actionBtnFg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            showSolidWhite -> Color.Transparent
+            isPrimary -> ObsidianPrimaryBorder
+            isHighlighted -> Color.White.copy(alpha = 0.30f)
+            else -> ObsidianGlassBorder
+        },
+        animationSpec = colorSpec,
+        label = "actionBtnBorder",
+    )
 
     Row(
         modifier = modifier
@@ -112,8 +127,7 @@ fun UniversalActionButton(
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
-            .clip(PillCapsuleShape)
-            .background(containerColor)
+            .background(containerColor, PillCapsuleShape)
             .border(1.dp, borderColor, PillCapsuleShape)
             .clickable(
                 interactionSource = interactionSource,
@@ -167,20 +181,33 @@ fun UniversalIconButton(
     var isFocused by remember { mutableStateOf(false) }
 
     val showSolidWhite = isFocused || (!isTv && isPrimary)
-    val containerColor = when {
-        showSolidWhite -> FocusedFill
-        isPrimary -> ObsidianPrimaryFill
-        else -> ObsidianGlassFill
-    }
-    val contentColor = when {
-        showSolidWhite -> FocusedContent
-        else -> Color.White.copy(alpha = 0.94f)
-    }
-    val borderColor = when {
-        showSolidWhite -> Color.Transparent
-        isPrimary -> ObsidianPrimaryBorder
-        else -> ObsidianGlassBorder
-    }
+    val colorSpec = tween<Color>(durationMillis = 135, easing = AppleTvEaseOut)
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            showSolidWhite -> FocusedFill
+            isPrimary -> ObsidianPrimaryFill
+            else -> ObsidianGlassFill
+        },
+        animationSpec = colorSpec,
+        label = "iconBtnBg",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when {
+            showSolidWhite -> FocusedContent
+            else -> Color.White.copy(alpha = 0.94f)
+        },
+        animationSpec = colorSpec,
+        label = "iconBtnFg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            showSolidWhite -> Color.Transparent
+            isPrimary -> ObsidianPrimaryBorder
+            else -> ObsidianGlassBorder
+        },
+        animationSpec = colorSpec,
+        label = "iconBtnBorder",
+    )
 
     Box(
         modifier = modifier
@@ -192,8 +219,7 @@ fun UniversalIconButton(
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
-            .clip(CircleShape)
-            .background(containerColor)
+            .background(containerColor, CircleShape)
             .border(1.dp, borderColor, CircleShape)
             .tvClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -224,9 +250,22 @@ fun UniversalRepeatableIconButton(
     val scope = rememberCoroutineScope()
 
     val isActive = isPressed || isFocused
-    val containerColor = if (isActive) FocusedFill else ObsidianGlassFill
-    val contentColor = if (isActive) FocusedContent else Color.White.copy(alpha = 0.92f)
-    val borderColor = if (isActive) Color.Transparent else ObsidianGlassBorder
+    val colorSpec = tween<Color>(durationMillis = 120, easing = AppleTvEaseOut)
+    val containerColor by animateColorAsState(
+        targetValue = if (isActive) FocusedFill else ObsidianGlassFill,
+        animationSpec = colorSpec,
+        label = "repeatBtnBg",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (isActive) FocusedContent else Color.White.copy(alpha = 0.92f),
+        animationSpec = colorSpec,
+        label = "repeatBtnFg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isActive) Color.Transparent else ObsidianGlassBorder,
+        animationSpec = colorSpec,
+        label = "repeatBtnBorder",
+    )
 
     Box(
         modifier = modifier
@@ -238,8 +277,7 @@ fun UniversalRepeatableIconButton(
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
-            .clip(CircleShape)
-            .background(containerColor)
+            .background(containerColor, CircleShape)
             .border(1.dp, borderColor, CircleShape)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->

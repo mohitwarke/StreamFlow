@@ -1,9 +1,11 @@
 // Adapted from upstream GPLv3 native scrapers (see THIRD_PARTY_NOTICES.md). Plain HTTP/JSON/HTML parsing only.
 package com.streamflow.app.integrations.scrapers
 import android.util.Base64
+import com.streamflow.app.playback.SourceHealthProbe
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.net.URLDecoder
-import java.util.concurrent.ConcurrentHashMap
 
 /** One playable candidate produced by the HubCloud-family resolvers. */
 class HubLink(
@@ -51,36 +53,58 @@ internal fun containerType(url: String): String =
     if (Regex("\\.mp4(\\?|&|$)", RegexOption.IGNORE_CASE).containsMatchIn(url)) "mp4" else "mkv"
 
 /** Site domains: read from the community urls.json (domains rotate), with built-in fallbacks. Cached 6 h. */
-internal class SiteDomains(private val http: ScraperHttp) {
+internal class SiteDomains(
+    private val http: ScraperHttp,
+    private val urlsJsonUrl: String = URLS_JSON,
+) {
     private suspend fun load() {
-        if (System.currentTimeMillis() - at < 6 * 3_600_000L && map.isNotEmpty()) return
-        if (System.currentTimeMillis() - at < 60_000L) return // a failed load is retried at most once a minute
-        at = System.currentTimeMillis()
-        val r = http.fetch(URLS_JSON, timeoutMs = 4_000, maxBytes = 64 * 1024)
-        if (r != null && r.ok) {
-            val o = runCatching { JSONObject(r.text) }.getOrNull() ?: return
-            val m = HashMap<String, String>()
-            o.keys().forEach { k -> o.optString(k).takeIf { it.startsWith("http") }?.let { m[k] = it.trimEnd('/') } }
-            map = m
+        val now = System.currentTimeMillis()
+        if (now - at < 6 * 3_600_000L && map.isNotEmpty()) return
+        if (now - at < 60_000L) return
+        loadMutex.withLock {
+            val nowLocked = System.currentTimeMillis()
+            if (nowLocked - at < 6 * 3_600_000L && map.isNotEmpty()) return@withLock
+            if (nowLocked - at < 60_000L) return@withLock
+            val r = http.fetch(urlsJsonUrl, timeoutMs = 4_000, maxBytes = 64 * 1024)
+            at = System.currentTimeMillis()
+            if (r != null && r.ok) {
+                val o = runCatching { JSONObject(r.text) }.getOrNull() ?: return@withLock
+                val m = HashMap<String, String>()
+                o.keys().forEach { k -> o.optString(k).takeIf { it.startsWith("http") }?.let { m[k] = it.trimEnd('/') } }
+                map = m
+            }
         }
     }
 
     /** Candidate base URLs for [key]: the published one first, then the fallbacks. */
     suspend fun candidates(key: String, vararg fallbacks: String): List<String> {
         load()
+        val now = System.currentTimeMillis()
+        if (ScraperHttp.deadHosts.size > 64) {
+            ScraperHttp.deadHosts.entries.removeIf { it.value <= now }
+        }
         return (listOfNotNull(map[key]) + fallbacks.toList()).map { it.trimEnd('/') }.distinct()
-            .filter { (ScraperHttp.deadHosts[ScraperHttp.hostOf(it)] ?: 0L) < System.currentTimeMillis() }
+            .filter { (ScraperHttp.deadHosts[ScraperHttp.hostOf(it)] ?: 0L) < now }
     }
 
     fun markDead(base: String) {
-        ScraperHttp.deadHosts[ScraperHttp.hostOf(base)] = System.currentTimeMillis() + 5 * 60_000L
+        val host = ScraperHttp.hostOf(base)
+        if (host.isNotBlank()) {
+            ScraperHttp.deadHosts[host] = System.currentTimeMillis() + 5 * 60_000L
+        }
     }
 
-    private companion object {
-        // shared by every scraper: one urls.json read per process
+    internal companion object {
+        // Shared by every scraper: single-flight urls.json read per process.
+        val loadMutex = Mutex()
         @Volatile var at = 0L
         @Volatile var map: Map<String, String> = emptyMap()
         const val URLS_JSON = "https://raw.githubusercontent.com/SaurabhKaperwan/Utils/refs/heads/main/urls.json"
+
+        fun resetForTests() {
+            at = 0L
+            map = emptyMap()
+        }
     }
 }
 
@@ -90,7 +114,11 @@ internal class SiteDomains(private val http: ScraperHttp) {
  * page does not hand out a link in its HTML, the chain returns nothing.
  */
 internal class HubResolver(private val http: ScraperHttp) {
-    private val cache = ConcurrentHashMap<String, Pair<Long, List<HubLink>>>()
+    private val cacheLock = Any()
+    private val cache = object : LinkedHashMap<String, Pair<Long, List<HubLink>>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<HubLink>>>?): Boolean =
+            size > 64
+    }
 
     private suspend fun page(url: String, referer: String? = null, timeoutMs: Long = 8_000): String? {
         val h = HashMap<String, String>()
@@ -133,7 +161,14 @@ internal class HubResolver(private val http: ScraperHttp) {
     suspend fun resolve(rawUrl: String, depth: Int = 0): List<HubLink> {
         if (depth > 3) return emptyList()
         val url = unwrap(rawUrl) ?: return emptyList()
-        cache[url]?.let { if (System.currentTimeMillis() - it.first < 300_000) return it.second }
+        val now = System.currentTimeMillis()
+        synchronized(cacheLock) {
+            cache[url]?.let { (ts, links) ->
+                val ttl = if (links.isEmpty()) 60_000L else 300_000L
+                if (now - ts < ttl) return links
+                cache.remove(url)
+            }
+        }
         val host = ScraperHttp.hostOf(url).lowercase()
         val out: List<HubLink> = when {
             host.contains("hubcloud") -> hubcloud(url)
@@ -147,7 +182,9 @@ internal class HubResolver(private val http: ScraperHttp) {
             }
             else -> emptyList()
         }
-        if (out.isNotEmpty()) cache[url] = System.currentTimeMillis() to out
+        synchronized(cacheLock) {
+            cache[url] = System.currentTimeMillis() to out
+        }
         return out
     }
 
@@ -261,8 +298,16 @@ internal suspend fun ScraperHttp.verifyAndMap(
     provider: String,
     timeoutMs: Long = 9_000
 ): List<ScraperResult> {
-    val ok = parallelUntil<HubCand, HubCand>(items = cands.distinctBy { it.link.url }.take(24), timeoutMs = timeoutMs) { c ->
-        if (isVideo(c.link.url, c.link.headers, timeoutMs = timeoutMs - 1_500)) c else null
+    val ok = parallelUntil<HubCand, HubCand>(
+        items = cands.distinctBy { it.link.url }.take(12),
+        timeoutMs = timeoutMs,
+        maxConcurrency = 4,
+    ) { c ->
+        if (probeVideoStatus(c.link.url, c.link.headers, timeoutMs = (timeoutMs - 1_500).coerceAtLeast(2_000L)) == ScraperHttp.VideoProbeOutcome.ALIVE) {
+            c
+        } else {
+            null
+        }
     }
     return ok.sortedWith(compareBy<HubCand>({ qualityRank(it.quality) }, { it.link.server })).map { c ->
         val clean = c.title.replace(Regex("\\.(mkv|mp4|avi|webm|m4v)$", RegexOption.IGNORE_CASE), "")

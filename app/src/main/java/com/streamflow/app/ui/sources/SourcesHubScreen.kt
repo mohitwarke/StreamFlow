@@ -92,8 +92,8 @@ private enum class SourcesCategory(val label: String) {
 }
 
 private val SourcesCardShape = RoundedCornerShape(18.dp)
-private val SourcesCardBg = Color.White.copy(alpha = 0.065f)
-private val SourcesCardBorder = Color.White.copy(alpha = 0.08f)
+private val SourcesCardBg = Color(0xFF0E0E12).copy(alpha = 0.82f)
+private val SourcesCardBorder = Color.White.copy(alpha = 0.12f)
 
 @Composable
 fun SourcesHubScreen(

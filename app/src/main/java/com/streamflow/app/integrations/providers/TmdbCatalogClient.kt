@@ -4,21 +4,33 @@ import androidx.compose.runtime.Immutable
 import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.ImdbIdParser
 import com.streamflow.app.integrations.core.StreamContent
-import java.io.BufferedReader
+import com.streamflow.app.integrations.scrapers.ScraperHttp
+import java.io.IOException
 import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
 
 data class TmdbFetchResult(
@@ -87,7 +99,7 @@ data class TmdbContentDetails(
 )
 
 /**
- * Lightweight, zero-extra-dependency TMDB v3 metadata client using HttpURLConnection + org.json.
+ * Lightweight TMDB v3 metadata client using OkHttp (shared connection pool, cancellable async calls) + org.json.
  * Supports both TMDB v3 API keys and v4 Bearer Read Access Tokens.
  * Uses w500 posters, w780 stills and w1280 backdrops: sharp on 1080p TVs without upscaling blur,
  * while Coil's request sizing keeps decoded bitmaps bounded for 2 GB RAM devices.
@@ -102,10 +114,20 @@ object TmdbCatalogClient {
     private const val MAX_ITEMS_PER_ROW = 20
     private const val JSON_CACHE_MAX_ENTRIES = 64
     private const val JSON_CACHE_TTL_MS = 2 * 60_000L
+    private const val MAX_JSON_CHARS = 2 * 1024 * 1024
 
-    private data class JsonFetchOutcome(
+    private val jsonClient: OkHttpClient by lazy {
+        ScraperHttp.sharedBaseClient.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
+            .build()
+    }
+
+    internal data class JsonFetchOutcome(
         val body: String?,
         val error: String?,
+        val cancelled: Boolean = false,
     )
 
     private val jsonCache = BoundedTtlCache<String, String>(
@@ -935,85 +957,122 @@ object TmdbCatalogClient {
         return "$keyFingerprint|$baseUrl"
     }
 
-    private suspend fun getJson(baseUrl: String, apiKey: String): Pair<String?, String?> {
+    internal suspend fun getJson(baseUrl: String, apiKey: String): Pair<String?, String?> {
         val key = cacheKey(baseUrl, apiKey)
-        jsonCache.get(key)?.let { cached -> return cached to null }
+        while (true) {
+            jsonCache.get(key)?.let { cached -> return cached to null }
 
-        val deferred = CompletableDeferred<JsonFetchOutcome>()
-        val existing = inFlightJson.putIfAbsent(key, deferred)
-        if (existing != null) {
-            val outcome = existing.await()
-            return outcome.body to outcome.error
-        }
-
-        return try {
-            val outcome = fetchJson(baseUrl, apiKey)
-            if (outcome.body != null) {
-                jsonCache.put(key, outcome.body)
-            }
-            deferred.complete(outcome)
-            outcome.body to outcome.error
-        } catch (e: CancellationException) {
-            deferred.complete(JsonFetchOutcome(null, "Request cancelled."))
-            throw e
-        } catch (e: Exception) {
-            val reason = e.javaClass.simpleName
-            val outcome = JsonFetchOutcome(
-                body = null,
-                error = "Could not reach api.themoviedb.org ($reason). Some ISPs block TMDB DNS — try setting Private DNS to dns.google or 1.1.1.1.",
-            )
-            deferred.complete(outcome)
-            outcome.body to outcome.error
-        } finally {
-            inFlightJson.remove(key, deferred)
-        }
-    }
-
-    private suspend fun fetchJson(baseUrl: String, apiKey: String): JsonFetchOutcome =
-        withContext(Dispatchers.IO) {
-            val isBearerToken = apiKey.startsWith("eyJ") || apiKey.length > 40
-            val finalUrl = if (isBearerToken) {
-                baseUrl
-            } else {
-                val sep = if (baseUrl.contains('?')) "&" else "?"
-                "$baseUrl${sep}api_key=${URLEncoder.encode(apiKey, "UTF-8")}"
+            val deferred = CompletableDeferred<JsonFetchOutcome>()
+            val existing = inFlightJson.putIfAbsent(key, deferred)
+            if (existing != null) {
+                val outcome = existing.await()
+                // The request owner was cancelled (e.g. a short lookup timeout); retry as a new owner
+                // instead of failing unrelated waiters with a synthetic error.
+                if (outcome.cancelled) continue
+                return outcome.body to outcome.error
             }
 
-            var connection: HttpURLConnection? = null
-            try {
-                connection = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8_000
-                    readTimeout = 10_000
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "StreamFlow/1.0")
-                    if (isBearerToken) {
-                        setRequestProperty("Authorization", "Bearer $apiKey")
-                    }
+            return try {
+                val outcome = fetchJson(baseUrl, apiKey)
+                if (outcome.body != null) {
+                    jsonCache.put(key, outcome.body)
                 }
-                val code = connection.responseCode
-                if (code !in 200..299) {
-                    val hint = when (code) {
-                        401 -> "TMDB rejected the configured API key (HTTP 401)."
-                        else -> "TMDB returned HTTP $code."
-                    }
-                    return@withContext JsonFetchOutcome(null, hint)
-                }
-                val body = BufferedReader(InputStreamReader(connection.inputStream)).use { reader ->
-                    reader.readText()
-                }
-                JsonFetchOutcome(body, null)
+                deferred.complete(outcome)
+                outcome.body to outcome.error
             } catch (e: CancellationException) {
+                inFlightJson.remove(key, deferred)
+                deferred.complete(JsonFetchOutcome(null, "Request cancelled.", cancelled = true))
                 throw e
             } catch (e: Exception) {
                 val reason = e.javaClass.simpleName
-                JsonFetchOutcome(
+                val outcome = JsonFetchOutcome(
                     body = null,
                     error = "Could not reach api.themoviedb.org ($reason). Some ISPs block TMDB DNS — try setting Private DNS to dns.google or 1.1.1.1.",
                 )
+                inFlightJson.remove(key, deferred)
+                deferred.complete(outcome)
+                outcome.body to outcome.error
             } finally {
-                connection?.disconnect()
+                inFlightJson.remove(key, deferred)
             }
         }
+    }
+
+    internal suspend fun fetchJson(baseUrl: String, apiKey: String): JsonFetchOutcome {
+        val isBearerToken = apiKey.startsWith("eyJ") || apiKey.length > 40
+        val finalUrl = if (isBearerToken) {
+            baseUrl
+        } else {
+            val sep = if (baseUrl.contains('?')) "&" else "?"
+            "$baseUrl${sep}api_key=${URLEncoder.encode(apiKey, "UTF-8")}"
+        }
+        val request = Request.Builder()
+            .url(finalUrl)
+            .header("Accept", "application/json")
+            .header("User-Agent", "StreamFlow/1.0")
+            .apply { if (isBearerToken) header("Authorization", "Bearer $apiKey") }
+            .build()
+        val call = jsonClient.newCall(request)
+        return try {
+            val response = suspendCancellableCoroutine<Response> { cont ->
+                cont.invokeOnCancellation { runCatching { call.cancel() } }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (cont.isActive) cont.resume(response) else response.close()
+                    }
+                })
+            }
+            @OptIn(InternalCoroutinesApi::class)
+            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion(
+                onCancelling = true,
+                invokeImmediately = true,
+            ) { cause ->
+                if (cause != null) runCatching { call.cancel() }
+            }
+            try {
+                response.use { r ->
+                    if (r.code !in 200..299) {
+                        val hint = when (r.code) {
+                            401 -> "TMDB rejected the configured API key (HTTP 401)."
+                            else -> "TMDB returned HTTP ${r.code}."
+                        }
+                        return JsonFetchOutcome(null, hint)
+                    }
+                    val body = runInterruptible(Dispatchers.IO) {
+                        InputStreamReader(r.body.byteStream(), Charsets.UTF_8).buffered().use { reader ->
+                            val out = StringBuilder()
+                            val buffer = CharArray(8192)
+                            var total = 0
+                            while (total < MAX_JSON_CHARS) {
+                                val read = reader.read(buffer, 0, minOf(buffer.size, MAX_JSON_CHARS - total))
+                                if (read < 0) break
+                                out.append(buffer, 0, read)
+                                total += read
+                            }
+                            out.toString()
+                        }
+                    }
+                    JsonFetchOutcome(body, null)
+                }
+            } finally {
+                cancelHandle?.dispose()
+            }
+        } catch (e: CancellationException) {
+            runCatching { call.cancel() }
+            throw e
+        } catch (e: Exception) {
+            coroutineContext.ensureActive()
+            val reason = e.javaClass.simpleName
+            JsonFetchOutcome(
+                body = null,
+                error = "Could not reach api.themoviedb.org ($reason). Some ISPs block TMDB DNS — try setting Private DNS to dns.google or 1.1.1.1.",
+            )
+        }
+    }
 
     /** Test hook to clear in-memory JSON responses between unit tests. */
     internal fun clearCachesForTests() {

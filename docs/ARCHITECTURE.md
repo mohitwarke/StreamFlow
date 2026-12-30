@@ -95,7 +95,7 @@ StreamFlow/
 **Status**: **Implemented**
 
 1. `StreamFlowApp` (`Application`, `ImageLoaderFactory`) lazily initializes:
-   - `DevicePerformanceProfile` via `DevicePerformanceDetector.detect(this)` (inspects RAM/GPU tier to scale Coil memory/disk cache and enable `allowRgb565` on low-RAM TVs).
+   - `DevicePerformanceProfile` via `DevicePerformanceDetector.detect(this)` (inspects RAM/GPU tier to scale Coil memory/disk cache, select scraper concurrency `6` LOW_RAM / `10` STANDARD, and plugin concurrency `1` / `2`; ARGB_8888 is used on all tiers).
    - `AppContainer` (manual DI container).
    - `onTrimMemory` clears Coil's memory cache when UI is hidden.
 2. `MainActivity` (`ComponentActivity`) runs `detectDeviceFormFactor(this)` (`UiModeManager` + `FEATURE_LEANBACK`) to choose `DeviceFormFactor.TV` or `DeviceFormFactor.MOBILE`.
@@ -215,7 +215,7 @@ flowchart TD
 
 ### Parallel Stream Resolution (`playback/SourceResolver.kt`)
 
-When opening a movie or TV episode in `NativeContentDetailsScreen`, `SourceResolver` runs direct stream checks, installed Stremio-compatible addons, and the 17 built-in native cloud scrapers in parallel (`Semaphore(16)` + per-source `withTimeoutOrNull(budgetMs)`), emitting deduplicated, quality-ranked `ResolvedStreamCandidate`s incrementally into the **Native Streams** shelf while keeping **Web Embed Players** (`VIDsrc`, `SuperEmbed`) and **Saved Websites** available as WebView fallbacks.
+When opening a movie or TV episode in `NativeContentDetailsScreen`, `SourceResolver` runs direct stream checks, installed Stremio-compatible addons, the 17 built-in native cloud scrapers, and enabled plugins in parallel with separate regular/plugin/retry pools sized by `DevicePerformanceProfile` (`6` scrapers and `1` plugin on LOW_RAM, `10` / `2` on STANDARD; per-source `withTimeoutOrNull(budgetMs)`). Providers are ordered priority → regular → plugin → anime-only, lower-tier candidates publish immediately, retries are limited to bounded opt-in transient failures, and results flow as deduplicated, quality-ranked `ResolvedStreamCandidate`s into the **Native Streams** shelf while **Web Embed Players** (`VIDsrc`, `SuperEmbed`) and **Saved Websites** stay available as WebView fallbacks. `LocalNativeCatalogRepository` shares in-flight work through persistent `ResolutionSession`s and a bounded TTL cache, so Details, Play, episode switches, and live playback resolution reuse the same session instead of launching duplicate provider runs.
 
 ```mermaid
 flowchart LR
@@ -648,14 +648,25 @@ Requires **JDK 17+**, Android SDK `compileSdk = 35`, `minSdk = 28`.
 
 ---
 
+### Plan 5 resolution hardening (working tree on top of `v0.17.2`)
+
+- **Typed outcomes & health (`ProviderOutcome`, `ProviderHealthTracker`, `ScraperHttp`)**: providers return `Success` / `Empty` / `Timeout` / `HttpError` / `NetworkError` / `Skipped`; only timeout/network/HTTP 5xx/429 failures trip the half-open circuit breaker with backoff+jitter; `Empty` is neutral. `ScrapeErrorTracker` records transient errors from HTTP fetches. `ScraperHttp` uses fixed striped locks and bounded positive/negative TMDB/anime/probe caches, validates numeric TMDB IDs, exposes tri-state `probeVideoStatus()` (`ALIVE`/`DEAD`/`TRANSIENT`), async cancellable OkHttp fetches with bounded response reads, and `isAnimeTmdbOrNull()`.
+- **Scheduling, probes & auto-play (`SourceResolver`, `SourceHealthProbe`, `StreamFlowViewModel`)**: `DevicePerformanceProfile` sets `scraperConcurrency` (`6` LOW_RAM / `10` STANDARD) and `pluginConcurrency` (`1` / `2`); regular/plugin/retry semaphores are separate; providers are ordered priority → regular → plugin → anime-only; lower-tier candidates publish immediately; retries only run for opt-in transient failures (bounded `2` at once, `10s` limit); duplicate URLs merge subtitles/headers. `SourceHealthProbe` keys by URL+headers, is bounded (`128` entries), treats `401/403/405/501` HEAD responses with Range-GET fallback, and treats `429/5xx` as unknown; preferred sources skip the top-8 probe pass and auto-play probes only the top 2 required candidates.
+- **Caching & resolution sessions (`LocalNativeCatalogRepository`)**: persistent `ResolutionSession` objects with single-flight join and CAS-gated terminal emissions; bounded TTL cache (`24` entries; `5 min` normal, `2 min` Debrid, `30 s` empty); eviction/clear are synchronized with terminal cache inserts and cancel active sessions. `resolveScrapeRequest()` bounds IMDB→TMDB lookup to ~3.5 s with title/IMDB fallback.
+- **Domain failover & Debrid (`HubSupport`, hub scrapers, `DebridResolver`)**: hub scrapers try up to two candidate bases per request; `SiteDomains.load()` is serialized/single-flight; `HubResolver.cache` has `64` entries and a `60 s` negative TTL; `deadHosts` applies to probe hosts; `DebridResolver` resolves torrent candidates progressively (first working link cancels the rest), caches negative results for `60 s`, and runs Real-Debrid cleanup on a background scope off the caller's critical path.
+- **Addons & plugins**: `StremioAddonClient` uses async OkHttp calls (`6s` call timeout), bounded responses (`512 KB`), `15 min` manifest TTL with single-flight refresh, and typed outcomes. `PluginExecutionGate` runs plugin work on a disposable daemon worker (`30 s` QuickJS / `40 s` CloudStream under `35 s` / `45 s` provider budgets), keeps a timed-out plugin busy until its worker exits, and surfaces typed `PluginTimeoutException` / `PluginBusyException` / `PluginExecutionException` outcomes through `PluginManager`; overlapping runs of the same plugin are skipped as `plugin-busy`.
+
+---
+
 ## 32. QuickJS and CloudStream Plugin Engine (`integrations/plugins/`)
 
-**Status**: **Implemented (Scraper Phase 4)**
+**Status**: **Implemented (Scraper Phase 4 + Plan 5 hardening)**
 
 - `PluginModels.kt` / `PluginStateCodec.kt`: plugin repository and descriptor models, install state, and persisted JSON state in DataStore (`pluginStateJson`); enabled plugin IDs are stored separately (`enabledPluginIds`, empty by default).
-- `PluginManager.kt`: repository refresh, plugin install/remove, enable/disable coordination, file management, and bounded parallel provider execution (24 results per plugin; QuickJS `35s`, CloudStream `45s` budgets) integrated into `LocalNativeCatalogRepository` alongside native scrapers and addons.
-- `QuickJsPluginRuntime.kt`: executes JavaScript plugins through QuickJS with a native fetch/hash helper bridge, Jsoup-like element selectors, bounded response reads, and a 35-second timeout.
-- `CloudStreamPluginRuntime.kt`: loads CloudStream `MainAPI` DEX plugins via `DexClassLoader` with read-only plugin files, cached API discovery, search/title/episode resolution, and a 45-second timeout.
+- `PluginManager.kt`: repository refresh, plugin install/remove, enable/disable coordination, file management, typed provider outcomes, in-flight busy guard, and bounded parallel provider execution (24 results per plugin; QuickJS `35s`, CloudStream `45s` provider budgets) integrated into `LocalNativeCatalogRepository` alongside native scrapers and addons.
+- `QuickJsPluginRuntime.kt`: executes JavaScript plugins through QuickJS on a gated daemon worker with a native fetch/hash helper bridge, Jsoup-like element selectors, bounded response reads, and a 30-second execution timeout.
+- `CloudStreamPluginRuntime.kt`: loads CloudStream `MainAPI` DEX plugins via `DexClassLoader` with read-only plugin files, cached API discovery, search/title/episode resolution, and a 40-second execution timeout.
+- Execution timeouts, busy plugins, network/script errors, and empty results map to distinct `ProviderOutcome` values instead of collapsing to empty lists.
 - Sources Hub plugin manager (`SourcesHubScreen`): browse plugin repositories, search plugins, install/enable/remove, and toggle execution; plugin updates re-download changed installed files.
 - Compatibility shims for CloudStream library classes live under `app/src/main/java/com/lagradost/`.
 

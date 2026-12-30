@@ -1,5 +1,6 @@
 package com.streamflow.app.playback
 
+import com.streamflow.app.browser.DetectedSubtitleTrack
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.delay
@@ -75,17 +76,44 @@ class SourceResolverTest {
     }
 
     @Test
-    fun retriesEmptyProviderOnceAndRunsLastResortOnlyWhenRegularFindsNothing() = runTest {
+    fun retriesTransientFailureOnceDoesNotRetryTimeoutOrPlainEmptyAndRunsLastResortOnlyWhenEmpty() = runTest {
         val retryCalls = AtomicInteger(0)
+        val timeoutCalls = AtomicInteger(0)
+        val emptyCalls = AtomicInteger(0)
         val lastResortCalls = AtomicInteger(0)
-        val retryable = object : StreamCandidateProvider {
+
+        val transientRetryable = object : StreamCandidateProvider {
             override val providerId = "retry"
             override val displayName = "Retry"
             override val budgetMs = 2_000L
             override val supportsRetry = true
-            override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> {
-                if (retryCalls.getAndIncrement() == 0) return emptyList()
-                return listOf(candidate("retry", "https://cdn.example.com/retry.m3u8", 50))
+            override suspend fun fetchOutcome(): ProviderOutcome {
+                return if (retryCalls.getAndIncrement() == 0) {
+                    ProviderOutcome.NetworkError("reset")
+                } else {
+                    ProviderOutcome.Success(listOf(candidate("retry", "https://cdn.example.com/retry.m3u8", 50)))
+                }
+            }
+        }
+        val timingOut = object : StreamCandidateProvider {
+            override val providerId = "timeout"
+            override val displayName = "Timeout"
+            override val budgetMs = 500L
+            override val supportsRetry = true
+            override suspend fun fetchOutcome(): ProviderOutcome {
+                timeoutCalls.incrementAndGet()
+                delay(1_500L)
+                return ProviderOutcome.Empty
+            }
+        }
+        val plainEmpty = object : StreamCandidateProvider {
+            override val providerId = "empty"
+            override val displayName = "Empty"
+            override val budgetMs = 2_000L
+            override val supportsRetry = true
+            override suspend fun fetchOutcome(): ProviderOutcome {
+                emptyCalls.incrementAndGet()
+                return ProviderOutcome.Empty
             }
         }
         val lastResort = object : StreamCandidateProvider {
@@ -99,22 +127,24 @@ class SourceResolverTest {
             }
         }
 
-        val withRegular = SourceResolver(maxConcurrency = 2)
-            .resolve(listOf(retryable, lastResort)).toList()
+        val withRegular = SourceResolver(maxConcurrency = 3)
+            .resolve(listOf(transientRetryable, timingOut, plainEmpty, lastResort)).toList()
         assertEquals(2, retryCalls.get())
+        assertEquals(1, timeoutCalls.get())
+        assertEquals(1, emptyCalls.get())
         assertEquals(0, lastResortCalls.get())
         assertEquals("https://cdn.example.com/retry.m3u8", withRegular.last().candidates.first().url)
-        assertEquals(2, withRegular.last().completedSources)
+        assertEquals(4, withRegular.last().completedSources)
         assertFalse(withRegular.last().isSearching)
 
-        val emptyRegular = object : StreamCandidateProvider {
-            override val providerId = "empty"
-            override val displayName = "Empty"
+        val emptyOnly = object : StreamCandidateProvider {
+            override val providerId = "empty-only"
+            override val displayName = "EmptyOnly"
             override val budgetMs = 2_000L
             override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> = emptyList()
         }
         val fallbackUpdates = SourceResolver(maxConcurrency = 2)
-            .resolve(listOf(emptyRegular, lastResort)).toList()
+            .resolve(listOf(emptyOnly, lastResort)).toList()
         assertEquals(1, lastResortCalls.get())
         assertEquals("https://cdn.example.com/last.m3u8", fallbackUpdates.last().candidates.first().url)
         assertEquals(2, fallbackUpdates.last().completedSources)
@@ -122,7 +152,7 @@ class SourceResolverTest {
     }
 
     @Test
-    fun holdsLowerTierResultsUntilPriorityTierCompletes() = runTest {
+    fun publishesLowerTierImmediatelyAndRanksPriorityFirst() = runTest {
         val priority = object : StreamCandidateProvider {
             override val providerId = "priority"
             override val displayName = "Priority"
@@ -143,12 +173,112 @@ class SourceResolverTest {
 
         val updates = SourceResolver(maxConcurrency = 2).resolve(listOf(lower, priority)).toList()
         val firstWithCandidate = updates.first { it.candidates.isNotEmpty() }
-        assertEquals("https://cdn.example.com/priority.m3u8", firstWithCandidate.candidates.first().url)
+        assertEquals("https://cdn.example.com/lower.m3u8", firstWithCandidate.candidates.first().url)
         assertEquals(1, firstWithCandidate.completedSources)
         assertEquals(
             listOf("https://cdn.example.com/priority.m3u8", "https://cdn.example.com/lower.m3u8"),
             updates.last().candidates.map { it.url },
         )
+    }
+
+    @Test
+    fun mergesDuplicateUrlsPreservingHeadersAndSubtitles() = runTest {
+        val url = "https://cdn.example.com/shared.m3u8"
+        val p1 = object : StreamCandidateProvider {
+            override val providerId = "p1"
+            override val displayName = "P1"
+            override suspend fun fetchCandidates() = listOf(
+                ResolvedStreamCandidate(
+                    id = "c1",
+                    sourceId = "p1",
+                    sourceName = "P1",
+                    title = "High Score",
+                    url = url,
+                    formatLabel = "HLS",
+                    priorityScore = 80,
+                    extraHeaders = mapOf("X-A" to "1"),
+                ),
+            )
+        }
+        val p2 = object : StreamCandidateProvider {
+            override val providerId = "p2"
+            override val displayName = "P2"
+            override suspend fun fetchCandidates() = listOf(
+                ResolvedStreamCandidate(
+                    id = "c2",
+                    sourceId = "p2",
+                    sourceName = "P2",
+                    title = "With Subs",
+                    url = url,
+                    formatLabel = "HLS",
+                    priorityScore = 40,
+                    refererUrl = "https://ref.example.com/",
+                    cookieHeader = "sid=abc",
+                    subtitleTracks = listOf(DetectedSubtitleTrack(url = "https://sub.example.com/en.vtt", label = "English", language = "en", mimeType = "text/vtt")),
+                    extraHeaders = mapOf("X-B" to "2"),
+                ),
+            )
+        }
+
+        val updates = SourceResolver(maxConcurrency = 2).resolve(listOf(p1, p2)).toList()
+        val merged = updates.last().candidates.single()
+        assertEquals(80, merged.priorityScore)
+        assertEquals("https://ref.example.com/", merged.refererUrl)
+        assertEquals("sid=abc", merged.cookieHeader)
+        assertEquals(1, merged.subtitleTracks.size)
+        assertEquals(mapOf("X-B" to "2", "X-A" to "1"), merged.extraHeaders)
+    }
+
+    @Test
+    fun skippedLastResortDoesNotLeakHalfOpenReservation() = runTest {
+        var now = 1_000L
+        val tracker = ProviderHealthTracker(failureThreshold = 1, cooldownMs = 60_000L, clock = { now })
+        tracker.recordFailure("last")
+        now += 60_000L
+        assertFalse(tracker.isOpen("last"))
+
+        val regular = object : StreamCandidateProvider {
+            override val providerId = "reg"
+            override val displayName = "Reg"
+            override suspend fun fetchCandidates() = listOf(candidate("reg", "https://cdn.example.com/reg.m3u8", 50))
+        }
+        var lastCalls = 0
+        val lastResort = object : StreamCandidateProvider {
+            override val providerId = "last"
+            override val displayName = "Last"
+            override val isLastResort = true
+            override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> {
+                lastCalls++
+                return listOf(candidate("last", "https://cdn.example.com/last.m3u8", 40))
+            }
+        }
+
+        SourceResolver(maxConcurrency = 2, health = tracker, clock = { now })
+            .resolve(listOf(regular, lastResort)).toList()
+        assertEquals(0, lastCalls)
+        // Must still allow a half-open trial on the next run when regular sources come back empty.
+        assertFalse(tracker.isOpen("last"))
+        assertTrue(tracker.tryAcquireExecution("last"))
+    }
+
+    @Test
+    fun client4xxHttpErrorDoesNotTripCircuitBreakerWhile5xxDoes() = runTest {
+        val tracker = ProviderHealthTracker(failureThreshold = 1, cooldownMs = 60_000L)
+        val clientErr = object : StreamCandidateProvider {
+            override val providerId = "p404"
+            override val displayName = "P404"
+            override suspend fun fetchOutcome() = ProviderOutcome.HttpError(404, "not found")
+        }
+        val serverErr = object : StreamCandidateProvider {
+            override val providerId = "p503"
+            override val displayName = "P503"
+            override suspend fun fetchOutcome() = ProviderOutcome.HttpError(503, "down")
+        }
+
+        SourceResolver(maxConcurrency = 2, health = tracker)
+            .resolve(listOf(clientErr, serverErr)).toList()
+        assertFalse(tracker.isOpen("p404"))
+        assertTrue(tracker.isOpen("p503"))
     }
 
     private fun candidate(id: String, url: String, score: Int) = ResolvedStreamCandidate(

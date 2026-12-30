@@ -27,7 +27,7 @@ class AniZoneScraper(private val http: ScraperHttp) : NativeScraper {
     private suspend fun run(req: ScrapeRequest): List<ScraperResult> {
         if (!Regex("^\\d+$").matches(req.tmdbId)) return emptyList()
         if (!req.isMovie && req.season != 1) return emptyList()
-        if (!http.isAnimeTmdb(req.tmdbId, req.isMovie)) return emptyList()
+        // Anime-only gating is handled once by the NativeScrapers adapter before scheduling.
         val details = http.tmdbDetails(if (req.isMovie) "movie" else "tv", req.tmdbId) ?: return emptyList()
         val titles = listOfNotNull(
             details.str("title"), details.str("name"), details.str("original_title"), details.str("original_name")

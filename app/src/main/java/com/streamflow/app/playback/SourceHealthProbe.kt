@@ -1,17 +1,24 @@
 package com.streamflow.app.playback
 
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
-import java.net.HttpURLConnection
-import java.net.URL
+import com.streamflow.app.integrations.scrapers.ScraperHttp
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Request
+import okhttp3.Response
 
 /**
  * Unified candidate scoring with Multi-Audio preference followed by 4K > 1080p > 720p > SD.
@@ -85,25 +92,104 @@ object StreamScoring {
 }
 
 /**
- * Lightweight HTTP reachability check + session health memory so auto-play skips dead 403/404 links.
+ * Lightweight, cancellable OkHttp reachability check + bounded session health memory.
+ * - Falls back HEAD -> Range GET on 401/403/405/501 (CDNs often block HEAD with 403).
+ * - Keeps 404/410 directly DEAD (avoids double latency on genuinely deleted links).
+ * - Treats 429/5xx as transient UNKNOWN rather than permanently dead.
+ * - Uses isKnownHealthy() to skip redundant re-probes on verified URLs.
  */
 object SourceHealthProbe {
-    private const val PROBE_TIMEOUT_MS = 2_000
+    private const val PROBE_TIMEOUT_MS = 2_000L
     private const val MAX_PROBED_CANDIDATES = 8
     private const val FAILED_COOLDOWN_MS = 5 * 60_000L
+    private const val MAX_HEALTH_ENTRIES = 128
+
+    private val probeClient by lazy {
+        ScraperHttp.sharedBaseClient.newBuilder()
+            .connectTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(PROBE_TIMEOUT_MS + 500L, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     private val failedUrls = ConcurrentHashMap<String, Long>()
     private val healthyUrls = ConcurrentHashMap<String, Long>()
 
-    fun markFailed(url: String) {
-        healthyUrls.remove(url)
-        failedUrls[url] = System.currentTimeMillis()
+    private fun pruneIfLarge(map: ConcurrentHashMap<String, Long>, nowMs: Long) {
+        if (map.size <= MAX_HEALTH_ENTRIES) return
+        map.entries.removeIf { nowMs - it.value > FAILED_COOLDOWN_MS }
+        if (map.size > MAX_HEALTH_ENTRIES) {
+            val overflow = map.size - MAX_HEALTH_ENTRIES
+            map.entries.sortedBy { it.value }.take(overflow).forEach { map.remove(it.key) }
+        }
     }
 
-    fun markHealthy(url: String) {
-        failedUrls.remove(url)
-        healthyUrls[url] = System.currentTimeMillis()
+    private fun cacheKey(candidate: ResolvedStreamCandidate): String = cacheKey(candidate.url, candidate.refererUrl, candidate.cookieHeader, candidate.extraHeaders)
+
+    private fun cacheKey(
+        url: String,
+        referer: String? = null,
+        cookie: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): String {
+        val hasHeaders = !referer.isNullOrBlank() || !cookie.isNullOrBlank() || extraHeaders.isNotEmpty()
+        if (!hasHeaders) return url
+        val sig = buildString {
+            append(referer.orEmpty()); append('|'); append(cookie.orEmpty()); append('|')
+            extraHeaders.entries.sortedBy { it.key.lowercase() }.forEach { append(it.key.lowercase()); append('='); append(it.value); append(';') }
+        }.hashCode()
+        return "$url#$sig"
     }
+
+    private fun cacheKey(url: String, headers: Map<String, String>): String {
+        if (headers.isEmpty()) return url
+        var referer: String? = null
+        var cookie: String? = null
+        val extra = LinkedHashMap<String, String>()
+        for ((k, v) in headers) {
+            when {
+                k.equals("Referer", ignoreCase = true) -> referer = v
+                k.equals("Cookie", ignoreCase = true) -> cookie = v
+                k.equals("Origin", ignoreCase = true) || k.equals("User-Agent", ignoreCase = true) -> Unit
+                else -> extra[k] = v
+            }
+        }
+        return cacheKey(url, referer, cookie, extra)
+    }
+
+    fun markFailed(url: String) = markFailedKey(url)
+
+    fun markFailed(url: String, headers: Map<String, String>) = markFailedKey(cacheKey(url, headers))
+
+    fun markFailed(candidate: ResolvedStreamCandidate) = markFailedKey(cacheKey(candidate))
+
+    private fun markFailedKey(key: String) {
+        val now = System.currentTimeMillis()
+        healthyUrls.remove(key)
+        failedUrls[key] = now
+        pruneIfLarge(failedUrls, now)
+    }
+
+    fun markHealthy(url: String) = markHealthyKey(url)
+
+    fun markHealthy(url: String, headers: Map<String, String>) = markHealthyKey(cacheKey(url, headers))
+
+    fun markHealthy(candidate: ResolvedStreamCandidate) = markHealthyKey(cacheKey(candidate))
+
+    private fun markHealthyKey(key: String) {
+        val now = System.currentTimeMillis()
+        failedUrls.remove(key)
+        healthyUrls[key] = now
+        pruneIfLarge(healthyUrls, now)
+    }
+
+    fun isKnownHealthy(candidate: ResolvedStreamCandidate): Boolean =
+        isKnownHealthy(cacheKey(candidate))
+
+    fun isKnownHealthy(url: String, headers: Map<String, String>): Boolean =
+        isKnownHealthy(cacheKey(url, headers))
 
     fun isKnownHealthy(url: String): Boolean {
         val ts = healthyUrls[url] ?: return false
@@ -114,6 +200,12 @@ object SourceHealthProbe {
         return true
     }
 
+    fun isRecentlyFailed(candidate: ResolvedStreamCandidate): Boolean =
+        isRecentlyFailed(cacheKey(candidate))
+
+    fun isRecentlyFailed(url: String, headers: Map<String, String>): Boolean =
+        isRecentlyFailed(cacheKey(url, headers))
+
     fun isRecentlyFailed(url: String): Boolean {
         val ts = failedUrls[url] ?: return false
         if (System.currentTimeMillis() - ts > FAILED_COOLDOWN_MS) {
@@ -121,6 +213,12 @@ object SourceHealthProbe {
             return false
         }
         return true
+    }
+
+    /** Clears transient probe cache so a manual source refresh retries previously failed links. */
+    fun clearAll() {
+        failedUrls.clear()
+        healthyUrls.clear()
     }
 
     /**
@@ -133,7 +231,7 @@ object SourceHealthProbe {
         if (candidates.isEmpty()) return@coroutineScope emptyList()
 
         val sorted = candidates.sortedWith(
-            compareBy<ResolvedStreamCandidate> { isRecentlyFailed(it.url) }
+            compareBy<ResolvedStreamCandidate> { isRecentlyFailed(it) }
                 .thenByDescending { it.hasMultiAudio }
                 .thenByDescending { it.priorityScore },
         )
@@ -144,8 +242,10 @@ object SourceHealthProbe {
 
         val probed = headSlice.map { candidate ->
             async {
-                semaphore.withPermit {
-                    candidate to probeSingle(candidate)
+                when {
+                    isKnownHealthy(candidate) -> candidate to ProbeStatus.ALIVE
+                    isRecentlyFailed(candidate) -> candidate to ProbeStatus.DEAD
+                    else -> semaphore.withPermit { candidate to probeSingle(candidate) }
                 }
             }
         }.awaitAll()
@@ -159,30 +259,30 @@ object SourceHealthProbe {
         prioritized.ifEmpty { dead }
     }
 
-    private enum class ProbeStatus { ALIVE, UNKNOWN, DEAD }
+    private enum class ProbeStatus { ALIVE, UNKNOWN, DEAD, RETRY_WITH_GET }
 
     private suspend fun probeSingle(candidate: ResolvedStreamCandidate): ProbeStatus = withContext(Dispatchers.IO) {
         try {
             val headResult = executeProbe(candidate, method = "HEAD")
             when (headResult) {
                 ProbeStatus.ALIVE -> {
-                    markHealthy(candidate.url)
+                    markHealthy(candidate)
                     ProbeStatus.ALIVE
                 }
                 ProbeStatus.DEAD -> {
-                    markFailed(candidate.url)
+                    markFailed(candidate)
                     ProbeStatus.DEAD
                 }
-                ProbeStatus.UNKNOWN -> {
-                    // Many streaming CDNs reject HEAD (405/501) but support 1-byte Range GET.
+                ProbeStatus.RETRY_WITH_GET -> {
                     val rangeResult = executeProbe(candidate, method = "GET")
                     if (rangeResult == ProbeStatus.ALIVE) {
-                        markHealthy(candidate.url)
+                        markHealthy(candidate)
                     } else if (rangeResult == ProbeStatus.DEAD) {
-                        markFailed(candidate.url)
+                        markFailed(candidate)
                     }
-                    rangeResult
+                    if (rangeResult == ProbeStatus.RETRY_WITH_GET) ProbeStatus.UNKNOWN else rangeResult
                 }
+                ProbeStatus.UNKNOWN -> ProbeStatus.UNKNOWN
             }
         } catch (e: CancellationException) {
             throw e
@@ -191,37 +291,51 @@ object SourceHealthProbe {
         }
     }
 
-    private fun executeProbe(candidate: ResolvedStreamCandidate, method: String): ProbeStatus {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(candidate.url).openConnection() as? HttpURLConnection) ?: return ProbeStatus.UNKNOWN
-            conn.instanceFollowRedirects = true
-            conn.connectTimeout = PROBE_TIMEOUT_MS
-            conn.readTimeout = PROBE_TIMEOUT_MS
-            conn.requestMethod = method
-            if (method == "GET") {
-                conn.setRequestProperty("Range", "bytes=0-1")
+    private suspend fun executeProbe(candidate: ResolvedStreamCandidate, method: String): ProbeStatus =
+        suspendCancellableCoroutine { cont ->
+            val reqBuilder = try {
+                Request.Builder().url(candidate.url)
+            } catch (_: Exception) {
+                cont.resume(ProbeStatus.DEAD)
+                return@suspendCancellableCoroutine
             }
-            candidate.userAgent?.takeIf { it.isNotBlank() }?.let { conn.setRequestProperty("User-Agent", it) }
-            candidate.refererUrl?.takeIf { it.isNotBlank() }?.let { conn.setRequestProperty("Referer", it) }
-            candidate.originUrl?.takeIf { it.isNotBlank() }?.let { conn.setRequestProperty("Origin", it) }
-            candidate.cookieHeader?.takeIf { it.isNotBlank() }?.let { conn.setRequestProperty("Cookie", it) }
-            candidate.extraHeaders.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+            if (method == "HEAD") {
+                reqBuilder.head()
+            } else {
+                reqBuilder.get().header("Range", "bytes=0-1")
+            }
+            candidate.userAgent?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("User-Agent", it) }
+            candidate.refererUrl?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("Referer", it) }
+            candidate.originUrl?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("Origin", it) }
+            candidate.cookieHeader?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("Cookie", it) }
+            candidate.extraHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
 
-            val code = conn.responseCode
-            val contentType = conn.contentType?.lowercase().orEmpty()
-            when {
-                code in 200..299 || code == 304 -> {
-                    if (contentType.contains("text/html")) ProbeStatus.DEAD else ProbeStatus.ALIVE
+            val call = probeClient.newCall(reqBuilder.build())
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (!cont.isCompleted) cont.resume(ProbeStatus.UNKNOWN)
                 }
-                code == 405 || code == 501 -> ProbeStatus.UNKNOWN
-                code == 401 || code == 403 || code == 404 || code == 410 || code >= 500 -> ProbeStatus.DEAD
-                else -> ProbeStatus.UNKNOWN
-            }
-        } catch (_: Exception) {
-            ProbeStatus.UNKNOWN
-        } finally {
-            conn?.disconnect()
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { res ->
+                        val code = res.code
+                        val contentType = res.header("Content-Type")?.lowercase().orEmpty()
+                        val status = when {
+                            code in 200..299 || code == 304 -> {
+                                if (contentType.contains("text/html")) ProbeStatus.DEAD else ProbeStatus.ALIVE
+                            }
+                            code == 404 || code == 410 -> ProbeStatus.DEAD
+                            method == "HEAD" && (code == 401 || code == 403 || code == 405 || code == 501) ->
+                                ProbeStatus.RETRY_WITH_GET
+                            code == 401 || code == 403 -> ProbeStatus.DEAD
+                            // 429 / 5xx are transient — do not permanently poison the URL.
+                            code == 429 || code >= 500 -> ProbeStatus.UNKNOWN
+                            else -> ProbeStatus.UNKNOWN
+                        }
+                        if (!cont.isCompleted) cont.resume(status)
+                    }
+                }
+            })
         }
-    }
 }

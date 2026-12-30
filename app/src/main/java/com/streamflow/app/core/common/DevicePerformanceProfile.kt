@@ -14,20 +14,33 @@ data class DevicePerformanceProfile(
 ) {
     val coilMemoryCacheBytes: Int
         get() = when (tier) {
-            // Lean decoded-poster cache on <= 2.5 GB RAM TVs (Hisense A71F) to reduce memory pressure
-            // while still keeping visible carousels hot with zero re-decode stutter.
-            DeviceMemoryTier.LOW_RAM -> 16 * 1024 * 1024
-            DeviceMemoryTier.STANDARD -> 36 * 1024 * 1024
+            // Live Hisense A71F profiling showed total PSS at ~52 MB, while 3 Hero w1280 ARGB_8888
+            // backdrops (~11 MB) previously left <5 MB for posters and caused frequent re-decode thrashing.
+            DeviceMemoryTier.LOW_RAM -> 32 * 1024 * 1024
+            DeviceMemoryTier.STANDARD -> 48 * 1024 * 1024
         }
 
     val coilDiskCacheBytes: Long
         get() = when (tier) {
-            DeviceMemoryTier.LOW_RAM -> 48L * 1024 * 1024
+            DeviceMemoryTier.LOW_RAM -> 64L * 1024 * 1024
             DeviceMemoryTier.STANDARD -> 128L * 1024 * 1024
         }
 
     val aggressiveGpuSaver: Boolean
         get() = tier == DeviceMemoryTier.LOW_RAM
+
+    val scraperConcurrency: Int
+        get() = when (tier) {
+            // Paired with fast-first/priority ordering in SourceResolver to avoid heavy-provider starvation.
+            DeviceMemoryTier.LOW_RAM -> 6
+            DeviceMemoryTier.STANDARD -> 10
+        }
+
+    val pluginConcurrency: Int
+        get() = when (tier) {
+            DeviceMemoryTier.LOW_RAM -> 1
+            DeviceMemoryTier.STANDARD -> 2
+        }
 }
 
 object DevicePerformanceDetector {

@@ -313,7 +313,7 @@ fun TvSettingsScreen(
                 item(key = "section-browser") { SettingsSectionHeader("Appearance & Browser") }
                 item(key = "setting-theme") {
                     TvSettingsRow(
-                        title = "App Theme",
+                        title = "Background Color",
                         subtitle = preferences.themeMode.description,
                         badgeText = preferences.themeMode.label,
                         isActiveBadge = true,
