@@ -8,9 +8,9 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -79,7 +79,7 @@ class MainActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             setContent {
-                val themeMode by themeModeFlow.collectAsState(initial = AppThemeMode.AMOLED_BLACK)
+                val themeMode by themeModeFlow.collectAsStateWithLifecycle(initialValue = AppThemeMode.APPLE_TV_CHARCOAL)
                 CompositionLocalProvider(
                     LocalDeviceFormFactor provides formFactor,
                     LocalFullscreenVideoController provides controller,

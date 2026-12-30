@@ -252,9 +252,11 @@ class Media3PlaybackController(
                             ),
                         )
                         if (!supported) continue
-                        val lang = format.label
-                            ?: format.language?.uppercase()
-                            ?: "Track ${audios.size + 1}"
+                        val lang = AudioTrackLabels.display(
+                            label = format.label,
+                            language = format.language,
+                            index = audios.size + 1,
+                        )
                         val channels = when {
                             format.channelCount >= 6 -> "5.1 Surround"
                             format.channelCount == 2 -> "Stereo"
@@ -327,7 +329,7 @@ class Media3PlaybackController(
         // Apply one-shot saved per-series track preferences after the track list is discovered.
         pendingSavedAudioLabel?.let { wanted ->
             pendingSavedAudioLabel = null
-            audios.firstOrNull { it.label.equals(wanted, ignoreCase = true) }?.let { option ->
+            audios.firstOrNull { AudioTrackLabels.matchesPreference(wanted, it.label) }?.let { option ->
                 applyAudioSelection(option)
             }
         }

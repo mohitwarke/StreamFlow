@@ -1,6 +1,5 @@
 // Adapted from upstream GPLv3 native scrapers (see THIRD_PARTY_NOTICES.md). Plain HTTP/JSON/HTML parsing only.
 package com.streamflow.app.integrations.scrapers
-import org.json.JSONObject
 
 /**
  * CNCVerse Bridge (cncverse.dpdns.org): a Cloudstream-to-Stremio bridge that returns direct HTTP links (R2, Pixeldrain,

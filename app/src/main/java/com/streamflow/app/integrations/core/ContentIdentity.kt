@@ -12,12 +12,6 @@ fun ContentType.toIdentityType(): IdentityContentType = when (this) {
     ContentType.EPISODE -> IdentityContentType.EPISODE
 }
 
-fun IdentityContentType.toContentType(): ContentType = when (this) {
-    IdentityContentType.MOVIE -> ContentType.MOVIE
-    IdentityContentType.TV -> ContentType.SERIES
-    IdentityContentType.EPISODE -> ContentType.EPISODE
-}
-
 data class ContentIdentity(
     val imdbId: String? = null,
     val tmdbId: Int? = null,

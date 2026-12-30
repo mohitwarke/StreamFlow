@@ -71,7 +71,6 @@ import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.discover.DiscoverFilterPill
 import com.streamflow.app.ui.discover.NativePosterCard
 import com.streamflow.app.ui.discover.SearchSuggestionsPanel
-import com.streamflow.app.ui.discover.isCarouselItemFullyVisibleLeft
 import com.streamflow.app.ui.discover.stepCarouselFocus
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType

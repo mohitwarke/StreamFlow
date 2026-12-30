@@ -251,6 +251,44 @@ class DiscoverCatalogLogicTest {
     }
 
     @Test
+    fun mobileTopBarPutsPrimaryFiltersFirst() {
+        val mobile = discoverTopBarFilters(isTv = false)
+        assertEquals(
+            listOf(
+                DiscoverFilter.ALL,
+                DiscoverFilter.MOVIES,
+                DiscoverFilter.SERIES,
+                DiscoverFilter.WATCHLIST,
+                DiscoverFilter.LIVE,
+            ),
+            mobile,
+        )
+        assertEquals(DiscoverFilter.entries.toList(), discoverTopBarFilters(isTv = true))
+    }
+
+    @Test
+    fun tvDiscoverFocusScrollCentersClippedRowsAndPreservesVisibleRows() {
+        // Already comfortably visible row (e.g. Hero controls) must not jump.
+        assertEquals(0f, calculateTvDiscoverScrollDistance(offset = 150f, size = 250f, containerSize = 540f), 0.01f)
+        // Partially clipped at the bottom moves the focused card center to ~56% of the viewport.
+        val clippedBottom = 400f
+        val rowSize = 250f
+        val scroll = calculateTvDiscoverScrollDistance(offset = clippedBottom, size = rowSize, containerSize = 540f)
+        assertTrue(scroll > 0f)
+        val newOffset = clippedBottom - scroll
+        assertEquals(540f * 0.56f, newOffset + rowSize / 2f, 0.01f)
+        // Row above the viewport scrolls back down with a negative distance.
+        val above = -150f
+        val scrollBack = calculateTvDiscoverScrollDistance(offset = above, size = rowSize, containerSize = 540f)
+        assertTrue(scrollBack < 0f)
+        assertEquals(540f * 0.56f, above - scrollBack + rowSize / 2f, 0.01f)
+        // Short rows clamp to a 42% top bound so they stay in the middle rather than hugging the top.
+        val shortSize = 90f
+        val shortScroll = calculateTvDiscoverScrollDistance(offset = 500f, size = shortSize, containerSize = 540f)
+        assertEquals(540f * 0.42f, 500f - shortScroll, 0.01f)
+    }
+
+    @Test
     fun formatsDurationsForCards() {
         assertEquals("0m", formatMinutesSeconds(-5_000L))
         assertEquals("5m", formatMinutesSeconds(5 * 60_000L + 59_000L))
@@ -274,5 +312,25 @@ class DiscoverCatalogLogicTest {
         assertEquals(initial, wrapped)
         assertEquals(0, heroLogicalIndex(wrapped, 4))
         assertEquals(initial + 1, nextHeroVirtualPage(initial, 2_000, initial))
+    }
+
+    @Test
+    fun tvDetailsScrollKeepsFullHeroVisibleAndStepsCleanlyToLowerRows() {
+        // Play button sitting inside the visible 540px hero viewport triggers zero scroll (poster stays full).
+        assertEquals(
+            0f,
+            calculateTvDetailsScrollDistance(offset = 360f, size = 44f, containerSize = 540f),
+            0.01f,
+        )
+        // Pressing Down onto a partially hidden You May Also Like row scrolls it cleanly into view.
+        val scrollDown = calculateTvDetailsScrollDistance(offset = 460f, size = 210f, containerSize = 540f)
+        assertTrue(scrollDown > 0f)
+        assertEquals(540f * 0.94f, (460f - scrollDown) + 210f, 0.01f)
+        // Scrolling back up onto an item above the viewport uses a negative scroll distance.
+        val scrollUp = calculateTvDetailsScrollDistance(offset = -60f, size = 44f, containerSize = 540f)
+        assertTrue(scrollUp < 0f)
+        assertEquals(540f * 0.04f, -60f - scrollUp, 0.01f)
+        // Zero container size never scrolls.
+        assertEquals(0f, calculateTvDetailsScrollDistance(offset = 100f, size = 50f, containerSize = 0f), 0.01f)
     }
 }

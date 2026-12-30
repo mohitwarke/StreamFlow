@@ -49,7 +49,9 @@ class ImdbCatalogSearchClient(
         if (json == null) {
             return ImdbCatalogPage(emptyList(), page, hasNextPage = false, fromExternalIndexer = true, errorMessage = err)
         }
-        val parsed = parseIndexerResponse(json, category = "IMDb Top Rated")
+        val parsed = withContext(Dispatchers.Default) {
+            parseIndexerResponse(json, category = "IMDb Top Rated")
+        }
         return ImdbCatalogPage(
             items = parsed.first,
             page = page,
@@ -84,7 +86,9 @@ class ImdbCatalogSearchClient(
         if (json == null) {
             return ImdbCatalogPage(emptyList(), page, hasNextPage = false, fromExternalIndexer = true, errorMessage = err)
         }
-        val parsed = parseIndexerResponse(json, category = "IMDb Search")
+        val parsed = withContext(Dispatchers.Default) {
+            parseIndexerResponse(json, category = "IMDb Search")
+        }
         return ImdbCatalogPage(
             items = parsed.first,
             page = page,
@@ -104,7 +108,9 @@ class ImdbCatalogSearchClient(
         if (!baseUrl.isNullOrEmpty()) {
             val (json, _) = getJson("$baseUrl/titles/$normalized")
             if (json != null) {
-                item = parseSingleIndexerRecord(json, category = "IMDb Lookup")
+                item = withContext(Dispatchers.Default) {
+                    parseSingleIndexerRecord(json, category = "IMDb Lookup")
+                }
             }
         }
 

@@ -35,7 +35,6 @@ import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.ui.components.TvAddWebsiteCard
 import com.streamflow.app.ui.components.TvWebsiteCard
-import com.streamflow.app.ui.discover.isCarouselItemFullyVisibleLeft
 import com.streamflow.app.ui.discover.stepCarouselFocus
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType

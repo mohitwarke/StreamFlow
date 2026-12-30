@@ -74,4 +74,15 @@ class PlayerTimelineTest {
         assertEquals(1f, ui.bufferedFraction, 0.0001f)
         assertEquals(0L, ui.remainingMs)
     }
+
+    @Test
+    fun accumulatesConsecutiveSeeksInSameDirectionWithinWindow() {
+        assertEquals(20, accumulateSeekDeltaSeconds(previousDeltaSeconds = 10, newDeltaSeconds = 10, elapsedSinceLastSeekMs = 300L))
+        assertEquals(30, accumulateSeekDeltaSeconds(previousDeltaSeconds = 20, newDeltaSeconds = 10, elapsedSinceLastSeekMs = 500L))
+        assertEquals(-20, accumulateSeekDeltaSeconds(previousDeltaSeconds = -10, newDeltaSeconds = -10, elapsedSinceLastSeekMs = 200L))
+        // Opposite direction resets cleanly.
+        assertEquals(-10, accumulateSeekDeltaSeconds(previousDeltaSeconds = 20, newDeltaSeconds = -10, elapsedSinceLastSeekMs = 200L))
+        // Expired window starts a fresh delta.
+        assertEquals(10, accumulateSeekDeltaSeconds(previousDeltaSeconds = 30, newDeltaSeconds = 10, elapsedSinceLastSeekMs = 2_000L))
+    }
 }

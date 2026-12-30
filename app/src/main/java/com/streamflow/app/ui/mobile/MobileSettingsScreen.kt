@@ -124,7 +124,7 @@ fun MobileSettingsScreen(
                             updateReady -> "Install"
                             updateDownloading != null -> updateDownloadPercent?.let { "Downloading $it" } ?: "Downloading"
                             isCheckingUpdate -> "Checking…"
-                            hasUpdateAvailable -> "Install"
+                            hasUpdateAvailable -> "Update"
                             else -> "Check Now"
                         },
                         showNotificationDot = updateReady || updateDownloading != null || hasUpdateAvailable,

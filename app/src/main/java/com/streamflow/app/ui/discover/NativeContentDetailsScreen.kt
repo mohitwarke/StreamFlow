@@ -1,26 +1,15 @@
 package com.streamflow.app.ui.discover
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,28 +18,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SmartDisplay
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,26 +42,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.streamflow.app.core.common.DeviceFormFactor
@@ -93,14 +68,10 @@ import com.streamflow.app.integrations.embeds.EmbedProvider
 import com.streamflow.app.integrations.embeds.EmbedProviderRegistry
 import com.streamflow.app.integrations.providers.TmdbContentDetails
 import com.streamflow.app.integrations.providers.TmdbEpisodeDetails
-import com.streamflow.app.playback.SourceHealthProbe
 import com.streamflow.app.playback.SourceResolutionUpdate
-import com.streamflow.app.playback.StreamScoring
 import com.streamflow.app.ui.components.OfflineStatusBanner
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
-import com.streamflow.app.ui.components.tvClickable
-import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
 import java.util.Locale
@@ -119,6 +90,7 @@ private val DetailsHorizontalScrim = Brush.horizontalGradient(
     ),
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NativeContentDetailsScreen(
     content: StreamContent,
@@ -258,8 +230,10 @@ fun NativeContentDetailsScreen(
         pendingRestoreRelatedKey = null
     }
     LaunchedEffect(content.id) {
-        delay(32L)
-        showBelowFold = true
+        if (!showBelowFold) {
+            delay(if (isTv) 120L else 60L)
+            showBelowFold = true
+        }
     }
     var streamUpdate by remember(content.id) { mutableStateOf(SourceResolutionUpdate()) }
     var selectedStreamFilter by remember(content.id) { mutableStateOf("All") }
@@ -327,8 +301,14 @@ fun NativeContentDetailsScreen(
     val heroImageUrl = effectiveContent.backdropUrl ?: effectiveContent.posterUrl
     val configuration = LocalConfiguration.current
     val heroDensity = LocalDensity.current
-    val heroWidthPx = with(heroDensity) { configuration.screenWidthDp.dp.roundToPx() }.coerceIn(1280, 1920)
-    val heroHeightPx = with(heroDensity) { configuration.screenHeightDp.dp.roundToPx() }.coerceIn(720, 1080)
+    // Cap decoded Details backdrop to 1280x720 (saves ~4.5 MB/title vs 1080p on 32 MB TV Coil cache).
+    val heroWidthPx = with(heroDensity) { configuration.screenWidthDp.dp.roundToPx() }.coerceIn(640, 1280)
+    val heroHeightPx = with(heroDensity) { configuration.screenHeightDp.dp.roundToPx() }.coerceIn(360, 720)
+    val relatedCols = if (isTv) 6 else 3
+    val relatedPosterWidth = if (isTv) 142.dp else 118.dp
+    val relatedPosterWidthPx = with(heroDensity) { relatedPosterWidth.roundToPx() }
+    val relatedPosterHeightPx = with(heroDensity) { (relatedPosterWidth * 1.5f).roundToPx() }
+    val relatedRows = remember(relatedItems, relatedCols) { relatedItems.chunked(relatedCols) }
     val heroImageRequest = remember(heroImageUrl, context, heroWidthPx, heroHeightPx) {
         heroImageUrl?.takeIf { it.isNotBlank() }?.let { url ->
             ImageRequest.Builder(context)
@@ -525,7 +505,9 @@ fun NativeContentDetailsScreen(
         else -> "Play"
     }
 
+    val detailsBringIntoViewSpec = if (isTv) TvDetailsBringIntoViewSpec else LocalBringIntoViewSpec.current
     Box(modifier = modifier.fillMaxSize()) {
+    CompositionLocalProvider(LocalBringIntoViewSpec provides detailsBringIntoViewSpec) {
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -534,7 +516,8 @@ fun NativeContentDetailsScreen(
         contentPadding = PaddingValues(bottom = if (isTv) 48.dp else 32.dp),
     ) {
         item(key = "details-hero", contentType = "details-hero") {
-        // Edge-to-edge cinematic backdrop sized naturally to its foreground Column (no IntrinsicSize).
+        // Edge-to-edge cinematic backdrop sized so the full poster + title + meta + synopsis +
+        // Play row fit inside the 540.dp TV viewport without cutting the poster in half.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -546,6 +529,7 @@ fun NativeContentDetailsScreen(
                     model = heroImageRequest,
                     contentDescription = effectiveContent.title,
                     contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
                     modifier = Modifier.matchParentSize(),
                 )
             } else {
@@ -564,15 +548,34 @@ fun NativeContentDetailsScreen(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
                         0f to Color.Black.copy(alpha = 0.38f),
-                        0.35f to Color.Transparent,
-                        0.58f to detailsBgColor.copy(alpha = 0.45f),
-                        0.80f to detailsBgColor.copy(alpha = 0.84f),
+                        0.32f to Color.Transparent,
+                        0.55f to detailsBgColor.copy(alpha = 0.48f),
+                        0.78f to detailsBgColor.copy(alpha = 0.86f),
                         1f to detailsBgColor,
                     ),
                 )
             }
             Box(modifier = Modifier.matchParentSize().background(detailsVerticalScrim))
             Box(modifier = Modifier.matchParentSize().background(DetailsHorizontalScrim))
+
+            // Float Back button top-left so it doesn't push down the hero metadata/Play row.
+            UniversalIconButton(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                onClick = onBack,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(
+                        start = if (isTv) 40.dp else 16.dp,
+                        top = if (isTv) 20.dp else 12.dp,
+                    )
+                    .onFocusChanged {
+                        if (isTv && it.hasFocus && (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
+                            uiScope.launch { runCatching { listState.animateScrollToItem(0, 0) } }
+                        }
+                    },
+            )
 
             Column(
                 modifier = Modifier
@@ -582,22 +585,11 @@ fun NativeContentDetailsScreen(
                     .padding(
                         start = if (isTv) 40.dp else 16.dp,
                         end = if (isTv) 40.dp else 16.dp,
-                        top = if (isTv) 22.dp else 12.dp,
-                        bottom = if (isTv) 24.dp else 18.dp,
+                        top = if (isTv) 84.dp else 72.dp,
+                        bottom = if (isTv) 20.dp else 18.dp,
                     ),
-                verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 7.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 7.dp),
             ) {
-                UniversalIconButton(
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    onClick = onBack,
-                )
-
-                // Breathing room so the banner artwork is clearly visible above the title.
-                androidx.compose.foundation.layout.Spacer(
-                    modifier = Modifier.height(if (isTv) 128.dp else 96.dp),
-                )
-
                 val typeLabel = effectiveContent.contentType.label.uppercase()
                 if (typeLabel.isNotBlank()) {
                     Text(
@@ -615,12 +607,14 @@ fun NativeContentDetailsScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = if (isTv) 780.dp else 520.dp),
                 )
-                val metaText = listOfNotNull(
-                    effectiveContent.rating?.let { "★ %.1f".format(it) },
-                    effectiveContent.releaseYear?.toString(),
-                    effectiveContent.runtimeMinutes?.let { formatRuntime(it) },
-                    effectiveContent.genres.take(2).takeIf { it.isNotEmpty() }?.joinToString(" / "),
-                ).joinToString("  •  ")
+                val metaText = remember(effectiveContent) {
+                    listOfNotNull(
+                        effectiveContent.rating?.let { String.format(Locale.US, "★ %.1f", it) },
+                        effectiveContent.releaseYear?.toString(),
+                        effectiveContent.runtimeMinutes?.let { formatRuntime(it) },
+                        effectiveContent.genres.take(2).takeIf { it.isNotEmpty() }?.joinToString(" / "),
+                    ).joinToString("  •  ")
+                }
                 if (metaText.isNotEmpty()) {
                     Text(
                         text = metaText,
@@ -632,26 +626,35 @@ fun NativeContentDetailsScreen(
                     )
                 }
 
-                // Full movie/series synopsis sits directly below the rating line (never truncated).
+                // Clamp synopsis on TV to 3 lines so full backdrop + Play row always fit cleanly on 540.dp;
+                // full synopsis remains readable inside the Info dialog.
                 val summaryText = effectiveContent.description?.trim().orEmpty()
                 if (summaryText.isNotEmpty()) {
                     Text(
                         text = summaryText,
                         color = Color.White.copy(alpha = 0.90f),
                         fontSize = if (isTv) 14.sp else 13.sp,
-                        lineHeight = if (isTv) 20.sp else 19.sp,
+                        lineHeight = if (isTv) 19.sp else 19.sp,
                         fontWeight = FontWeight.Normal,
+                        maxLines = if (isTv) 3 else Int.MAX_VALUE,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .widthIn(max = if (isTv) 740.dp else 520.dp)
                             .padding(vertical = if (isTv) 2.dp else 1.dp),
                     )
                 }
 
-                // Plain Row for 5 fixed action buttons (eliminates LazyRow subcomposition overhead).
+                // Keep TV action row widths fixed (icon circles for secondary actions) so D-pad Left/Right
+                // never triggers Row relayout / horizontal button jumps on Mali-470 TVs.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 2.dp, end = 2.dp, top = if (isTv) 8.dp else 6.dp, bottom = 4.dp),
+                        .padding(start = 2.dp, end = 2.dp, top = if (isTv) 8.dp else 6.dp, bottom = 4.dp)
+                        .onFocusChanged {
+                            if (isTv && it.hasFocus && (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
+                                uiScope.launch { runCatching { listState.animateScrollToItem(0, 0) } }
+                            }
+                        },
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -678,32 +681,56 @@ fun NativeContentDetailsScreen(
                         },
                         modifier = Modifier.focusRequester(sourcesButtonFocusRequester),
                     )
-                    UniversalActionButton(
-                        label = if (isInWatchlist) "Saved" else "Watchlist",
-                        icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                        isHighlighted = isInWatchlist,
-                        onClick = onToggleWatchlist,
-                        expandable = true,
-                    )
-                    if (effectiveContent.tmdbId != null) {
+                    if (isTv) {
+                        UniversalIconButton(
+                            icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                            contentDescription = if (isInWatchlist) "Saved to Watchlist" else "Add to Watchlist",
+                            onClick = onToggleWatchlist,
+                        )
+                        if (effectiveContent.tmdbId != null) {
+                            UniversalIconButton(
+                                icon = Icons.Filled.SmartDisplay,
+                                contentDescription = "Watch Trailer",
+                                onClick = onWatchTrailer,
+                            )
+                        }
+                        UniversalIconButton(
+                            icon = Icons.Filled.Info,
+                            contentDescription = "Info",
+                            onClick = {
+                                hasOpenedInfoDialog = true
+                                isInfoDialogOpen = true
+                            },
+                            modifier = Modifier.focusRequester(infoButtonFocusRequester),
+                        )
+                    } else {
                         UniversalActionButton(
-                            label = "Trailer",
-                            icon = Icons.Filled.SmartDisplay,
-                            onClick = onWatchTrailer,
+                            label = if (isInWatchlist) "Saved" else "Watchlist",
+                            icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                            isHighlighted = isInWatchlist,
+                            onClick = onToggleWatchlist,
                             expandable = true,
                         )
+                        if (effectiveContent.tmdbId != null) {
+                            UniversalActionButton(
+                                label = "Trailer",
+                                icon = Icons.Filled.SmartDisplay,
+                                onClick = onWatchTrailer,
+                                expandable = true,
+                            )
+                        }
+                        UniversalActionButton(
+                            label = "Info",
+                            icon = Icons.Filled.Info,
+                            isHighlighted = isInfoDialogOpen,
+                            onClick = {
+                                hasOpenedInfoDialog = true
+                                isInfoDialogOpen = true
+                            },
+                            expandable = true,
+                            modifier = Modifier.focusRequester(infoButtonFocusRequester),
+                        )
                     }
-                    UniversalActionButton(
-                        label = "Info",
-                        icon = Icons.Filled.Info,
-                        isHighlighted = isInfoDialogOpen,
-                        onClick = {
-                            hasOpenedInfoDialog = true
-                            isInfoDialogOpen = true
-                        },
-                        expandable = true,
-                        modifier = Modifier.focusRequester(infoButtonFocusRequester),
-                    )
                 }
             }
         }
@@ -781,21 +808,43 @@ fun NativeContentDetailsScreen(
             }
         }
 
-        if (showBelowFold) {
-            item(key = "details-related", contentType = "related") {
-                Box(
+        if (showBelowFold && (isLoadingRelated || relatedItems.isNotEmpty())) {
+            item(key = "details-related-header", contentType = "related-header") {
+                RelatedSectionHeader(
+                    isTv = isTv,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
                         .padding(
                             start = if (isTv) 40.dp else 16.dp,
                             end = if (isTv) 40.dp else 16.dp,
-                            top = if (isTv) 22.dp else 16.dp,
+                            top = if (isTv) 20.dp else 16.dp,
+                            bottom = if (isTv) 10.dp else 10.dp,
                         ),
-                ) {
-                    RelatedSection(
-                        items = relatedItems,
-                        isLoading = isLoadingRelated,
+                )
+            }
+            if (isLoadingRelated && relatedItems.isEmpty()) {
+                item(key = "details-related-loading", contentType = "related-loading") {
+                    RelatedSectionLoadingRow(
+                        isTv = isTv,
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .padding(
+                                start = if (isTv) 40.dp else 16.dp,
+                                end = if (isTv) 40.dp else 16.dp,
+                            ),
+                    )
+                }
+            } else {
+                itemsIndexed(
+                    items = relatedRows,
+                    key = { rowIdx, _ -> "details-related-row-$rowIdx" },
+                    contentType = { _, _ -> "related-row" },
+                ) { rowIdx, rowItems ->
+                    RelatedGridRow(
+                        rowItems = rowItems,
+                        cols = relatedCols,
+                        posterWidthPx = relatedPosterWidthPx,
+                        posterHeightPx = relatedPosterHeightPx,
                         isTv = isTv,
                         focusRequesterForId = { relId ->
                             relatedFocusRequesters.getOrPut(relId) { FocusRequester() }
@@ -809,10 +858,18 @@ fun NativeContentDetailsScreen(
                             )
                             onSelectRelated(related)
                         },
+                        modifier = Modifier
+                            .then(if (rowIdx == relatedRows.lastIndex) Modifier.navigationBarsPadding() else Modifier)
+                            .padding(
+                                start = if (isTv) 40.dp else 16.dp,
+                                end = if (isTv) 40.dp else 16.dp,
+                                bottom = if (isTv) 16.dp else 14.dp,
+                            ),
                     )
                 }
             }
         }
+    }
     }
 
     if (isInfoDialogOpen) {
@@ -860,4 +917,36 @@ fun NativeContentDetailsScreen(
         )
     }
     }
+}
+
+/**
+ * TV Details vertical scroll policy:
+ * - Items already comfortably visible (e.g. Play / action buttons while the full hero fits)
+ *   trigger zero scroll so the poster is NEVER cut in half on DPAD_DOWN to Play.
+ * - Moving DOWN to Episodes or You May Also Like scrolls that row cleanly into view.
+ */
+internal fun calculateTvDetailsScrollDistance(
+    offset: Float,
+    size: Float,
+    containerSize: Float,
+): Float {
+    if (containerSize <= 0f) return 0f
+    val itemSize = size.coerceAtLeast(0f)
+    val comfortTop = containerSize * 0.04f
+    val comfortBottom = containerSize * 0.94f
+    if (offset >= comfortTop && offset + itemSize <= comfortBottom) return 0f
+    return when {
+        offset < comfortTop -> offset - comfortTop
+        itemSize > comfortBottom - comfortTop -> offset - comfortTop
+        else -> (offset + itemSize) - comfortBottom
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private val TvDetailsBringIntoViewSpec = object : BringIntoViewSpec {
+    override fun calculateScrollDistance(
+        offset: Float,
+        size: Float,
+        containerSize: Float,
+    ): Float = calculateTvDetailsScrollDistance(offset, size, containerSize)
 }

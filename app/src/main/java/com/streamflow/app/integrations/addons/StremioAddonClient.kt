@@ -84,8 +84,9 @@ class StremioAddonClient(
                 val err = if (res.statusCode != null) AddonHttpException(res.statusCode, msg) else IllegalStateException(msg)
                 return@withLock Result.failure(err)
             }
-            val manifest = AddonJsonParser.parseManifest(res.body, normalized)
-                ?: return@withLock Result.failure(IllegalArgumentException("URL did not return a valid Stremio addon manifest.json."))
+            val manifest = withContext(Dispatchers.Default) {
+                AddonJsonParser.parseManifest(res.body, normalized)
+            } ?: return@withLock Result.failure(IllegalArgumentException("URL did not return a valid Stremio addon manifest.json."))
 
             synchronized(manifestCache) {
                 manifestCache[normalized] = CachedManifest(manifest, clock() + MANIFEST_TTL_MS)
@@ -104,12 +105,14 @@ class StremioAddonClient(
         val url = "${manifest.baseUrl}/catalog/$encodedType/$encodedId.json"
         val res = getBounded(url)
         val body = res.body ?: return emptyList()
-        return AddonJsonParser.parseCatalogResponse(
-            rawJson = body,
-            addonId = manifest.id,
-            addonName = manifest.name,
-            category = "${manifest.name} · ${descriptor.name}",
-        )
+        return withContext(Dispatchers.Default) {
+            AddonJsonParser.parseCatalogResponse(
+                rawJson = body,
+                addonId = manifest.id,
+                addonName = manifest.name,
+                category = "${manifest.name} · ${descriptor.name}",
+            )
+        }
     }
 
     suspend fun fetchStreams(
@@ -137,7 +140,9 @@ class StremioAddonClient(
         val res = getBounded(url)
         if (res.statusCode != null) return ProviderOutcome.HttpError(res.statusCode, res.error)
         val body = res.body ?: return ProviderOutcome.NetworkError(res.error)
-        val list = AddonJsonParser.parseStreamResponse(body, manifest.id, manifest.name)
+        val list = withContext(Dispatchers.Default) {
+            AddonJsonParser.parseStreamResponse(body, manifest.id, manifest.name)
+        }
         return if (list.isEmpty()) ProviderOutcome.Empty else ProviderOutcome.Success(list)
     }
 

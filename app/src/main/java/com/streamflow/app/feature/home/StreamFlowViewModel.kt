@@ -47,6 +47,8 @@ import com.streamflow.app.integrations.scrapers.ScraperProviderInfo
 import com.streamflow.app.integrations.trakt.TraktDeviceCode
 import com.streamflow.app.integrations.trakt.TraktManager
 import com.streamflow.app.integrations.trakt.TraktPollResult
+import com.streamflow.app.playback.DirectPlaybackLaunch
+import com.streamflow.app.playback.PlaybackCompatibilityChecker
 import com.streamflow.app.playback.PlaybackManager
 import com.streamflow.app.playback.PlaybackRequest
 import com.streamflow.app.playback.PlaybackResult
@@ -67,6 +69,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private class ResumeCandidatesReadyException : Exception()
 
 data class TraktUiState(
     val deviceCode: TraktDeviceCode? = null,
@@ -290,8 +294,10 @@ class StreamFlowViewModel(
             isLoadingCatalog.value = true
             catalogError.value = null
             try {
-                val sources = repo.observeNativeSources().first()
-                val tmdbKey = preferencesRepository.observePreferences().first().tmdbApiKey
+                val sources = withContext(Dispatchers.IO) { repo.observeNativeSources().first() }
+                val tmdbKey = withContext(Dispatchers.IO) {
+                    preferencesRepository.observePreferences().first().tmdbApiKey
+                }
                 val result = repo.loadCatalog(sources, tmdbKey)
                 if (token == catalogRefreshToken) {
                     // Avoid state churn/recomposition when periodic auto-refresh returns the same catalog.
@@ -330,7 +336,9 @@ class StreamFlowViewModel(
 
     suspend fun searchTmdbOnline(query: String): List<StreamContent> {
         val repo = nativeCatalogRepository ?: return emptyList()
-        return repo.searchTmdb(query, currentTmdbApiKey())
+        return withContext(Dispatchers.IO) {
+            repo.searchTmdb(query, currentTmdbApiKey())
+        }
     }
 
     fun refreshRecommendations(force: Boolean = false) {
@@ -684,17 +692,191 @@ class StreamFlowViewModel(
         preferred: ResolvedStreamCandidate? = null,
     ): List<ResolvedStreamCandidate> {
         if (rawCandidates.isEmpty()) return emptyList()
+        // Prioritize native Media3-compatible streams so unsupported/HTML/blob entries never
+        // waste probe slots or trigger "Native Player Could Not Open Stream" before valid ones.
+        val compatible = rawCandidates.filter {
+            PlaybackCompatibilityChecker.isNativePlaybackCompatible(it.url, it.mimeType)
+        }
+        val pool = compatible.ifEmpty { rawCandidates }
         if (preferred != null) {
-            // Explicit user selection starts directly without blocking on probing 8 other candidates first.
-            return listOf(preferred) + rawCandidates
+            // Explicit user selection starts directly without blocking on probing other candidates first.
+            return listOf(preferred) + pool
                 .filterNot { it.url == preferred.url || SourceHealthProbe.isRecentlyFailed(it) }
         }
-        // Probe only the top 2 candidates needed for auto-play/immediate failover instead of blocking on 8.
-        val head = rawCandidates.take(AUTO_PLAY_PROBE_COUNT)
-        val tail = rawCandidates.drop(AUTO_PLAY_PROBE_COUNT)
+        // Probe up to 4 top native-capable candidates in parallel (bounded 3-way semaphore, 2s timeout)
+        // so dead top links are skipped BEFORE Media3 opens.
+        val head = pool.take(AUTO_PLAY_PROBE_COUNT)
+        val tail = pool.drop(AUTO_PLAY_PROBE_COUNT)
             .filterNot { SourceHealthProbe.isRecentlyFailed(it) }
         val probedHead = SourceHealthProbe.filterAndOrderPlayable(head)
         return (probedHead + tail).distinctBy { it.url }
+    }
+
+    /**
+     * Resumes a saved `streamflow://native/...` Continue Watching entry reliably:
+     * 1. Verifies the saved `streamUrl` is native-compatible AND still reachable (signed CDN links expire).
+     * 2. Always returns a [DirectPlaybackLaunch] carrying real `tmdbId`/`imdbId`/episode metadata so live
+     *    background resolution attaches fresh backup servers automatically.
+     * 3. If the saved URL expired or lacks compatibility, resolves fresh native sources immediately
+     *    and opens the first verified playable stream at the saved `positionMs`.
+     * Returns `null` when no native stream is reachable (caller should open Details instead).
+     */
+    suspend fun resolveResumePlayback(
+        progress: PlaybackProgress,
+        content: StreamContent,
+    ): DirectPlaybackLaunch? {
+        val season = content.seasonNumber
+        val episode = content.episodeNumber
+        val savedUrl = progress.streamUrl?.trim()?.takeIf { it.isNotBlank() }
+        val ua = BrowserPolicy.userAgentFor(uiState.value.preferences.userAgentMode)
+
+        if (savedUrl != null &&
+            PlaybackCompatibilityChecker.isNativePlaybackCompatible(savedUrl) &&
+            SourceHealthProbe.isUrlReachable(savedUrl)
+        ) {
+            return DirectPlaybackLaunch(
+                content = content,
+                stream = DetectedMediaStream(
+                    url = savedUrl,
+                    refererUrl = null,
+                    originUrl = null,
+                    cookieHeader = null,
+                    userAgent = ua,
+                ),
+                resumePositionMs = progress.positionMs,
+                mediaKey = progress.mediaKey,
+                displayTitle = progress.title,
+                seasonNumber = season,
+                episodeNumber = episode,
+            )
+        }
+
+        // Saved URL expired/dead/incompatible -> fetch fresh native-capable streams right now.
+        if (content.tmdbId == null && content.imdbId.isNullOrBlank()) {
+            return null
+        }
+        val freshCandidates = mutableListOf<ResolvedStreamCandidate>()
+        kotlinx.coroutines.withTimeoutOrNull(6_500L) {
+            try {
+                resolveStreamsForContent(
+                    content = content,
+                    season = season ?: 1,
+                    episode = episode ?: 1,
+                ).collect { update ->
+                    val nativeOnly = update.candidates.filter {
+                        PlaybackCompatibilityChecker.isNativePlaybackCompatible(it.url, it.mimeType)
+                    }
+                    if (nativeOnly.isNotEmpty()) {
+                        freshCandidates.clear()
+                        freshCandidates.addAll(nativeOnly)
+                        val hasStrong = nativeOnly.any {
+                            it.hasMultiAudio || it.qualityLabel in setOf("4K", "1440P", "1080P")
+                        }
+                        if (!update.isSearching || (hasStrong && nativeOnly.size >= 2)) {
+                            throw ResumeCandidatesReadyException()
+                        }
+                    } else if (!update.isSearching) {
+                        throw ResumeCandidatesReadyException()
+                    }
+                }
+            } catch (_: ResumeCandidatesReadyException) {
+                // Early exit once usable native candidates arrived or resolution finished.
+            }
+        }
+        if (freshCandidates.isEmpty()) return null
+        val (res, orderedQueue) = resolveQueuePlayback(
+            content = content,
+            rawCandidates = freshCandidates,
+            preferred = null,
+            season = season,
+            episode = episode,
+        )
+        return when (res) {
+            is PlaybackResult.NativeStream -> DirectPlaybackLaunch(
+                content = content,
+                stream = res.stream,
+                candidates = orderedQueue,
+                initialCandidateIndex = 0,
+                resumePositionMs = progress.positionMs,
+                mediaKey = progress.mediaKey,
+                displayTitle = progress.title,
+                seasonNumber = season,
+                episodeNumber = episode,
+            )
+            else -> null
+        }
+    }
+
+    /**
+     * Resolves the next episode (`S{season}E{episode + 1}`) for in-player Next Episode playback.
+     * Checks TMDB episode metadata when available so season finales return `null` cleanly.
+     */
+    suspend fun resolveNextEpisodePlayback(
+        launch: DirectPlaybackLaunch,
+    ): DirectPlaybackLaunch? {
+        val content = launch.content
+        val season = launch.seasonNumber ?: return null
+        val currentEp = launch.episodeNumber ?: return null
+        val nextEp = currentEp + 1
+        val tmdbId = content.tmdbId?.takeIf { it > 0 }
+        if (tmdbId != null) {
+            val seasonEpisodes = runCatching { fetchSeasonEpisodes(tmdbId, season) }.getOrNull().orEmpty()
+            if (seasonEpisodes.isNotEmpty() && seasonEpisodes.none { it.episodeNumber == nextEp }) {
+                return null
+            }
+        }
+        val nextTitle = "${content.title} • S${season}E${nextEp}"
+        val nextKey = content.canonicalProgressKey(season, nextEp)
+        val freshCandidates = mutableListOf<ResolvedStreamCandidate>()
+        kotlinx.coroutines.withTimeoutOrNull(6_500L) {
+            try {
+                resolveStreamsForContent(
+                    content = content,
+                    season = season,
+                    episode = nextEp,
+                ).collect { update ->
+                    val nativeOnly = update.candidates.filter {
+                        PlaybackCompatibilityChecker.isNativePlaybackCompatible(it.url, it.mimeType)
+                    }
+                    if (nativeOnly.isNotEmpty()) {
+                        freshCandidates.clear()
+                        freshCandidates.addAll(nativeOnly)
+                        val hasStrong = nativeOnly.any {
+                            it.hasMultiAudio || it.qualityLabel in setOf("4K", "1440P", "1080P")
+                        }
+                        if (!update.isSearching || (hasStrong && nativeOnly.size >= 2)) {
+                            throw ResumeCandidatesReadyException()
+                        }
+                    } else if (!update.isSearching) {
+                        throw ResumeCandidatesReadyException()
+                    }
+                }
+            } catch (_: ResumeCandidatesReadyException) {
+                // Early exit once usable native candidates arrived or resolution finished.
+            }
+        }
+        if (freshCandidates.isEmpty()) return null
+        val (res, orderedQueue) = resolveQueuePlayback(
+            content = content,
+            rawCandidates = freshCandidates,
+            preferred = null,
+            season = season,
+            episode = nextEp,
+        )
+        return when (res) {
+            is PlaybackResult.NativeStream -> DirectPlaybackLaunch(
+                content = content.copy(seasonNumber = season, episodeNumber = nextEp),
+                stream = res.stream,
+                candidates = orderedQueue,
+                initialCandidateIndex = 0,
+                resumePositionMs = 0L,
+                mediaKey = nextKey,
+                displayTitle = nextTitle,
+                seasonNumber = season,
+                episodeNumber = nextEp,
+            )
+            else -> null
+        }
     }
 
     suspend fun resolveQueuePlayback(
@@ -747,27 +929,31 @@ class StreamFlowViewModel(
                     season = season ?: 1,
                     episode = episode ?: 1,
                 ).collect { update ->
-                    val current = _livePlaybackCandidates.value
-                    val mergedByUrl = LinkedHashMap<String, ResolvedStreamCandidate>()
-                    current.forEach { mergedByUrl[it.url] = it }
-                    update.candidates.forEach { cand ->
-                        val prev = mergedByUrl[cand.url]
-                        if (prev == null || cand.priorityScore > prev.priorityScore) {
-                            mergedByUrl[cand.url] = cand
+                    // Background updates arrive while the player is rendering; merge/rank off the main thread.
+                    val (merged, bestNew) = withContext(Dispatchers.Default) {
+                        val mergedByUrl = LinkedHashMap<String, ResolvedStreamCandidate>()
+                        _livePlaybackCandidates.value.forEach { mergedByUrl[it.url] = it }
+                        update.candidates
+                            .filter { PlaybackCompatibilityChecker.isNativePlaybackCompatible(it.url, it.mimeType) }
+                            .forEach { cand ->
+                                val prev = mergedByUrl[cand.url]
+                                if (prev == null || cand.priorityScore > prev.priorityScore) {
+                                    mergedByUrl[cand.url] = cand
+                                }
+                            }
+                        val activeCand = mergedByUrl[activeUrl]
+                        val rest = mergedByUrl.values
+                            .filterNot { it.url == activeUrl }
+                            .sortedByDescending { it.priorityScore }
+                        val ordered = buildList {
+                            if (activeCand != null) add(activeCand)
+                            addAll(rest)
                         }
-                    }
-                    val activeCand = mergedByUrl[activeUrl]
-                    val rest = mergedByUrl.values
-                        .filterNot { it.url == activeUrl }
-                        .sortedByDescending { it.priorityScore }
-                    val merged = buildList {
-                        if (activeCand != null) add(activeCand)
-                        addAll(rest)
+                        ordered to rest.firstOrNull()
                     }
                     _livePlaybackCandidates.value = merged
                     _isResolvingMoreSources.value = update.isSearching
 
-                    val bestNew = rest.firstOrNull()
                     if (bestNew != null && bestNew.priorityScore > initialTopScore + 15) {
                         val badge = buildString {
                             bestNew.qualityLabel?.let { append("$it ") }
@@ -1512,7 +1698,7 @@ class StreamFlowViewModel(
     private companion object {
         const val AUTO_UPDATE_CHECK_INTERVAL_MS = 30 * 60_000L
         const val AUTO_UPDATE_RETRY_MS = 45_000L
-        private const val AUTO_PLAY_PROBE_COUNT = 2
+        private const val AUTO_PLAY_PROBE_COUNT = 4
     }
 
     fun postStatusMessage(message: String) {

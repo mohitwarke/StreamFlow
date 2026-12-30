@@ -1,7 +1,9 @@
 package com.streamflow.app.playback
 
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
+import com.streamflow.app.integrations.scrapers.AudioKind
 import com.streamflow.app.integrations.scrapers.ScraperHttp
+import com.streamflow.app.integrations.scrapers.ScraperLanguage
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -24,19 +26,14 @@ import okhttp3.Response
  * Unified candidate scoring with Multi-Audio preference followed by 4K > 1080p > 720p > SD.
  */
 object StreamScoring {
-    private val MULTI_AUDIO_REGEX = Regex(
-        """\b(multi[-_\s]?audio|dual[-_\s]?audio|dual|multi|multi[-_\s]?lang|multi[-_\s]?dub)\b""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val MULTI_LANG_PAIR_REGEX = Regex(
-        """\b(hin|hindi|eng|english|tam|tamil|tel|telugu|mal|malayalam|kan|kannada|jpn|japanese|kor|korean|spa|spanish|fre|french|ger|german|en|hi)\s*[+/|,&]\s*(hin|hindi|eng|english|tam|tamil|tel|telugu|mal|malayalam|kan|kannada|jpn|japanese|kor|korean|spa|spanish|fre|french|ger|german|en|hi)\b""",
-        RegexOption.IGNORE_CASE,
-    )
-
     fun detectMultiAudio(vararg texts: String?): Boolean {
         return texts.any { raw ->
             val t = raw?.trim().orEmpty()
-            t.isNotEmpty() && (MULTI_AUDIO_REGEX.containsMatchIn(t) || MULTI_LANG_PAIR_REGEX.containsMatchIn(t))
+            if (t.isEmpty()) return@any false
+            val info = ScraperLanguage.detect(t)
+            info.kind == AudioKind.DUAL ||
+                info.kind == AudioKind.MULTI ||
+                info.languages.size >= 2
         }
     }
 
@@ -219,6 +216,27 @@ object SourceHealthProbe {
     fun clearAll() {
         failedUrls.clear()
         healthyUrls.clear()
+    }
+
+    /**
+     * Quick reachability check for a single saved stream URL (e.g., resuming from Continue Watching).
+     * Returns false when confirmed dead/expired (401/403/404/410/HTML); returns true when alive or
+     * transiently unknown so playback can still attempt it with live failover attached.
+     */
+    suspend fun isUrlReachable(url: String): Boolean {
+        if (url.isBlank()) return false
+        if (isKnownHealthy(url)) return true
+        if (isRecentlyFailed(url)) return false
+        val status = probeSingle(
+            ResolvedStreamCandidate(
+                id = "resume-probe",
+                sourceId = "resume-probe",
+                sourceName = "Resume",
+                title = "",
+                url = url,
+            ),
+        )
+        return status != ProbeStatus.DEAD
     }
 
     /**

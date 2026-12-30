@@ -114,6 +114,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          name: StreamFlow ${{ github.ref_name }}
           generate_release_notes: true
           files: |
             release-dist/StreamFlow-*.apk

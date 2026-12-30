@@ -39,9 +39,16 @@ object ScraperLanguage {
 
     private val RX_ORIGINAL = Regex("\\boriginal(\\s+audio)?\\b", RegexOption.IGNORE_CASE)
     private val RX_DUB = Regex("\\bdub(bed|s)?\\b", RegexOption.IGNORE_CASE)
-    private val RX_SUB = Regex("\\bsub(bed|s|titled)?\\b|softsub|hardsub|\\bvostfr\\b", RegexOption.IGNORE_CASE)
-    private val RX_DUAL = Regex("\\bdual([-_ ]?audio)?\\b", RegexOption.IGNORE_CASE)
-    private val RX_MULTI = Regex("\\bmulti([-_ ]?(audio|lang\\w*))?\\b", RegexOption.IGNORE_CASE)
+    private val RX_SUB = Regex("\\bsub(?:bed|s|titles?|titled)?\\b|softsub|hardsub|\\bvostfr\\b", RegexOption.IGNORE_CASE)
+    // Require an explicit audio marker. Bare "dual"/"multi" also appears in source names,
+    // quality labels and titles, which previously produced false Multi-Audio badges.
+    private val RX_DUAL = Regex("\\bdual[-_ ]?audio\\b", RegexOption.IGNORE_CASE)
+    private val RX_MULTI = Regex("\\bmulti[-_ ]?(?:audio|lang\\w*|dub)\\b", RegexOption.IGNORE_CASE)
+    private val RX_SUB_BEFORE = Regex("\\b(?:sub(?:title)?s?|subbed|captions?)\\s*[:\\-]?\\s*$", RegexOption.IGNORE_CASE)
+    private val RX_SUB_AFTER = Regex(
+        "^\\s*[:\\-]?\\s*(?:sub(?:title)?s?|subbed|captions?|e-?subs?|hardsubs?|softsubs?)\\b",
+        RegexOption.IGNORE_CASE,
+    )
 
     private val detectCache = ConcurrentHashMap<String, AudioInfo>()
 
@@ -57,7 +64,10 @@ object ScraperLanguage {
         val t = text.replace('_', ' ').replace('.', ' ')
         val found = ArrayList<String>()
         for (lang in LANGS) {
-            if (lang.rx.containsMatchIn(t)) {
+            val isAudioMention = lang.rx.findAll(t).any { match ->
+                !isSubtitleQualified(t, match.range.first, match.range.last + 1)
+            }
+            if (isAudioMention) {
                 val generic = lang.name.substringBefore(" (")
                 if (lang.name.contains("(") || found.none { it.substringBefore(" (") == generic }) found += lang.name
             }
@@ -72,16 +82,18 @@ object ScraperLanguage {
             isOriginal -> AudioKind.ORIGINAL
             else -> AudioKind.UNKNOWN
         }
-        var langs = languages
-        if (langs.isEmpty()) {
-            langs = when (kind) {
-                AudioKind.ORIGINAL, AudioKind.DUB -> listOf("English")
-                AudioKind.SUB -> listOf("Japanese")
-                else -> emptyList()
-            }
-        }
-        if (kind == AudioKind.SUB && langs == listOf("English")) langs = listOf("Japanese")
-        return AudioInfo(langs, kind)
+        // Never invent a language when the label only mentions subtitles or a generic marker.
+        return AudioInfo(languages, kind)
+    }
+
+    /**
+     * "English subtitles" / "Sub: English" / "English ESub" describe captions, not an audio track.
+     * Excluding them prevents a single-language release from being tagged as Dual Audio.
+     */
+    private fun isSubtitleQualified(t: String, start: Int, end: Int): Boolean {
+        val before = t.substring((start - 28).coerceAtLeast(0), start)
+        val after = t.substring(end, (end + 28).coerceAtMost(t.length))
+        return RX_SUB_BEFORE.containsMatchIn(before) || RX_SUB_AFTER.containsMatchIn(after)
     }
 
     fun normalisedLabel(raw: String?): String? {

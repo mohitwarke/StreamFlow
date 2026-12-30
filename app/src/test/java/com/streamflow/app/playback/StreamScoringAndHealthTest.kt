@@ -17,6 +17,11 @@ class StreamScoringAndHealthTest {
         assertTrue(StreamScoring.detectMultiAudio("Show S01E01", "Multi-Audio HLS"))
         assertTrue(StreamScoring.detectMultiAudio("Hindi+English 4K"))
         assertFalse(StreamScoring.detectMultiAudio("Movie.2025.1080p.WEB-DL.x265-GROUP"))
+        assertFalse(StreamScoring.detectMultiAudio("Movie 1080p Multi Server"))
+        assertFalse(StreamScoring.detectMultiAudio("Movie 1080p Dual"))
+        assertFalse(StreamScoring.detectMultiAudio("Movie 1080p Dual Subs"))
+        assertFalse(StreamScoring.detectMultiAudio("Movie 2025 Hindi English Subtitles"))
+        assertFalse(StreamScoring.detectMultiAudio("https://cdn.example.com/multi/dual/stream.m3u8"))
     }
 
     @Test
@@ -148,5 +153,37 @@ class StreamScoringAndHealthTest {
             SourceHealthProbe.markHealthy(sharedUrl, headersA)
             SourceHealthProbe.markHealthy(sharedUrl, headersB)
         }
+    }
+
+    @Test
+    fun parsesNativeProgressKeysIntoRealStreamContent() {
+        val movie = parseNativeProgressKey(
+            mediaKey = "streamflow://native/movie-693134",
+            title = "Dune: Part Two",
+            fallbackStreamUrl = "https://cdn.example/dune.m3u8",
+        )
+        assertEquals(693134, movie?.tmdbId)
+        assertEquals(com.streamflow.app.integrations.core.ContentType.MOVIE, movie?.contentType)
+        assertEquals("Dune: Part Two", movie?.title)
+        assertEquals("https://cdn.example/dune.m3u8", movie?.streamUrl)
+
+        val episode = parseNativeProgressKey(
+            mediaKey = "streamflow://native/series-1396/s2e5",
+            title = "Breaking Bad • S2E5",
+        )
+        assertEquals(1396, episode?.tmdbId)
+        assertEquals(com.streamflow.app.integrations.core.ContentType.SERIES, episode?.contentType)
+        assertEquals("Breaking Bad", episode?.title)
+        assertEquals(2, episode?.seasonNumber)
+        assertEquals(5, episode?.episodeNumber)
+
+        val imdb = parseNativeProgressKey(
+            mediaKey = "streamflow://native/tt0133093",
+            title = "The Matrix",
+        )
+        assertEquals("tt0133093", imdb?.imdbId)
+        assertEquals(com.streamflow.app.integrations.core.ContentType.MOVIE, imdb?.contentType)
+
+        assertEquals(null, parseNativeProgressKey("https://example.com/watch/123", "Web Movie"))
     }
 }

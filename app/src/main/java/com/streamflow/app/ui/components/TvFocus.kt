@@ -1,12 +1,16 @@
 package com.streamflow.app.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -26,11 +30,33 @@ import com.streamflow.app.core.common.LocalDeviceFormFactor
 val AppleTvEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /**
- * Hybrid v0.16.6 + GPU-fused focus modifier for low-RAM TVs (Android 9 / 2 GB RAM / Mali-470):
- * - ONLY the newly focused card runs an 85ms FastOutSlowInEasing animation (unfocused cards skip
- *   animation state entirely — half the Mali-470 GPU work per D-pad press!)
- * - optional clipShape stays applied when unfocused so rounded corners remain consistent in 1 RenderNode
- * - crisp 1.5.dp white focus ring (matching v0.16.6) for instant visibility across the room
+ * Animates a focus/selection color on touch devices, but snaps immediately on TV.
+ * Snapping avoids per-frame recomposition of focused pills/buttons during D-pad navigation
+ * on low-RAM TVs while keeping the GPU-only scale/ring transition from [tvFocusEffect].
+ */
+@Composable
+fun animatedFocusColor(
+    targetValue: Color,
+    animate: Boolean,
+    animationSpec: AnimationSpec<Color>,
+    label: String,
+): Color {
+    if (!animate) return targetValue
+    val color by animateColorAsState(
+        targetValue = targetValue,
+        animationSpec = animationSpec,
+        label = label,
+    )
+    return color
+}
+
+/**
+ * Stable, GPU-only focus modifier built for smooth D-pad navigation on low-RAM TVs (Mali-470):
+ * - Keeps ONE consistent modifier chain for both focused and unfocused states (zero RenderNode
+ *   tear-down/rebuild or Animatable re-allocation on every D-pad press).
+ * - Uses a lazy Animatable that ONLY ticks during actual focus transitions (0 idle Choreographer
+ *   cost for unfocused cards) and animates both focus-in and focus-out cleanly.
+ * - Skips the drawWithContent ring pass completely when [ringWidth] <= 0.dp and ![softSheen].
  */
 @Composable
 fun Modifier.tvFocusEffect(
@@ -43,24 +69,23 @@ fun Modifier.tvFocusEffect(
     clipShape: Shape? = null,
 ): Modifier {
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
-    if (!focused) {
-        return if (clipShape != null) {
-            this.graphicsLayer {
-                shape = clipShape
-                clip = true
-            }
-        } else {
-            this
+    val progress = remember { Animatable(if (focused) 1f else 0f) }
+    LaunchedEffect(focused, isTv) {
+        val target = if (focused) 1f else 0f
+        if (progress.value != target) {
+            progress.animateTo(
+                targetValue = target,
+                animationSpec = tween(
+                    durationMillis = when {
+                        isTv && focused -> 80
+                        isTv -> 65
+                        else -> 110
+                    },
+                    easing = FastOutSlowInEasing,
+                ),
+            )
         }
     }
-    val progress = animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = tween(
-            durationMillis = if (isTv) 85 else 110,
-            easing = FastOutSlowInEasing,
-        ),
-        label = "tvFocusProgress",
-    )
     val scaled = this.graphicsLayer {
         val p = progress.value
         val scale = 1f + (focusedScale - 1f) * p
@@ -73,32 +98,32 @@ fun Modifier.tvFocusEffect(
     }
     if (!softSheen && ringWidth <= 0.dp) return scaled
     return scaled.drawWithContent {
-            drawContent()
-            val p = progress.value
-            if (p <= 0.01f) return@drawWithContent
-            val radiusPx = cornerRadius.toPx()
-            if (softSheen) {
-                val innerStroke = 1.dp.toPx()
-                val half = innerStroke / 2f
-                drawRoundRect(
-                    color = ringColor.copy(alpha = 0.42f * p),
-                    topLeft = Offset(half, half),
-                    size = Size(size.width - innerStroke, size.height - innerStroke),
-                    cornerRadius = CornerRadius(radiusPx, radiusPx),
-                    style = Stroke(width = innerStroke),
-                )
-            } else if (ringWidth > 0.dp) {
-                val stroke = minOf(ringWidth.toPx(), 1.5.dp.toPx())
-                val half = stroke / 2f
-                drawRoundRect(
-                    color = ringColor.copy(alpha = 0.94f * p),
-                    topLeft = Offset(half, half),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = CornerRadius(radiusPx, radiusPx),
-                    style = Stroke(width = stroke),
-                )
-            }
+        drawContent()
+        val p = progress.value
+        if (p <= 0.01f) return@drawWithContent
+        val radiusPx = cornerRadius.toPx()
+        if (softSheen) {
+            val innerStroke = 1.dp.toPx()
+            val half = innerStroke / 2f
+            drawRoundRect(
+                color = ringColor.copy(alpha = 0.42f * p),
+                topLeft = Offset(half, half),
+                size = Size(size.width - innerStroke, size.height - innerStroke),
+                cornerRadius = CornerRadius(radiusPx, radiusPx),
+                style = Stroke(width = innerStroke),
+            )
+        } else {
+            val stroke = minOf(ringWidth.toPx(), 1.5.dp.toPx())
+            val half = stroke / 2f
+            drawRoundRect(
+                color = ringColor.copy(alpha = 0.94f * p),
+                topLeft = Offset(half, half),
+                size = Size(size.width - stroke, size.height - stroke),
+                cornerRadius = CornerRadius(radiusPx, radiusPx),
+                style = Stroke(width = stroke),
+            )
         }
+    }
 }
 
 /** Clickable without the Material ripple, matching tvOS's clean focus/press states. */

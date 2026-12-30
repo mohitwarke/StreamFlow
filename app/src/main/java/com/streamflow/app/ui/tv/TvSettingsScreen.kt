@@ -460,7 +460,7 @@ fun TvSettingsScreen(
                             updateReady -> "Install"
                             updateDownloading != null -> updateDownloadPercent?.let { "Downloading $it" } ?: "Downloading"
                             isCheckingUpdate -> "Checking…"
-                            hasUpdateAvailable -> "Install"
+                            hasUpdateAvailable -> "Update"
                             else -> "Check Now"
                         },
                         isActiveBadge = true,

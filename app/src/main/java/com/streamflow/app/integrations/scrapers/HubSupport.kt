@@ -1,7 +1,6 @@
 // Adapted from upstream GPLv3 native scrapers (see THIRD_PARTY_NOTICES.md). Plain HTTP/JSON/HTML parsing only.
 package com.streamflow.app.integrations.scrapers
 import android.util.Base64
-import com.streamflow.app.playback.SourceHealthProbe
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject

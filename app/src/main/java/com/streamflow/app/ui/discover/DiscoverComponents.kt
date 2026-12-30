@@ -1,14 +1,12 @@
 package com.streamflow.app.ui.discover
 
 import android.view.KeyEvent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +17,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,42 +46,37 @@ import androidx.compose.material.icons.filled.LocalMovies
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SentimentVerySatisfied
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TheaterComedy
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
@@ -98,30 +92,20 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import android.os.SystemClock
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.data.model.PlaybackProgress
-import com.streamflow.app.data.repository.NativeCatalogLoadResult
-import com.streamflow.app.feature.home.RecommendationsState
-import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.providers.TmdbCatalogClient
 import com.streamflow.app.ui.components.AppleTvEaseOut
-import com.streamflow.app.ui.components.OfflineStatusBanner
 import com.streamflow.app.ui.components.UniversalIconButton
+import com.streamflow.app.ui.components.animatedFocusColor
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 private const val PosterAspectRatio = 2f / 3f
@@ -129,7 +113,6 @@ private const val PosterAspectRatio = 2f / 3f
 // Hoisted shared shapes & gradients avoid allocating objects on every card/frame during TV scrolling.
 private val PosterCardShape = RoundedCornerShape(14.dp)
 private val PosterBadgeShape = RoundedCornerShape(6.dp)
-private val CwCardShape = RoundedCornerShape(18.dp)
 private val GenreCardShape = RoundedCornerShape(18.dp)
 private val PillShape = RoundedCornerShape(15.dp)
 private val RankedPosterGradient = Brush.verticalGradient(
@@ -138,14 +121,8 @@ private val RankedPosterGradient = Brush.verticalGradient(
     0.60f to Color.Transparent,
     1f to Color.Black.copy(alpha = 0.86f),
 )
-private val HeroHorizontalScrim = Brush.horizontalGradient(
-    colorStops = arrayOf(
-        0f to Color.Black.copy(alpha = 0.78f),
-        0.38f to Color.Black.copy(alpha = 0.38f),
-        0.72f to Color.Transparent,
-        1f to Color.Transparent,
-    ),
-)
+private val HeroHorizontalScrimColorStart = Color.Black.copy(alpha = 0.78f)
+private val HeroHorizontalScrimColorMid = Color.Black.copy(alpha = 0.36f)
 private val HeroPlayGlassBg = Color.Black.copy(alpha = 0.72f)
 private val HeroPlayGlassBorder = Color.White.copy(alpha = 0.28f)
 private val HeroNextGlassBg = Color(0xFF0E0E12).copy(alpha = 0.72f)
@@ -195,7 +172,9 @@ internal fun AppleTvHeroBanner(
     val scope = rememberCoroutineScope()
     var heroControlsFocused by remember { mutableStateOf(false) }
     var interactionNonce by remember { mutableIntStateOf(0) }
-    val safeIndex = if (looping) heroLogicalIndex(pagerState.currentPage, itemCount) else 0
+    val safeIndex by remember(pagerState, itemCount, looping) {
+        derivedStateOf { if (looping) heroLogicalIndex(pagerState.currentPage, itemCount) else 0 }
+    }
     val fallbackPlayRequester = remember { FocusRequester() }
     val internalPlayRequester = playFocusRequester ?: fallbackPlayRequester
     val infoFocusRequester = remember { FocusRequester() }
@@ -213,13 +192,14 @@ internal fun AppleTvHeroBanner(
     }
 
     fun goToLogicalPage(target: Int) {
+        val currentLogical = if (looping) heroLogicalIndex(pagerState.currentPage, itemCount) else 0
         val clamped = target.coerceIn(0, uniqueItems.lastIndex)
-        if (clamped == safeIndex) return
+        if (clamped == currentLogical) return
         interactionNonce++
-        val delta = if (looping && safeIndex == uniqueItems.lastIndex && clamped == 0) {
+        val delta = if (looping && currentLogical == uniqueItems.lastIndex && clamped == 0) {
             1
         } else {
-            clamped - safeIndex
+            clamped - currentLogical
         }
         val destPage = (pagerState.currentPage + delta).coerceIn(0, pagerState.pageCount - 1)
         onControlFocused?.invoke()
@@ -230,11 +210,11 @@ internal fun AppleTvHeroBanner(
     }
 
     // Keep parent LazyColumn pinned only while Hero ACTION controls hold focus (never hijack Continue Watching).
-    LaunchedEffect(safeIndex, heroControlsFocused) {
+    LaunchedEffect(heroControlsFocused) {
         if (heroControlsFocused) onControlFocused?.invoke()
     }
 
-    // Smooth looping auto-advance every 6.5s while idle outside Hero action buttons.
+    // Smooth looping auto-advance every 6.5s while Hero is actually visible and idle.
     // Do NOT key on pagerState.isScrollInProgress — animateScrollToPage flips that flag and would cancel itself!
     LaunchedEffect(uniqueItems, autoRotate, heroControlsFocused, interactionNonce, transitionsEnabled) {
         if (!autoRotate || heroControlsFocused || !looping) return@LaunchedEffect
@@ -251,18 +231,9 @@ internal fun AppleTvHeroBanner(
         }
     }
 
-    val item = uniqueItems[safeIndex]
-    val context = LocalContext.current
-    val metaLine = remember(item.contentType, item.genres, item.releaseYear, item.rating) {
-        listOfNotNull(
-            item.contentType.label,
-            item.genres.firstOrNull(),
-            item.releaseYear?.toString(),
-            item.rating?.takeIf { it > 0.0 }?.let { "★ ${String.format(java.util.Locale.US, "%.1f", it)}" },
-        ).joinToString("  •  ")
-    }
-
-    val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val density = LocalDensity.current
+    val screenHeightDp = configuration.screenHeightDp
     val hasBottomContent = bottomContent != null
     val heroHeight = if (isTv) {
         // Keep ~50% height when no Continue Watching row is blended in so the full
@@ -271,309 +242,55 @@ internal fun AppleTvHeroBanner(
     } else {
         (screenHeightDp * 0.38f).dp.coerceIn(230.dp, 300.dp)
     }
+    // Right-size decoded hero bitmaps so mobile & low-RAM TVs avoid over-allocating GPU textures.
+    val backdropWidthPx = with(density) { configuration.screenWidthDp.dp.roundToPx() }
+        .coerceIn(480, if (isTv) 1280 else 960)
+    val backdropHeightPx = with(density) {
+        (if (hasBottomContent) heroHeight + 170.dp else heroHeight).roundToPx()
+    }.coerceIn(270, if (isTv) 720 else 540)
+    // Reserve room for the floating top bar overlay so long Hero titles / metadata can
+    // never climb underneath the filter pills; if content still needs more room, the
+    // Box grows below `heroHeight` instead of overlapping the top bar.
+    val topBarReserve = if (isTv) 68.dp else 58.dp
+    val bgColor = StreamFlowColors.Background
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (hasBottomContent) Modifier else Modifier.height(heroHeight))
-            .background(StreamFlowColors.Background),
+            .then(if (hasBottomContent) Modifier else Modifier.heightIn(min = heroHeight))
+            .background(bgColor),
     ) {
-        HorizontalPager(
-            state = pagerState,
-            userScrollEnabled = !isTv && looping,
-            beyondViewportPageCount = 1,
-            key = { page -> "$page-${TmdbCatalogClient.stableContentKey(uniqueItems[page % itemCount])}" },
+        HeroBackdropPager(
+            pagerState = pagerState,
+            uniqueItems = uniqueItems,
+            itemCount = itemCount,
+            looping = looping,
+            isTv = isTv,
+            backdropWidthPx = backdropWidthPx,
+            backdropHeightPx = backdropHeightPx,
+            bgColor = bgColor,
             modifier = Modifier.matchParentSize(),
-        ) { page ->
-            val pageItem = uniqueItems[page % itemCount]
-            val imageUrl = pageItem.backdropUrl ?: pageItem.posterUrl
-            val imageRequest = remember(imageUrl, context, isTv) {
-                imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                    ImageRequest.Builder(context)
-                        .data(url)
-                        .memoryCacheKey(url)
-                        .diskCacheKey(url)
-                        .placeholderMemoryCacheKey(url)
-                        .size(1280, 720)
-                        .allowHardware(true)
-                        .crossfade(if (isTv) 0 else 220)
-                        .build()
-                }
-            }
-            if (imageRequest != null) {
-                AsyncImage(
-                    model = imageRequest,
-                    contentDescription = pageItem.title,
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
-        // Dynamic scrim gradients keyed on the active Background profile so Hero blends
-        // seamlessly into Midnight OLED, Apple TV Charcoal, Deep Slate, or Warm Obsidian.
-        val bgColor = StreamFlowColors.Background
-        val verticalScrim = remember(bgColor, hasBottomContent) {
-            if (hasBottomContent) {
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0f to Color.Black.copy(alpha = 0.48f),
-                        0.16f to Color.Black.copy(alpha = 0.10f),
-                        0.38f to Color.Transparent,
-                        0.60f to bgColor.copy(alpha = 0.46f),
-                        0.82f to bgColor.copy(alpha = 0.86f),
-                        1f to bgColor,
-                    ),
-                )
-            } else {
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0f to Color.Black.copy(alpha = 0.44f),
-                        0.22f to Color.Black.copy(alpha = 0.10f),
-                        0.46f to Color.Transparent,
-                        0.76f to bgColor.copy(alpha = 0.76f),
-                        1f to bgColor,
-                    ),
-                )
-            }
-        }
-        Box(modifier = Modifier.matchParentSize().background(HeroHorizontalScrim))
-        Box(modifier = Modifier.matchParentSize().background(verticalScrim))
+        )
 
-        @Composable
-        fun HeroDetailsAndControls(controlsModifier: Modifier = Modifier) {
-            Column(
-                modifier = controlsModifier
-                    .padding(
-                        start = startPadding,
-                        end = endPadding,
-                    )
-                    .fillMaxWidth(if (isTv) 0.56f else 0.90f),
-                verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp),
-            ) {
-                Text(
-                    text = item.title,
-                    style = if (isTv) StreamFlowType.heroTitle else StreamFlowType.heroTitleMobile,
-                    color = Color.White,
-                    maxLines = if (isTv && hasBottomContent) 1 else 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (metaLine.isNotEmpty()) {
-                    Text(
-                        text = metaLine,
-                        color = Color.White.copy(alpha = 0.86f),
-                        fontSize = if (isTv) 13.sp else 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                item.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                    Text(
-                        text = desc.trim(),
-                        color = Color.White.copy(alpha = 0.78f),
-                        fontSize = if (isTv) 13.sp else 12.sp,
-                        lineHeight = if (isTv) 18.sp else 16.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .padding(top = 6.dp)
-                        .onFocusChanged { heroControlsFocused = it.hasFocus },
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    var playFocused by remember { mutableStateOf(false) }
-                    val playSolidWhite = playFocused || !isTv
-                    val playColorSpec = tween<Color>(durationMillis = 135, easing = AppleTvEaseOut)
-                    val playBg by animateColorAsState(
-                        targetValue = if (playSolidWhite) Color.White else HeroPlayGlassBg,
-                        animationSpec = playColorSpec,
-                        label = "heroPlayBg",
-                    )
-                    val playFg by animateColorAsState(
-                        targetValue = if (playSolidWhite) Color.Black else Color.White,
-                        animationSpec = playColorSpec,
-                        label = "heroPlayFg",
-                    )
-                    val playBorder by animateColorAsState(
-                        targetValue = if (playSolidWhite) Color.Transparent else HeroPlayGlassBorder,
-                        animationSpec = playColorSpec,
-                        label = "heroPlayBorder",
-                    )
-                    Row(
-                        modifier = Modifier
-                            .height(if (isTv) 42.dp else 38.dp)
-                            .focusRequester(internalPlayRequester)
-                            .onFocusChanged {
-                                playFocused = it.isFocused
-                                if (it.isFocused) onControlFocused?.invoke()
-                            }
-                            .onPreviewKeyEvent { ev ->
-                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                when (ev.nativeKeyEvent.keyCode) {
-                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                        if (safeIndex > 0) {
-                                            goToLogicalPage(safeIndex - 1)
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                        runCatching { infoFocusRequester.requestFocus() }
-                                        true
-                                    }
-                                    else -> false
-                                }
-                            }
-                            .tvFocusEffect(focused = playFocused, cornerRadius = 21.dp, focusedScale = 1.06f, ringWidth = 0.dp)
-                            .background(playBg, HeroPlayShape)
-                            .border(
-                                width = 1.dp,
-                                color = playBorder,
-                                shape = HeroPlayShape,
-                            )
-                            .tvClickable { onPlay(item) }
-                            .padding(horizontal = if (isTv) 24.dp else 18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            tint = playFg,
-                            modifier = Modifier.size(19.dp),
-                        )
-                        Text(
-                            text = "Play",
-                            color = playFg,
-                            fontSize = if (isTv) 14.sp else 13.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .onFocusChanged { if (it.hasFocus) onControlFocused?.invoke() },
-                    ) {
-                        UniversalIconButton(
-                            icon = Icons.Filled.Info,
-                            contentDescription = "Details",
-                            onClick = { onSelectDetails(item) },
-                            modifier = Modifier
-                                .focusRequester(infoFocusRequester)
-                                .onPreviewKeyEvent { ev ->
-                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                    when (ev.nativeKeyEvent.keyCode) {
-                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                            runCatching { internalPlayRequester.requestFocus() }
-                                            true
-                                        }
-                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                            if (uniqueItems.size > 1) {
-                                                runCatching { nextFocusRequester.requestFocus() }
-                                            }
-                                            true
-                                        }
-                                        else -> false
-                                    }
-                                },
-                        )
-                    }
-                    if (uniqueItems.size > 1) {
-                        var nextFocused by remember { mutableStateOf(false) }
-                        Box(
-                            modifier = Modifier
-                                .size(if (isTv) 42.dp else 38.dp)
-                                .focusRequester(nextFocusRequester)
-                                .onFocusChanged {
-                                    nextFocused = it.isFocused
-                                    if (it.isFocused) onControlFocused?.invoke()
-                                }
-                                .onPreviewKeyEvent { ev ->
-                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                    when (ev.nativeKeyEvent.keyCode) {
-                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                            runCatching { infoFocusRequester.requestFocus() }
-                                            true
-                                        }
-                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                            goToLogicalPage(if (safeIndex < uniqueItems.lastIndex) safeIndex + 1 else 0)
-                                            true
-                                        }
-                                        else -> false
-                                    }
-                                }
-                                .tvFocusEffect(
-                                    focused = nextFocused,
-                                    cornerRadius = 21.dp,
-                                    focusedScale = 1.07f,
-                                    ringWidth = 0.dp,
-                                )
-                                .clip(CircleShape)
-                                .background(if (nextFocused) Color.White else HeroNextGlassBg)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (nextFocused) Color.Transparent else HeroNextGlassBorder,
-                                    shape = CircleShape,
-                                )
-                                .tvClickable { goToLogicalPage(if (safeIndex < uniqueItems.lastIndex) safeIndex + 1 else 0) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.ChevronRight,
-                                contentDescription = "Next featured",
-                                tint = if (nextFocused) Color.Black else Color.White,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        @Composable
-        fun HeroDotsRow(dotsModifier: Modifier = Modifier) {
-            if (uniqueItems.size <= 1) return
-            Row(
-                modifier = dotsModifier,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (isTv) {
-                    Icon(
-                        imageVector = Icons.Filled.ChevronLeft,
-                        contentDescription = "Previous featured",
-                        tint = Color.White.copy(alpha = if (safeIndex > 0) 0.72f else 0.22f),
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    uniqueItems.indices.forEach { i ->
-                        val isActive = i == safeIndex
-                        Box(
-                            modifier = Modifier
-                                .size(width = if (isActive) 18.dp else 6.dp, height = 5.dp)
-                                .clip(HeroDotShape)
-                                .background(if (isActive) Color.White else HeroDotInactive)
-                                .then(if (!isTv) Modifier.tvClickable { goToLogicalPage(i) } else Modifier),
-                        )
-                    }
-                }
-                if (isTv) {
-                    Icon(
-                        imageVector = Icons.Filled.ChevronRight,
-                        contentDescription = "Next featured",
-                        tint = Color.White.copy(alpha = if (safeIndex < uniqueItems.lastIndex) 0.72f else 0.22f),
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
+        val detailsAndControls: @Composable (Modifier) -> Unit = { controlsModifier ->
+            HeroDetailsAndControlsOverlay(
+                item = uniqueItems[safeIndex],
+                itemCount = itemCount,
+                safeIndex = safeIndex,
+                isTv = isTv,
+                startPadding = startPadding,
+                endPadding = endPadding,
+                topReserve = if (hasBottomContent) 0.dp else topBarReserve,
+                internalPlayRequester = internalPlayRequester,
+                infoFocusRequester = infoFocusRequester,
+                nextFocusRequester = nextFocusRequester,
+                onControlsFocusChanged = { heroControlsFocused = it },
+                onControlFocused = onControlFocused,
+                onGoToLogicalPage = ::goToLogicalPage,
+                onPlay = onPlay,
+                onSelectDetails = onSelectDetails,
+                modifier = controlsModifier,
+            )
         }
 
         if (hasBottomContent) {
@@ -588,14 +305,19 @@ internal fun AppleTvHeroBanner(
                     }
                 }
                 Spacer(modifier = Modifier.height(if (isTv) 20.dp else 24.dp))
-                HeroDetailsAndControls()
+                detailsAndControls(Modifier)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp, bottom = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    HeroDotsRow()
+                    HeroDotsIndicator(
+                        itemCount = itemCount,
+                        safeIndex = safeIndex,
+                        isTv = isTv,
+                        onSelectPage = ::goToLogicalPage,
+                    )
                 }
                 bottomContent.invoke()
             }
@@ -610,15 +332,400 @@ internal fun AppleTvHeroBanner(
                     topBarOverlay()
                 }
             }
-            HeroDetailsAndControls(
-                controlsModifier = Modifier
+            detailsAndControls(
+                Modifier
                     .align(Alignment.BottomStart)
                     .padding(bottom = if (isTv) 22.dp else 20.dp),
             )
-            HeroDotsRow(
-                dotsModifier = Modifier
+            HeroDotsIndicator(
+                itemCount = itemCount,
+                safeIndex = safeIndex,
+                isTv = isTv,
+                onSelectPage = ::goToLogicalPage,
+                modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = if (isTv) 6.dp else 6.dp),
+                    .padding(bottom = 6.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Isolated backdrop pager + single fused scrim draw pass (horizontal + top + bottom).
+ * Merging both scrims cuts an entire full-width overdraw layer on both mobile and Mali-470 TVs.
+ */
+@Composable
+private fun HeroBackdropPager(
+    pagerState: androidx.compose.foundation.pager.PagerState,
+    uniqueItems: List<StreamContent>,
+    itemCount: Int,
+    looping: Boolean,
+    isTv: Boolean,
+    backdropWidthPx: Int,
+    backdropHeightPx: Int,
+    bgColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    Box(modifier = modifier) {
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = !isTv && looping,
+            // Avoid composing 3 full-screen backdrops on 2 GB TVs; mobile keeps 1 neighbor pre-decoded
+            // at capped resolution for instant touch swipe without double-blend crossfade stalls.
+            beyondViewportPageCount = if (isTv) 0 else 1,
+            key = { page -> "$page-${TmdbCatalogClient.stableContentKey(uniqueItems[page % itemCount])}" },
+            modifier = Modifier.fillMaxSize(),
+        ) { page ->
+            val pageItem = uniqueItems[page % itemCount]
+            val imageUrl = pageItem.backdropUrl ?: pageItem.posterUrl
+            val imageRequest = remember(imageUrl, context, backdropWidthPx, backdropHeightPx) {
+                imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    ImageRequest.Builder(context)
+                        .data(url)
+                        .memoryCacheKey(url)
+                        .diskCacheKey(url)
+                        .placeholderMemoryCacheKey(url)
+                        .size(backdropWidthPx, backdropHeightPx)
+                        .allowHardware(true)
+                        .crossfade(0)
+                        .build()
+                }
+            }
+            if (imageRequest != null) {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = pageItem.title,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val width = size.width
+                    val height = size.height
+                    val topFade = minOf((if (isTv) 84.dp else 72.dp).toPx(), height * 0.45f)
+                    val bottomFade = maxOf(
+                        (if (isTv) 150.dp else 130.dp).toPx(),
+                        height * 0.44f,
+                    ).coerceAtMost(height)
+                    val bottomStart = height - bottomFade
+                    val topBrush = Brush.verticalGradient(
+                        colors = listOf(Color.Black.copy(alpha = 0.50f), Color.Transparent),
+                        startY = 0f,
+                        endY = topFade,
+                    )
+                    val bottomBrush = Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0f to Color.Transparent,
+                            0.38f to bgColor.copy(alpha = 0.42f),
+                            0.72f to bgColor.copy(alpha = 0.88f),
+                            1f to bgColor,
+                        ),
+                        startY = bottomStart,
+                        endY = height,
+                    )
+                    val horizontalBrush = Brush.horizontalGradient(
+                        colorStops = arrayOf(
+                            0f to HeroHorizontalScrimColorStart,
+                            0.38f to HeroHorizontalScrimColorMid,
+                            0.72f to Color.Transparent,
+                            1f to Color.Transparent,
+                        ),
+                        startX = 0f,
+                        endX = width,
+                    )
+                    onDrawBehind {
+                        drawRect(brush = horizontalBrush)
+                        if (topFade > 0f) {
+                            drawRect(
+                                brush = topBrush,
+                                topLeft = Offset.Zero,
+                                size = Size(width, topFade),
+                            )
+                        }
+                        if (bottomFade > 0f) {
+                            drawRect(
+                                brush = bottomBrush,
+                                topLeft = Offset(0f, bottomStart),
+                                size = Size(width, bottomFade),
+                            )
+                        }
+                    }
+                },
+        )
+    }
+}
+
+@Composable
+private fun HeroDetailsAndControlsOverlay(
+    item: StreamContent,
+    itemCount: Int,
+    safeIndex: Int,
+    isTv: Boolean,
+    startPadding: Dp,
+    endPadding: Dp,
+    topReserve: Dp,
+    internalPlayRequester: FocusRequester,
+    infoFocusRequester: FocusRequester,
+    nextFocusRequester: FocusRequester,
+    onControlsFocusChanged: (Boolean) -> Unit,
+    onControlFocused: (() -> Unit)?,
+    onGoToLogicalPage: (Int) -> Unit,
+    onPlay: (StreamContent) -> Unit,
+    onSelectDetails: (StreamContent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val metaLine = remember(item.contentType, item.genres, item.releaseYear, item.rating) {
+        listOfNotNull(
+            item.contentType.label,
+            item.genres.firstOrNull(),
+            item.releaseYear?.toString(),
+            item.rating?.takeIf { it > 0.0 }?.let { "★ ${String.format(java.util.Locale.US, "%.1f", it)}" },
+        ).joinToString("  •  ")
+    }
+    Column(
+        modifier = modifier
+            .padding(
+                start = startPadding,
+                end = endPadding,
+                top = topReserve,
+            )
+            .fillMaxWidth(if (isTv) 0.56f else 0.90f),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp),
+    ) {
+        Text(
+            text = item.title,
+            style = if (isTv) StreamFlowType.heroTitle else StreamFlowType.heroTitleMobile,
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (metaLine.isNotEmpty()) {
+            Text(
+                text = metaLine,
+                color = Color.White.copy(alpha = 0.86f),
+                fontSize = if (isTv) 13.sp else 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        item.description?.takeIf { it.isNotBlank() }?.let { desc ->
+            Text(
+                text = desc.trim(),
+                color = Color.White.copy(alpha = 0.78f),
+                fontSize = if (isTv) 13.sp else 12.sp,
+                lineHeight = if (isTv) 18.sp else 16.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .padding(top = 6.dp)
+                .onFocusChanged { onControlsFocusChanged(it.hasFocus) },
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            var playFocused by remember { mutableStateOf(false) }
+            val playSolidWhite = playFocused || !isTv
+            val playColorSpec = tween<Color>(durationMillis = 135, easing = AppleTvEaseOut)
+            val playBg = animatedFocusColor(
+                targetValue = if (playSolidWhite) Color.White else HeroPlayGlassBg,
+                animate = !isTv,
+                animationSpec = playColorSpec,
+                label = "heroPlayBg",
+            )
+            val playFg = animatedFocusColor(
+                targetValue = if (playSolidWhite) Color.Black else Color.White,
+                animate = !isTv,
+                animationSpec = playColorSpec,
+                label = "heroPlayFg",
+            )
+            val playBorder = animatedFocusColor(
+                targetValue = if (playSolidWhite) Color.Transparent else HeroPlayGlassBorder,
+                animate = !isTv,
+                animationSpec = playColorSpec,
+                label = "heroPlayBorder",
+            )
+            Row(
+                modifier = Modifier
+                    .height(if (isTv) 42.dp else 38.dp)
+                    .focusRequester(internalPlayRequester)
+                    .onFocusChanged {
+                        playFocused = it.isFocused
+                        if (it.isFocused) onControlFocused?.invoke()
+                    }
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.nativeKeyEvent.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                if (safeIndex > 0) {
+                                    onGoToLogicalPage(safeIndex - 1)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                runCatching { infoFocusRequester.requestFocus() }
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    .tvFocusEffect(focused = playFocused, cornerRadius = 21.dp, focusedScale = 1.06f, ringWidth = 0.dp)
+                    .background(playBg, HeroPlayShape)
+                    .border(
+                        width = 1.dp,
+                        color = playBorder,
+                        shape = HeroPlayShape,
+                    )
+                    .tvClickable { onPlay(item) }
+                    .padding(horizontal = if (isTv) 24.dp else 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = playFg,
+                    modifier = Modifier.size(19.dp),
+                )
+                Text(
+                    text = "Play",
+                    color = playFg,
+                    fontSize = if (isTv) 14.sp else 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Box(
+                modifier = Modifier.onFocusChanged { if (it.hasFocus) onControlFocused?.invoke() },
+            ) {
+                UniversalIconButton(
+                    icon = Icons.Filled.Info,
+                    contentDescription = "Details",
+                    onClick = { onSelectDetails(item) },
+                    modifier = Modifier
+                        .focusRequester(infoFocusRequester)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (ev.nativeKeyEvent.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    runCatching { internalPlayRequester.requestFocus() }
+                                    true
+                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    if (itemCount > 1) {
+                                        runCatching { nextFocusRequester.requestFocus() }
+                                    }
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
+                )
+            }
+            if (itemCount > 1) {
+                var nextFocused by remember { mutableStateOf(false) }
+                Box(
+                    modifier = Modifier
+                        .size(if (isTv) 42.dp else 38.dp)
+                        .focusRequester(nextFocusRequester)
+                        .onFocusChanged {
+                            nextFocused = it.isFocused
+                            if (it.isFocused) onControlFocused?.invoke()
+                        }
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (ev.nativeKeyEvent.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    runCatching { infoFocusRequester.requestFocus() }
+                                    true
+                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    onGoToLogicalPage(if (safeIndex < itemCount - 1) safeIndex + 1 else 0)
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
+                        .tvFocusEffect(
+                            focused = nextFocused,
+                            cornerRadius = 21.dp,
+                            focusedScale = 1.07f,
+                            ringWidth = 0.dp,
+                        )
+                        .clip(CircleShape)
+                        .background(if (nextFocused) Color.White else HeroNextGlassBg)
+                        .border(
+                            width = 1.dp,
+                            color = if (nextFocused) Color.Transparent else HeroNextGlassBorder,
+                            shape = CircleShape,
+                        )
+                        .tvClickable { onGoToLogicalPage(if (safeIndex < itemCount - 1) safeIndex + 1 else 0) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = "Next featured",
+                        tint = if (nextFocused) Color.Black else Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroDotsIndicator(
+    itemCount: Int,
+    safeIndex: Int,
+    isTv: Boolean,
+    onSelectPage: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (itemCount <= 1) return
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (isTv) {
+            Icon(
+                imageVector = Icons.Filled.ChevronLeft,
+                contentDescription = "Previous featured",
+                tint = Color.White.copy(alpha = if (safeIndex > 0) 0.72f else 0.22f),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            repeat(itemCount) { i ->
+                val isActive = i == safeIndex
+                Box(
+                    modifier = Modifier
+                        .size(width = if (isActive) 18.dp else 6.dp, height = 5.dp)
+                        .clip(HeroDotShape)
+                        .background(if (isActive) Color.White else HeroDotInactive)
+                        .then(if (!isTv) Modifier.tvClickable { onSelectPage(i) } else Modifier),
+                )
+            }
+        }
+        if (isTv) {
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = "Next featured",
+                tint = Color.White.copy(alpha = if (safeIndex < itemCount - 1) 0.72f else 0.22f),
+                modifier = Modifier.size(16.dp),
             )
         }
     }
@@ -863,15 +970,6 @@ internal fun SearchSuggestionsPanel(
 @OptIn(ExperimentalFoundationApi::class)
 internal val LocalPlatformBringIntoViewSpec = androidx.compose.runtime.staticCompositionLocalOf<BringIntoViewSpec?> { null }
 
-internal fun isCarouselItemFullyVisibleLeft(
-    listState: androidx.compose.foundation.lazy.LazyListState,
-    index: Int,
-): Boolean {
-    val info = listState.layoutInfo
-    val item = info.visibleItemsInfo.find { it.index == index } ?: return false
-    return item.offset >= info.viewportStartOffset - info.beforeContentPadding
-}
-
 internal fun stepCarouselFocus(
     scope: kotlinx.coroutines.CoroutineScope,
     listState: androidx.compose.foundation.lazy.LazyListState,
@@ -1031,7 +1129,6 @@ private fun AppleTvGenreCard(
                 focused = isFocused,
                 cornerRadius = 18.dp,
                 focusedScale = 1.065f,
-                softSheen = !isFocused,
                 ringWidth = 0.dp,
             )
             .clip(GenreCardShape)
@@ -1121,33 +1218,38 @@ internal fun DiscoverFilterPill(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
     val pillColorSpec = tween<Color>(durationMillis = 135, easing = AppleTvEaseOut)
-    val bgColor by animateColorAsState(
+    val bgColor = animatedFocusColor(
         targetValue = when {
             isFocused -> Color.White
             selected -> Color.White.copy(alpha = 0.20f)
             else -> Color(0xFF0E0E12).copy(alpha = 0.68f)
         },
+        animate = !isTv,
         animationSpec = pillColorSpec,
         label = "filterPillBg",
     )
-    val textColor by animateColorAsState(
+    val textColor = animatedFocusColor(
         targetValue = when {
             isFocused -> Color.Black
             selected -> Color.White
             else -> Color.White.copy(alpha = 0.80f)
         },
+        animate = !isTv,
         animationSpec = pillColorSpec,
         label = "filterPillFg",
     )
-    val borderColor by animateColorAsState(
+    val borderColor = animatedFocusColor(
         targetValue = when {
             isFocused -> Color.Transparent
             selected -> Color.White.copy(alpha = 0.34f)
             else -> Color.White.copy(alpha = 0.14f)
         },
+        animate = !isTv,
         animationSpec = pillColorSpec,
         label = "filterPillBorder",
     )
@@ -1165,13 +1267,13 @@ internal fun DiscoverFilterPill(
             .background(bgColor, PillShape)
             .border(1.dp, borderColor, PillShape)
             .tvClickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = if (compact) 10.dp else 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             color = textColor,
-            fontSize = 12.sp,
+            fontSize = if (compact) 11.sp else 12.sp,
             fontWeight = if (selected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
         )
@@ -1200,20 +1302,23 @@ internal fun HeroSkeletonBanner(
     topBarOverlay: @Composable () -> Unit,
 ) {
     val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    // Match AppleTvHeroBanner's no-Continue-Watching height to avoid a layout jump on load.
     val heroHeight = if (isTv) {
-        (screenHeightDp * 0.72f).dp.coerceIn(360.dp, 405.dp)
+        (screenHeightDp * 0.50f).dp.coerceIn(262.dp, 290.dp)
     } else {
-        (screenHeightDp * 0.42f).dp.coerceIn(250.dp, 330.dp)
+        (screenHeightDp * 0.38f).dp.coerceIn(230.dp, 300.dp)
+    }
+    val bgColor = StreamFlowColors.Background
+    val skeletonBrush = remember(bgColor) {
+        Brush.verticalGradient(
+            listOf(StreamFlowColors.SurfaceVariant, StreamFlowColors.Surface, bgColor),
+        )
     }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(heroHeight)
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF141418), Color(0xFF0A0A0D), StreamFlowColors.Background),
-                ),
-            ),
+            .background(skeletonBrush),
     ) {
         Box(
             modifier = Modifier
@@ -1553,11 +1658,7 @@ internal fun NativePosterCarousel(
 
     fun requesterFor(idx: Int): FocusRequester {
         val cardKey = "$title-${uniqueItems[idx].id}"
-        return if (idx == 0 && firstItemFocusRequester != null) {
-            firstItemFocusRequester
-        } else {
-            focusRequesterForKey(cardKey)
-        }
+        return focusRequesterForKey(cardKey)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 7.dp else 9.dp)) {
@@ -1597,7 +1698,11 @@ internal fun NativePosterCarousel(
                     rankNumber = if (ranked) idx + 1 else null,
                     modifier = Modifier
                         .focusRequester(cardRequester)
-                        .onFocusChanged { if (it.hasFocus) onItemFocused(cardKey) }
+                        .onFocusChanged {
+                            if (it.hasFocus) {
+                                onItemFocused(cardKey)
+                            }
+                        }
                         .onPreviewKeyEvent { ev ->
                             if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when (ev.nativeKeyEvent.keyCode) {

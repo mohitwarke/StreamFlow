@@ -1,5 +1,6 @@
 package com.streamflow.app.ui.discover
 
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -7,48 +8,29 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.LocalMovies
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SentimentVerySatisfied
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.TheaterComedy
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,26 +54,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -106,8 +80,6 @@ import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.providers.TmdbCatalogClient
 import com.streamflow.app.ui.components.OfflineStatusBanner
 import com.streamflow.app.ui.components.UniversalIconButton
-import com.streamflow.app.ui.components.tvClickable
-import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
 import kotlinx.coroutines.CancellationException
@@ -115,7 +87,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import androidx.compose.runtime.snapshotFlow
 
 private const val PosterAspectRatio = 2f / 3f
 
@@ -174,11 +145,31 @@ fun NativeDiscoverScreen(
     val heroPlayFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
     var hasRequestedInitialFocus by rememberSaveable { mutableStateOf(false) }
-    // Plain non-State holder so updating focus on D-pad moves triggers ZERO recompositions!
-    val focusMemory = remember { object { var key: String? = null } }
+    // Plain non-State holder so updating focus on D-pad moves triggers ZERO recompositions.
+    // `openedKey` is frozen when launching Details/Player so transient Compose auto-focus on Back
+    // can never overwrite the card we need to restore focus to.
+    val focusMemory = remember {
+        object {
+            var key: String? = null
+            var openedKey: String? = null
+            var isRestoring: Boolean = false
+            var firstRowFirstKey: String? = null
+        }
+    }
     val cardFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     val genreFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     var wasOverlayCovered by remember { mutableStateOf(false) }
+
+    fun recordFocus(key: String) {
+        if (!isOverlayCovered && !focusMemory.isRestoring) {
+            focusMemory.key = key
+        }
+    }
+
+    fun captureOpenKey(key: String) {
+        focusMemory.key = key
+        focusMemory.openedKey = key
+    }
 
     // Saved home position/focus so Back from a category returns to the exact genre card clicked.
     var savedHomeIndex by remember { mutableIntStateOf(0) }
@@ -263,27 +254,54 @@ fun NativeDiscoverScreen(
             key != null -> cardFocusRequesters[key] ?: filterFocusRequester
             else -> filterFocusRequester
         }
-        repeat(5) {
-            if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
-            if (runCatching { heroPlayFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
-            if (runCatching { filterFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
-            delay(28L)
+        focusMemory.isRestoring = true
+        try {
+            repeat(5) {
+                if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
+                if (runCatching { heroPlayFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+                if (runCatching { filterFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+                delay(28L)
+            }
+        } finally {
+            focusMemory.isRestoring = false
         }
     }
 
     // Restore focus directly to the exact movie/series/card the user opened when returning from Details/Player.
+    // Freeze live onFocusChanged updates while restoring so Compose's fallback auto-focus cannot
+    // overwrite the opened card key (which previously jumped focus 2 thumbs back).
     LaunchedEffect(isTv, isOverlayCovered) {
         if (isOverlayCovered) {
             wasOverlayCovered = true
+            focusMemory.isRestoring = true
         } else if (wasOverlayCovered) {
             wasOverlayCovered = false
             if (isTv) {
-                val targetRequester = focusMemory.key?.let { cardFocusRequesters[it] }
-                    ?: if (focusMemory.key == "hero-play") heroPlayFocusRequester else initialFocusRequester
-                repeat(5) {
-                    if (runCatching { targetRequester.requestFocus() }.isSuccess) return@LaunchedEffect
-                    delay(40L)
+                val restoreKey = focusMemory.openedKey ?: focusMemory.key
+                val targetRequester = when {
+                    restoreKey == "hero-play" || restoreKey == "hero" -> heroPlayFocusRequester
+                    restoreKey != null && restoreKey.startsWith("genre-") ->
+                        genreFocusRequesters[restoreKey.removePrefix("genre-")]
+                    restoreKey != null -> cardFocusRequesters[restoreKey]
+                    else -> null
+                } ?: focusMemory.firstRowFirstKey?.let { cardFocusRequesters[it] } ?: initialFocusRequester
+                focusMemory.isRestoring = true
+                try {
+                    repeat(8) {
+                        if (runCatching { targetRequester.requestFocus() }.isSuccess) {
+                            focusMemory.key = restoreKey
+                            focusMemory.openedKey = null
+                            return@LaunchedEffect
+                        }
+                        delay(28L)
+                    }
+                    focusMemory.openedKey = null
+                } finally {
+                    focusMemory.isRestoring = false
                 }
+            } else {
+                focusMemory.openedKey = null
+                focusMemory.isRestoring = false
             }
         }
     }
@@ -327,10 +345,10 @@ fun NativeDiscoverScreen(
         }
     }
 
-    LaunchedEffect(searchQuery, hasTmdbKey) {
+    LaunchedEffect(searchQuery, hasTmdbKey, isOnline) {
         val q = searchQuery.trim()
         val isImdbLookup = q.startsWith("tt", ignoreCase = true) && q.length >= 7
-        if ((!hasTmdbKey && !isImdbLookup) || q.length < 2) {
+        if ((!hasTmdbKey && !isImdbLookup) || (!isOnline && !isImdbLookup) || q.length < 2) {
             tmdbSearchResults = emptyList()
             isSearchingTmdb = false
             return@LaunchedEffect
@@ -375,7 +393,10 @@ fun NativeDiscoverScreen(
         }
         val cacheKey = "$cat|${selectedFilter.name}"
         val cached = categoryCache[cacheKey]
-        if (cached != null && cached.items.isNotEmpty() && categoryRetryNonce == 0) {
+        // Cache is only populated on successful non-empty loads, so a Retry (which only appears on
+        // error/empty states) will not hit it; keeping this check independent of retryNonce avoids
+        // permanently disabling the category cache after the first retry.
+        if (cached != null && cached.items.isNotEmpty()) {
             remoteCategoryItems = cached.items
             categoryCurrentPage = cached.page
             categoryTotalPages = cached.totalPages
@@ -594,7 +615,9 @@ fun NativeDiscoverScreen(
     }
 
     val hasTmdbItems = remember(catalog) { catalog.any { it.sourceId == "tmdb" } }
-    val showSkeleton = (isLoading && catalog.isEmpty()) || isSearchingTmdb
+    // Only show the full-page skeleton during the initial catalog load. TMDB search keeps the
+    // existing rows visible and shows a slim inline progress bar, avoiding a full Home flash.
+    val showSkeleton = isLoading && catalog.isEmpty()
 
     val heroItems = remember(catalog, recommendations, selectedFilter, searchQuery, selectedCategoryName) {
         if (selectedFilter != DiscoverFilter.ALL || searchQuery.isNotBlank() || selectedCategoryName != null) {
@@ -613,6 +636,33 @@ fun NativeDiscoverScreen(
     val shelfEndPad = if (isTv) 20.dp else 16.dp
     val showFullBleedHero = heroItems.isNotEmpty() && !showSkeleton
 
+    // Prune stale focus requesters so long sessions across searches/refreshes stay memory-bounded.
+    LaunchedEffect(groupedCategories, watchlist, continueWatching, selectedCategoryName) {
+        if (cardFocusRequesters.size <= 320) return@LaunchedEffect
+        val activeKeys = buildSet {
+            val keep = focusMemory.openedKey ?: focusMemory.key
+            if (keep != null) add(keep)
+            continueWatching.forEach { add("cw-${it.mediaKey}") }
+            watchlist.forEach { add("Watchlist-${it.id}") }
+            groupedCategories.forEach { (title, items) ->
+                items.forEach { add("$title-${it.id}") }
+            }
+            selectedCategoryName?.let { cat ->
+                filteredItems.forEach { add("grid-$cat-${it.id}") }
+            }
+            recommendedItems.forEach { add("$recommendedShelfTitle-${it.id}") }
+        }
+        cardFocusRequesters.keys.retainAll(activeKeys)
+    }
+
+    // Keep track of first row's first card key for reliable fallback focus.
+    val firstRowKey = remember(groupedCategories) {
+        val first = groupedCategories.firstOrNull()
+        val firstItem = first?.second?.firstOrNull()
+        if (first != null && firstItem != null) "${first.first}-${firstItem.id}" else null
+    }
+    focusMemory.firstRowFirstKey = firstRowKey
+
     // Once catalog rows render on first launch, focus the top filter pill when the full-bleed hero is visible
     // so LazyColumn stays at scroll index 0 and never scrolls the hero off-screen.
     LaunchedEffect(isTv, showSkeleton, showFullBleedHero, groupedCategories.isNotEmpty(), isOverlayCovered) {
@@ -623,7 +673,8 @@ fun NativeDiscoverScreen(
                     outerListState.scrollToItem(0)
                     filterFocusRequester.requestFocus()
                 } else {
-                    initialFocusRequester.requestFocus()
+                    val firstReq = firstRowKey?.let { cardFocusRequesters[it] } ?: initialFocusRequester
+                    firstReq.requestFocus()
                 }
             }
         }
@@ -669,112 +720,40 @@ fun NativeDiscoverScreen(
 
     // Explicit top-bar focus chain so pressing LEFT on any top-bar item (Refresh, Search, pills)
     // strictly moves across the top bar and NEVER accidentally opens the sidebar.
+    // Remembered so Hero/Skeleton subtrees skip recomposition while the user types or scrolls.
+    val watchlistCount = watchlist.size
     val topBarRequesters = remember { List(DiscoverFilter.entries.size + 2) { FocusRequester() } }
-    val topBarContent: @Composable () -> Unit = {
-        val searchIdx = DiscoverFilter.entries.size
-        val refreshIdx = searchIdx + 1
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    // Focus-safe padding prevents the left/right scaled edge of "All" or pills from getting clipped!
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                DiscoverFilter.entries.forEachIndexed { idx, filter ->
-                    val label = if (filter == DiscoverFilter.WATCHLIST && watchlist.isNotEmpty()) {
-                        "${filter.label} (${watchlist.size})"
-                    } else {
-                        filter.label
-                    }
-                    val req = if (idx == 0) filterFocusRequester else topBarRequesters[idx]
-                    DiscoverFilterPill(
-                        label = label,
-                        selected = selectedFilter == filter,
-                        onClick = { selectedFilterName = filter.name },
-                        modifier = Modifier
-                            .focusRequester(req)
-                            .onFocusChanged {
-                                if (it.hasFocus) {
-                                    focusMemory.key = "filter-$idx"
-                                    if (outerListState.firstVisibleItemIndex > 0 || outerListState.firstVisibleItemScrollOffset > 0) {
-                                        uiScope.launch { runCatching { outerListState.scrollToItem(0, 0) } }
-                                    }
-                                }
-                            }
-                            .onPreviewKeyEvent { ev ->
-                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                when (ev.nativeKeyEvent.keyCode) {
-                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                        if (idx > 0) {
-                                            val prevReq = if (idx - 1 == 0) filterFocusRequester else topBarRequesters[idx - 1]
-                                            runCatching { prevReq.requestFocus() }
-                                            true
-                                        } else {
-                                            // Pressing LEFT on "All" opens the left sidebar!
-                                            false
-                                        }
-                                    }
-                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                        val nextReq = topBarRequesters[idx + 1]
-                                        runCatching { nextReq.requestFocus() }
-                                        true
-                                    }
-                                    else -> false
-                                }
-                            },
-                    )
-                }
-            }
-            UniversalIconButton(
-                icon = Icons.Filled.Search,
-                contentDescription = "Search",
-                onClick = {
-                    if (onOpenSearch != null) {
-                        onOpenSearch()
-                    } else {
-                        showSearch = true
+    val latestOnOpenSearch by rememberUpdatedState(onOpenSearch)
+    val latestOnRefresh by rememberUpdatedState(onRefresh)
+    val topBarContent: @Composable () -> Unit = remember(
+        isTv,
+        selectedFilter,
+        watchlistCount,
+        topBarRequesters,
+        filterFocusRequester,
+        outerListState,
+        focusMemory,
+        uiScope,
+    ) {
+        {
+            DiscoverTopBar(
+                selectedFilter = selectedFilter,
+                watchlistSize = watchlistCount,
+                isTv = isTv,
+                onSelectFilter = { selectedFilterName = it.name },
+                onSearchClick = {
+                    val openSearch = latestOnOpenSearch
+                    if (openSearch != null) openSearch() else showSearch = true
+                },
+                onRefreshClick = { latestOnRefresh() },
+                filterFocusRequester = filterFocusRequester,
+                topBarRequesters = topBarRequesters,
+                onFocusFilter = { idx ->
+                    recordFocus("filter-$idx")
+                    if (outerListState.firstVisibleItemIndex > 0 || outerListState.firstVisibleItemScrollOffset > 0) {
+                        uiScope.launch { runCatching { outerListState.scrollToItem(0, 0) } }
                     }
                 },
-                modifier = Modifier
-                    .focusRequester(topBarRequesters[searchIdx])
-                    .onPreviewKeyEvent { ev ->
-                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        when (ev.nativeKeyEvent.keyCode) {
-                            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                runCatching { topBarRequesters[searchIdx - 1].requestFocus() }
-                                true
-                            }
-                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                runCatching { topBarRequesters[refreshIdx].requestFocus() }
-                                true
-                            }
-                            else -> false
-                        }
-                    },
-            )
-            UniversalIconButton(
-                icon = Icons.Filled.Refresh,
-                contentDescription = "Refresh catalog",
-                onClick = onRefresh,
-                modifier = Modifier
-                    .focusRequester(topBarRequesters[refreshIdx])
-                    .onPreviewKeyEvent { ev ->
-                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        when (ev.nativeKeyEvent.keyCode) {
-                            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                runCatching { topBarRequesters[searchIdx].requestFocus() }
-                                true
-                            }
-                            KeyEvent.KEYCODE_DPAD_RIGHT -> true
-                            else -> false
-                        }
-                    },
             )
         }
     }
@@ -783,7 +762,14 @@ fun NativeDiscoverScreen(
         searchQuery.isBlank() &&
         selectedCategoryName == null &&
         continueWatching.isNotEmpty()
-    val blendContinueWatchingIntoHero = showFullBleedHero && showContinueWatchingOnHome
+    // Keep blended Hero+CW on TV; on mobile place CW on the solid theme background directly below
+    // the Hero's smooth bottom fade to eliminate full-width backdrop overdraw while scrolling.
+    val blendContinueWatchingIntoHero = isTv && showFullBleedHero && showContinueWatchingOnHome
+    val isHeroVisible by remember(outerListState) {
+        androidx.compose.runtime.derivedStateOf {
+            outerListState.firstVisibleItemIndex == 0 && !outerListState.isScrollInProgress
+        }
+    }
 
     // Idle-only 1-row-ahead Coil prefetch via snapshotFlow so scrolling triggers ZERO recompositions.
     val prefetchContext = LocalContext.current
@@ -816,7 +802,7 @@ fun NativeDiscoverScreen(
     }
 
     val platformBringIntoViewSpec = LocalBringIntoViewSpec.current
-    val bringIntoViewSpec = if (isTv) TvKeepVisibleBringIntoViewSpec else platformBringIntoViewSpec
+    val bringIntoViewSpec = if (isTv) TvFocusPivotBringIntoViewSpec else platformBringIntoViewSpec
     CompositionLocalProvider(
         LocalPlatformBringIntoViewSpec provides platformBringIntoViewSpec,
         LocalBringIntoViewSpec provides bringIntoViewSpec,
@@ -832,20 +818,20 @@ fun NativeDiscoverScreen(
                 AppleTvHeroBanner(
                     items = heroItems,
                     isTv = isTv,
-                    autoRotate = !isOverlayCovered,
+                    autoRotate = !isOverlayCovered && isHeroVisible,
                     startPadding = shelfStartPad,
                     endPadding = shelfEndPad,
                     onPlay = { item ->
-                        focusMemory.key = "hero-play"
+                        captureOpenKey("hero-play")
                         onSelectContent(item)
                     },
                     onSelectDetails = { item ->
-                        focusMemory.key = "hero-play"
+                        captureOpenKey("hero-play")
                         onSelectContent(item)
                     },
                     playFocusRequester = heroPlayFocusRequester,
                     onControlFocused = {
-                        focusMemory.key = "hero-play"
+                        recordFocus("hero-play")
                         // Keep the entire Hero banner + top bar pinned whenever focus is on or stepping inside Hero
                         if (outerListState.firstVisibleItemIndex > 0 || outerListState.firstVisibleItemScrollOffset > 0) {
                             uiScope.launch { runCatching { outerListState.scrollToItem(0, 0) } }
@@ -861,9 +847,9 @@ fun NativeDiscoverScreen(
                                     cardFocusRequesters.getOrPut(key) { FocusRequester() }
                                 },
                                 artworkFor = artworkForProgress,
-                                onItemFocused = { key -> focusMemory.key = key },
+                                onItemFocused = ::recordFocus,
                                 onResume = { progress ->
-                                    focusMemory.key = "cw-${progress.mediaKey}"
+                                    captureOpenKey("cw-${progress.mediaKey}")
                                     onResumeContinueWatching(progress)
                                 },
                                 onRemove = onRemoveContinueWatching,
@@ -902,13 +888,27 @@ fun NativeDiscoverScreen(
 
         if (showSearch) {
             item(key = "discover-search-field", contentType = "search") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.padding(start = shelfStartPad, end = shelfEndPad),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     SearchField(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
                         onSubmit = { onSaveSearchQuery(searchQuery) },
                         focusRequester = searchFocusRequester,
                     )
+
+                    if (isSearchingTmdb) {
+                        LinearProgressIndicator(
+                            color = Color.White,
+                            trackColor = Color.White.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .clip(RoundedCornerShape(1.dp)),
+                        )
+                    }
 
                     if (searchQuery.isBlank() && searchHistory.isNotEmpty()) {
                         SearchHistoryStrip(
@@ -992,9 +992,9 @@ fun NativeDiscoverScreen(
                                 cardFocusRequesters.getOrPut(key) { FocusRequester() }
                             },
                             artworkFor = artworkForProgress,
-                            onItemFocused = { key -> focusMemory.key = key },
+                            onItemFocused = ::recordFocus,
                             onResume = { progress ->
-                                focusMemory.key = "cw-${progress.mediaKey}"
+                                captureOpenKey("cw-${progress.mediaKey}")
                                 onResumeContinueWatching(progress)
                             },
                             onRemove = onRemoveContinueWatching,
@@ -1018,9 +1018,9 @@ fun NativeDiscoverScreen(
                         focusRequesterForKey = { key ->
                             cardFocusRequesters.getOrPut(key) { FocusRequester() }
                         },
-                        onItemFocused = { key -> focusMemory.key = key },
+                        onItemFocused = ::recordFocus,
                         onSelectContent = { item ->
-                            focusMemory.key = "Watchlist-${item.id}"
+                            captureOpenKey("Watchlist-${item.id}")
                             onSelectContent(item)
                         },
                     )
@@ -1036,7 +1036,7 @@ fun NativeDiscoverScreen(
                             focusRequesterForGenre = { genre ->
                                 genreFocusRequesters.getOrPut(genre) { FocusRequester() }
                             },
-                            onItemFocused = { key -> focusMemory.key = key },
+                            onItemFocused = ::recordFocus,
                             onSelectCategory = { category -> selectCategory(category) },
                             onClear = { restoreHomeFromCategory() },
                         )
@@ -1056,6 +1056,7 @@ fun NativeDiscoverScreen(
                         focusRequesterForGenre = { genre ->
                             genreFocusRequesters.getOrPut(genre) { FocusRequester() }
                         },
+                        onItemFocused = ::recordFocus,
                         onSelectCategory = { category -> selectCategory(category) },
                         onClear = { restoreHomeFromCategory() },
                     )
@@ -1183,14 +1184,10 @@ fun NativeDiscoverScreen(
                                 rankNumber = null,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .onKeyEvent { ev ->
-                                        ev.type == KeyEventType.KeyDown &&
-                                            ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT &&
-                                            colIdx > 0
-                                    }
+                                    .onFocusChanged { if (it.hasFocus) recordFocus(cardKey) }
                                     .focusRequester(cardReq),
                                 onClick = {
-                                    focusMemory.key = cardKey
+                                    captureOpenKey(cardKey)
                                     onSelectContent(content)
                                 },
                             )
@@ -1251,10 +1248,10 @@ fun NativeDiscoverScreen(
                             focusRequesterForKey = { key ->
                                 cardFocusRequesters.getOrPut(key) { FocusRequester() }
                             },
-                            onItemFocused = { key -> focusMemory.key = key },
+                            onItemFocused = ::recordFocus,
                             onSelectContent = { item ->
                                 if (searchQuery.isNotBlank()) onSaveSearchQuery(searchQuery)
-                                focusMemory.key = "$categoryTitle-${item.id}"
+                                captureOpenKey("$categoryTitle-${item.id}")
                                 onSelectContent(item)
                             },
                         )
@@ -1270,6 +1267,7 @@ fun NativeDiscoverScreen(
                                 focusRequesterForGenre = { genre ->
                                     genreFocusRequesters.getOrPut(genre) { FocusRequester() }
                                 },
+                                onItemFocused = ::recordFocus,
                                 onSelectCategory = { category -> selectCategory(category) },
                                 onClear = { restoreHomeFromCategory() },
                             )
@@ -1290,9 +1288,9 @@ fun NativeDiscoverScreen(
                                 focusRequesterForKey = { key ->
                                     cardFocusRequesters.getOrPut(key) { FocusRequester() }
                                 },
-                                onItemFocused = { key -> focusMemory.key = key },
+                                onItemFocused = ::recordFocus,
                                 onSelectContent = { item ->
-                                    focusMemory.key = "$recommendedShelfTitle-${item.id}"
+                                    captureOpenKey("$recommendedShelfTitle-${item.id}")
                                     onSelectContent(item)
                                 },
                             )
@@ -1305,11 +1303,12 @@ fun NativeDiscoverScreen(
                                     selectedCategory = selectedCategoryName,
                                     isLoading = isLoadingCategory,
                                     isTv = isTv,
-                                    focusRequesterForGenre = { genre ->
-                                        genreFocusRequesters.getOrPut(genre) { FocusRequester() }
-                                    },
-                                    onSelectCategory = { category -> selectCategory(category) },
-                                    onClear = { restoreHomeFromCategory() },
+                                focusRequesterForGenre = { genre ->
+                                    genreFocusRequesters.getOrPut(genre) { FocusRequester() }
+                                },
+                                onItemFocused = ::recordFocus,
+                                onSelectCategory = { category -> selectCategory(category) },
+                                onClear = { restoreHomeFromCategory() },
                                 )
                             }
                         }
@@ -1327,6 +1326,7 @@ fun NativeDiscoverScreen(
                         focusRequesterForGenre = { genre ->
                             genreFocusRequesters.getOrPut(genre) { FocusRequester() }
                         },
+                        onItemFocused = ::recordFocus,
                         onSelectCategory = { category -> selectCategory(category) },
                         onClear = { restoreHomeFromCategory() },
                     )
@@ -1349,19 +1349,184 @@ fun NativeDiscoverScreen(
 }
 
 /**
- * Prevents Android TV's default PivotBringIntoViewSpec from scrolling the Hero off the top of the screen
- * whenever a focused control is already completely visible inside the viewport (e.g. All -> Down -> Play).
+ * Unified Discover top bar (filter pills, Search, Refresh) with an explicit Left/Right focus chain
+ * so pressing LEFT on "All" falls through to the TV sidebar instead of trapping focus.
  */
+@Composable
+private fun DiscoverTopBar(
+    selectedFilter: DiscoverFilter,
+    watchlistSize: Int,
+    isTv: Boolean,
+    onSelectFilter: (DiscoverFilter) -> Unit,
+    onSearchClick: () -> Unit,
+    onRefreshClick: () -> Unit,
+    filterFocusRequester: FocusRequester,
+    topBarRequesters: List<FocusRequester>,
+    onFocusFilter: (Int) -> Unit,
+) {
+    val searchIdx = DiscoverFilter.entries.size
+    val refreshIdx = searchIdx + 1
+    // On mobile keep primary catalog filters first and horizontally scrollable so All / Movies / TV Shows
+    // are never clipped off-screen on narrow phones. TV keeps its explicit Left/Right focus chain order.
+    val displayFilters = discoverTopBarFilters(isTv)
+    val filterScrollState = rememberScrollState()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .then(
+                    if (isTv) {
+                        // Focus-safe padding prevents the left/right scaled edge of "All" or pills from getting clipped!
+                        Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                    } else {
+                        Modifier
+                            .horizontalScroll(filterScrollState)
+                            .padding(horizontal = 2.dp, vertical = 4.dp)
+                    },
+                ),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            displayFilters.forEachIndexed { idx, filter ->
+                val filterIdx = filter.ordinal
+                val label = if (filter == DiscoverFilter.WATCHLIST && watchlistSize > 0 && isTv) {
+                    "${filter.label} ($watchlistSize)"
+                } else {
+                    filter.label
+                }
+                val req = if (filterIdx == 0) filterFocusRequester else topBarRequesters[filterIdx]
+                val prevFilter = displayFilters.getOrNull(idx - 1)
+                val nextFilter = displayFilters.getOrNull(idx + 1)
+                DiscoverFilterPill(
+                    label = label,
+                    selected = selectedFilter == filter,
+                    onClick = { onSelectFilter(filter) },
+                    compact = !isTv,
+                    modifier = Modifier
+                        .then(
+                            if (isTv) {
+                                Modifier
+                                    .focusRequester(req)
+                                    .onFocusChanged { if (it.hasFocus) onFocusFilter(filterIdx) }
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (ev.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                if (prevFilter != null) {
+                                                    val prevReq = if (prevFilter == DiscoverFilter.ALL) {
+                                                        filterFocusRequester
+                                                    } else {
+                                                        topBarRequesters[prevFilter.ordinal]
+                                                    }
+                                                    runCatching { prevReq.requestFocus() }
+                                                    true
+                                                } else {
+                                                    // Pressing LEFT on "All" opens the left sidebar!
+                                                    false
+                                                }
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                if (nextFilter != null) {
+                                                    runCatching { topBarRequesters[nextFilter.ordinal].requestFocus() }
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            else -> false
+                                        }
+                                    }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                )
+            }
+        }
+        UniversalIconButton(
+            icon = Icons.Filled.Search,
+            contentDescription = "Search",
+            onClick = onSearchClick,
+            size = if (isTv) 44.dp else 38.dp,
+            iconSize = if (isTv) 21.dp else 19.dp,
+            modifier = Modifier
+                .focusRequester(topBarRequesters[searchIdx])
+                .onPreviewKeyEvent { ev ->
+                    if (!isTv || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (ev.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            runCatching { topBarRequesters[searchIdx - 1].requestFocus() }
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            runCatching { topBarRequesters[refreshIdx].requestFocus() }
+                            true
+                        }
+                        else -> false
+                    }
+                },
+        )
+        UniversalIconButton(
+            icon = Icons.Filled.Refresh,
+            contentDescription = "Refresh catalog",
+            onClick = onRefreshClick,
+            size = if (isTv) 44.dp else 38.dp,
+            iconSize = if (isTv) 21.dp else 19.dp,
+            modifier = Modifier
+                .focusRequester(topBarRequesters[refreshIdx])
+                .onPreviewKeyEvent { ev ->
+                    if (!isTv || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (ev.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            runCatching { topBarRequesters[searchIdx].requestFocus() }
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                        else -> false
+                    }
+                },
+        )
+    }
+}
+
+/**
+ * TV Discover vertical scrolling focus policy:
+ * - Items already safely inside the comfortable viewport band don't move (keeps the Hero pinned).
+ * - Off-screen / clipped focused items are paged toward the middle-ish region (center around ~56% height)
+ *   instead of being parked flush against the bottom edge like a minimal keep-visible scroll.
+ */
+internal fun calculateTvDiscoverScrollDistance(
+    offset: Float,
+    size: Float,
+    containerSize: Float,
+): Float {
+    if (containerSize <= 0f) return 0f
+    val itemSize = size.coerceAtLeast(0f)
+    val comfortTop = containerSize * 0.06f
+    val comfortBottom = containerSize * 0.90f
+    if (offset >= comfortTop && offset + itemSize <= comfortBottom) return 0f
+    // Items taller than the comfortable band fall back to minimal keep-visible scrolling.
+    if (itemSize > comfortBottom - comfortTop) {
+        return when {
+            offset > comfortTop -> offset - comfortTop
+            offset + itemSize < comfortBottom -> (offset + itemSize) - comfortBottom
+            else -> 0f
+        }
+    }
+    val targetTop = (containerSize * 0.56f - itemSize * 0.5f)
+        .coerceIn(containerSize * 0.12f, containerSize * 0.42f)
+    return offset - targetTop
+}
+
 @OptIn(ExperimentalFoundationApi::class)
-private val TvKeepVisibleBringIntoViewSpec = object : BringIntoViewSpec {
+private val TvFocusPivotBringIntoViewSpec = object : BringIntoViewSpec {
     override fun calculateScrollDistance(
         offset: Float,
         size: Float,
         containerSize: Float,
-    ): Float = when {
-        offset >= 0f && offset + size <= containerSize -> 0f
-        offset <= 0f && offset + size >= containerSize -> 0f
-        offset < 0f -> offset
-        else -> (offset + size) - containerSize
-    }
+    ): Float = calculateTvDiscoverScrollDistance(offset, size, containerSize)
 }

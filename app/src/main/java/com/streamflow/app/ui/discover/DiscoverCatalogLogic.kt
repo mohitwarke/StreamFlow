@@ -12,6 +12,18 @@ internal enum class DiscoverFilter(val label: String) {
     LIVE("Live TV"),
 }
 
+private val MobileDiscoverTopBarOrder = listOf(
+    DiscoverFilter.ALL,
+    DiscoverFilter.MOVIES,
+    DiscoverFilter.SERIES,
+    DiscoverFilter.WATCHLIST,
+    DiscoverFilter.LIVE,
+)
+
+/** Mobile puts the primary catalog pills first so they stay visible before horizontal scrolling kicks in. */
+internal fun discoverTopBarFilters(isTv: Boolean): List<DiscoverFilter> =
+    if (isTv) DiscoverFilter.entries else MobileDiscoverTopBarOrder
+
 internal val DiscoverShelfOrder: List<String> = listOf(
     "Trending Today",
     "Trending TV Shows",

@@ -252,7 +252,7 @@ object AddonJsonParser {
             }
 
             val displayTitle = rawName.ifBlank { addonName }
-            val hasMultiAudio = StreamScoring.detectMultiAudio(rawName, rawTitle, url)
+            val hasMultiAudio = StreamScoring.detectMultiAudio(rawName, rawTitle)
             val displaySubtitle = rawTitle
                 .replace('\n', ' ')
                 .replace(Regex("""\s+"""), " ")

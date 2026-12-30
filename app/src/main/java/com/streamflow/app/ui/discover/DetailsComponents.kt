@@ -1,7 +1,6 @@
 package com.streamflow.app.ui.discover
 
 import android.view.KeyEvent
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -45,25 +44,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SmartDisplay
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -76,6 +69,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -96,16 +90,13 @@ import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
-import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.embeds.EmbedProvider
-import com.streamflow.app.integrations.embeds.EmbedProviderRegistry
 import com.streamflow.app.integrations.providers.TmdbContentDetails
 import com.streamflow.app.integrations.providers.TmdbEpisodeDetails
 import com.streamflow.app.playback.SourceHealthProbe
 import com.streamflow.app.playback.SourceResolutionUpdate
 import com.streamflow.app.playback.StreamScoring
-import com.streamflow.app.ui.components.OfflineStatusBanner
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.components.tvClickable
@@ -114,10 +105,7 @@ import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
 import java.util.Locale
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 
@@ -145,13 +133,15 @@ internal fun SourcesDrawerDialog(
     var closing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val closeFocusRequester = remember { FocusRequester() }
+    val transitionsEnabled = LocalScreenTransitionsEnabled.current
 
     val close: () -> Unit = {
         if (!closing) {
             closing = true
             visible = false
             scope.launch {
-                delay(190L)
+                // Match the 150 ms slide-out; skip the wait entirely when transitions are disabled.
+                delay(if (transitionsEnabled) 155L else 0L)
                 onDismiss()
             }
         }
@@ -171,7 +161,6 @@ internal fun SourcesDrawerDialog(
         }
     }
 
-    val transitionsEnabled = LocalScreenTransitionsEnabled.current
     Dialog(
         onDismissRequest = close,
         properties = DialogProperties(
@@ -305,82 +294,78 @@ internal fun SourcesDrawerDialog(
 }
 
 @Composable
-internal fun RelatedSection(
-    items: List<StreamContent>,
-    isLoading: Boolean,
+internal fun RelatedSectionHeader(
+    isTv: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = "You May Also Like",
+        style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun RelatedSectionLoadingRow(
+    isTv: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val cols = if (isTv) 6 else 3
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
+    ) {
+        repeat(cols) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .aspectRatio(2f / 3f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.07f)),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun RelatedGridRow(
+    rowItems: List<StreamContent>,
+    cols: Int,
+    posterWidthPx: Int,
+    posterHeightPx: Int,
     isTv: Boolean,
     focusRequesterForId: ((String) -> FocusRequester)? = null,
     onSelectRelated: (StreamContent) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    if (!isLoading && items.isEmpty()) return
-    val posterWidth: Dp = if (isTv) 142.dp else 118.dp
-    val density = LocalDensity.current
-    val posterWidthPx = with(density) { posterWidth.roundToPx() }
-    val posterHeightPx = with(density) { (posterWidth * 1.5f).roundToPx() }
-    Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp)) {
-        Text(
-            text = "You May Also Like",
-            style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
-        )
-        if (isLoading) {
-            val cols = if (isTv) 6 else 3
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
-            ) {
-                repeat(cols) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .aspectRatio(2f / 3f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.07f)),
-                    )
-                }
-            }
-        } else {
-            val cols = if (isTv) 6 else 3
-            val rows = remember(items, cols) { items.chunked(cols) }
-            Column(
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
+    ) {
+        rowItems.forEachIndexed { colIdx, item ->
+            val itemRequester = focusRequesterForId?.invoke(item.id)
+            NativePosterCard(
+                content = item,
+                posterWidth = null,
+                posterWidthPx = posterWidthPx,
+                posterHeightPx = posterHeightPx,
+                rankNumber = null,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 14.dp),
-            ) {
-                rows.forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
-                    ) {
-                        rowItems.forEachIndexed { colIdx, item ->
-                            val itemRequester = focusRequesterForId?.invoke(item.id)
-                            // Reuse Homescreen NativePosterCard so ALL thumbnails match Apple TV style uniformly!
-                            NativePosterCard(
-                                content = item,
-                                posterWidth = null,
-                                posterWidthPx = posterWidthPx,
-                                posterHeightPx = posterHeightPx,
-                                rankNumber = null,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .then(if (itemRequester != null) Modifier.focusRequester(itemRequester) else Modifier)
-                                    .onPreviewKeyEvent { ev ->
-                                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                        when (ev.nativeKeyEvent.keyCode) {
-                                            KeyEvent.KEYCODE_DPAD_LEFT -> colIdx == 0
-                                            KeyEvent.KEYCODE_DPAD_RIGHT -> colIdx == rowItems.lastIndex
-                                            else -> false
-                                        }
-                                    },
-                                onClick = { onSelectRelated(item) },
-                            )
+                    .weight(1f)
+                    .then(if (itemRequester != null) Modifier.focusRequester(itemRequester) else Modifier)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.nativeKeyEvent.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_LEFT -> colIdx == 0
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> colIdx == rowItems.lastIndex
+                            else -> false
                         }
-                        repeat(cols - rowItems.size) {
-                            androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
+                    },
+                onClick = { onSelectRelated(item) },
+            )
+        }
+        repeat(cols - rowItems.size) {
+            androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
         }
     }
 }
@@ -431,6 +416,7 @@ internal fun EpisodesSection(
                 itemsIndexed(
                     items = seasons,
                     key = { _, it -> it.seasonNumber },
+                    contentType = { _, _ -> "season-tab" },
                 ) { sIdx, season ->
                     AppleTvSeasonTab(
                         label = season.name,
@@ -580,12 +566,13 @@ private fun AppleTvSeasonTab(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        // Subtle Apple TV underline bar under the active season when unfocused
+        // Fixed indicator footprint toggled via alpha to avoid horizontal relayout on focus moves.
         Box(
             modifier = Modifier
-                .width(if (selected && !isFocused) 24.dp else 0.dp)
+                .width(24.dp)
                 .height(2.dp)
-                .background(Color.White.copy(alpha = if (selected && !isFocused) 0.90f else 0f), SeasonTabShape),
+                .graphicsLayer { alpha = if (selected && !isFocused) 0.90f else 0f }
+                .background(Color.White, SeasonTabShape),
         )
     }
 }
@@ -692,29 +679,29 @@ private fun EpisodeCard(
                     .background(EpisodeScrimBrush),
             )
 
-            // Play indicator or starting spinner only when focused or actively launching (calm unfocused stills)
-            if (isStarting || isFocused) {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .align(Alignment.Center)
-                        .background(Color.White.copy(alpha = 0.94f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (isStarting) {
-                        CircularProgressIndicator(
-                            color = Color.Black,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = "Play episode ${episode.episodeNumber}",
-                            tint = Color.Black,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
+            // Keep Play badge composed with GPU alpha so rapid D-pad scrubbing across episodes
+            // avoids adding/removing layout nodes; spinner only mounts while actively launching.
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .align(Alignment.Center)
+                    .graphicsLayer { alpha = if (isStarting || isFocused) 1f else 0f }
+                    .background(Color.White.copy(alpha = 0.94f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isStarting) {
+                    CircularProgressIndicator(
+                        color = Color.Black,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(22.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Play episode ${episode.episodeNumber}",
+                        tint = Color.Black,
+                        modifier = Modifier.size(28.dp),
+                    )
                 }
             }
 

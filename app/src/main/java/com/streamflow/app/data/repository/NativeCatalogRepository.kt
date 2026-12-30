@@ -42,7 +42,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.transformWhile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.io.IOException
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -396,13 +395,14 @@ class LocalNativeCatalogRepository(
             for (source in sources.filter { it.isM3u }) {
                 try {
                     val playlistText = fetchM3uTextBounded(source.playlistUrl) ?: continue
-                    m3uItems.addAll(
+                    val parsed = withContext(Dispatchers.Default) {
                         M3uPlaylistParser.parse(
                             rawContent = playlistText,
                             sourceId = source.id,
                             sourceName = source.name,
-                        ),
-                    )
+                        )
+                    }
+                    m3uItems.addAll(parsed)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -702,7 +702,9 @@ class LocalNativeCatalogRepository(
         if (cleanKey.isNotEmpty() && cleanQuery.length >= 2 && imdbId == null) {
             results.addAll(TmdbCatalogClient.searchMulti(cleanKey, cleanQuery))
         }
-        return CatalogMerger.mergeByCategory(results)
+        return withContext(Dispatchers.Default) {
+            CatalogMerger.mergeByCategory(results)
+        }
     }
 
     override suspend fun fetchTrailerUrl(

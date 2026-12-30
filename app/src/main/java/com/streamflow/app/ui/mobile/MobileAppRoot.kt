@@ -30,8 +30,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,15 +59,11 @@ import coil.Coil
 import coil.annotation.ExperimentalCoilApi
 import com.streamflow.app.StreamFlowApp
 import com.streamflow.app.browser.BrowserLaunchRequest
-import com.streamflow.app.browser.BrowserPolicy
 import com.streamflow.app.browser.BrowserScreen
-import com.streamflow.app.browser.DetectedMediaStream
 import com.streamflow.app.core.navigation.StreamFlowDestination
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.feature.home.StreamFlowViewModel
 import com.streamflow.app.integrations.core.StreamContent
-import com.streamflow.app.integrations.embeds.EmbedRequest
-import com.streamflow.app.integrations.embeds.EmbedUrlResolver
 import com.streamflow.app.playback.DirectPlaybackLaunch
 import com.streamflow.app.playback.PlaybackResult
 import com.streamflow.app.playback.canonicalProgressKey
@@ -105,11 +101,32 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     val viewModel: StreamFlowViewModel = viewModel(
         factory = StreamFlowViewModel.Factory(appContainer),
     )
-    val uiState by viewModel.uiState.collectAsState()
-
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    // Hoist uiState slices so NavHost destination lambdas only recompose when their data changes.
+    val availableUpdate = uiState.availableUpdate
+    val isUpdateReadyToInstall = uiState.isUpdateReadyToInstall
+    val statusMessage = uiState.statusMessage
+    val preferences = uiState.preferences
+    val websites = uiState.websites
+    val history = uiState.history
+    val continueWatching = uiState.continueWatching
+    val watchlist = uiState.watchlist
+    val nativeSources = uiState.nativeSources
+    val nativeScraperProviders = uiState.nativeScraperProviders
+    val pluginState = uiState.pluginState
+    val nativeCatalog = uiState.nativeCatalog
+    val isLoadingCatalog = uiState.isLoadingCatalog
+    val catalogError = uiState.catalogError
+    val recommendations = uiState.recommendations
+    val isOnline = uiState.isOnline
+    val isCheckingUpdate = uiState.isCheckingUpdate
+    val showUpdateDialog = uiState.showUpdateDialog
+    val updateDownload = uiState.updateDownload
+    val trakt = uiState.trakt
+    val favorites = uiState.favorites
     AppUpdateEffects(
         viewModel = viewModel,
-        availableUpdate = uiState.availableUpdate,
+        availableUpdate = availableUpdate,
         dialogRequestSignal = updateDialogSignal,
     )
 
@@ -126,8 +143,8 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     var editingWebsite by remember { mutableStateOf<WebsiteItem?>(null) }
     var pendingConfirmation by remember { mutableStateOf<MobilePendingConfirmation?>(null) }
 
-    LaunchedEffect(uiState.statusMessage) {
-        if (uiState.statusMessage == null) return@LaunchedEffect
+    LaunchedEffect(statusMessage) {
+        if (statusMessage == null) return@LaunchedEffect
         delay(2_800L)
         viewModel.clearStatusMessage()
     }
@@ -156,12 +173,33 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     val isDetailsCovered = currentBrowser != null || activeDirectPlayback != null
     val density = LocalDensity.current
     var floatingTabBarInsetDp by remember { mutableStateOf(88.dp) }
-    val transitionsEnabled = remember(context, uiState.preferences.screenTransitions) {
-        resolveScreenTransitionsEnabled(context, uiState.preferences.screenTransitions)
+    val transitionsEnabled = remember(context, preferences.screenTransitions) {
+        resolveScreenTransitionsEnabled(context, preferences.screenTransitions)
     }
-    val liveCandidates by viewModel.livePlaybackCandidates.collectAsState()
-    val isResolvingMoreSources by viewModel.isResolvingMoreSources.collectAsState()
-    val liveBetterSourceNotice by viewModel.liveBetterSourceNotice.collectAsState()
+    val liveCandidates by viewModel.livePlaybackCandidates.collectAsStateWithLifecycle()
+    val isResolvingMoreSources by viewModel.isResolvingMoreSources.collectAsStateWithLifecycle()
+    val liveBetterSourceNotice by viewModel.liveBetterSourceNotice.collectAsStateWithLifecycle()
+
+    val onSelectDiscoverContent: (StreamContent) -> Unit = remember {
+        { item -> nativeContentStack.add(item) }
+    }
+    val onRemoveContinueWatching = remember(viewModel) {
+        { item: com.streamflow.app.data.model.PlaybackProgress -> viewModel.removeContinueWatching(item) }
+    }
+    val onRefreshCatalog = remember(viewModel) { { viewModel.refreshNativeCatalog() } }
+    val onSearchTmdbOnline: suspend (String) -> List<StreamContent> = remember(viewModel) {
+        { query -> viewModel.searchTmdbOnline(query) }
+    }
+    val onSaveSearchQuery = remember(viewModel) { { query: String -> viewModel.recordSearchQuery(query) } }
+    val onRemoveSearchQuery = remember(viewModel) { { query: String -> viewModel.removeSearchQuery(query) } }
+    val onClearSearchHistory = remember(viewModel) { { viewModel.clearSearchHistory() } }
+    val onLoadCategoryCatalog: suspend (String) -> List<StreamContent> = remember(viewModel) {
+        { category -> viewModel.fetchCategoryCatalog(category) }
+    }
+    val onLoadCategoryCatalogResult: suspend (String, com.streamflow.app.integrations.core.ContentType?, Int) -> com.streamflow.app.data.repository.NativeCatalogLoadResult = remember(viewModel) {
+        { category, type, page -> viewModel.fetchCategoryCatalogResult(category, type, page) }
+    }
+    val onOpenSearchTab = remember(navController) { { navigateTo(StreamFlowDestination.SEARCH) } }
 
     CompositionLocalProvider(LocalScreenTransitionsEnabled provides transitionsEnabled) {
     Box(
@@ -183,15 +221,15 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
         ) {
             composable(StreamFlowDestination.DISCOVER.route) {
                 NativeDiscoverScreen(
-                    catalog = uiState.nativeCatalog,
-                    watchlist = uiState.watchlist,
-                    continueWatching = uiState.continueWatching,
-                    hasTmdbKey = uiState.preferences.hasTmdbApiKey,
-                    isLoading = uiState.isLoadingCatalog,
-                    catalogError = uiState.catalogError,
-                    isOnline = uiState.isOnline,
+                    catalog = nativeCatalog,
+                    watchlist = watchlist,
+                    continueWatching = continueWatching,
+                    hasTmdbKey = preferences.hasTmdbApiKey,
+                    isLoading = isLoadingCatalog,
+                    catalogError = catalogError,
+                    isOnline = isOnline,
                     isOverlayCovered = hasAnyOverlay,
-                    onSelectContent = { nativeContentStack.add(it) },
+                    onSelectContent = onSelectDiscoverContent,
                     onResumeContinueWatching = { item ->
                         if (item.hasNextEpisodeTaken) {
                             nativeContentStack.add(
@@ -206,29 +244,36 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                                     episodeNumber = item.episodeNumber,
                                 ),
                             )
-                        } else if (item.websiteId == null && !item.streamUrl.isNullOrBlank()) {
-                            val pseudo = StreamContent(
+                        } else if (item.websiteId == null && (item.mediaKey.startsWith("streamflow://native/", ignoreCase = true) || !item.streamUrl.isNullOrBlank())) {
+                            val parsedContent = com.streamflow.app.playback.parseNativeProgressKey(
+                                mediaKey = item.mediaKey,
+                                title = item.title,
+                                fallbackStreamUrl = item.streamUrl,
+                            ) ?: StreamContent(
                                 id = item.mediaKey,
                                 title = item.title,
                                 sourceId = "continue",
                                 sourceName = "Continue Watching",
                                 streamUrl = item.streamUrl,
                             )
-                            activeDirectPlayback = DirectPlaybackLaunch(
-                                content = pseudo,
-                                stream = DetectedMediaStream(
-                                    url = item.streamUrl,
-                                    refererUrl = null,
-                                    originUrl = null,
-                                    cookieHeader = null,
-                                    userAgent = BrowserPolicy.userAgentFor(uiState.preferences.userAgentMode),
-                                ),
-                                resumePositionMs = item.positionMs,
-                                mediaKey = item.mediaKey,
-                                displayTitle = item.title,
-                            )
+                            scope.launch {
+                                viewModel.postStatusMessage("Checking playable stream for ${parsedContent.title}…")
+                                val launch = try {
+                                    viewModel.resolveResumePlayback(item, parsedContent)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                if (launch != null) {
+                                    activeDirectPlayback = launch
+                                } else {
+                                    viewModel.postStatusMessage("Saved link expired — pick a working source")
+                                    nativeContentStack.add(parsedContent)
+                                }
+                            }
                         } else {
-                            val linkedSite = item.websiteId?.let { id -> uiState.websites.find { it.id == id } }
+                            val linkedSite = item.websiteId?.let { id -> websites.find { it.id == id } }
                             activeBrowserRequest = BrowserLaunchRequest(
                                 websiteId = item.websiteId,
                                 title = item.title,
@@ -239,25 +284,25 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                             )
                         }
                     },
-                    onRemoveContinueWatching = { viewModel.removeContinueWatching(it) },
-                    onRefresh = { viewModel.refreshNativeCatalog() },
-                    onSearchTmdb = { query -> viewModel.searchTmdbOnline(query) },
-                    searchHistory = uiState.preferences.searchHistory,
-                    onSaveSearchQuery = { query -> viewModel.recordSearchQuery(query) },
-                    onRemoveSearchQuery = { query -> viewModel.removeSearchQuery(query) },
-                    onClearSearchHistory = { viewModel.clearSearchHistory() },
-                    onLoadCategory = { category -> viewModel.fetchCategoryCatalog(category) },
-                    onLoadCategoryResult = { category, type, page -> viewModel.fetchCategoryCatalogResult(category, type, page) },
-                    recommendations = uiState.recommendations,
-                    onOpenSearch = { navigateTo(StreamFlowDestination.SEARCH) },
+                    onRemoveContinueWatching = onRemoveContinueWatching,
+                    onRefresh = onRefreshCatalog,
+                    onSearchTmdb = onSearchTmdbOnline,
+                    searchHistory = preferences.searchHistory,
+                    onSaveSearchQuery = onSaveSearchQuery,
+                    onRemoveSearchQuery = onRemoveSearchQuery,
+                    onClearSearchHistory = onClearSearchHistory,
+                    onLoadCategory = onLoadCategoryCatalog,
+                    onLoadCategoryResult = onLoadCategoryCatalogResult,
+                    recommendations = recommendations,
+                    onOpenSearch = onOpenSearchTab,
                 )
             }
             composable(StreamFlowDestination.SEARCH.route) {
                 SearchScreen(
-                    catalog = uiState.nativeCatalog,
-                    hasTmdbKey = uiState.preferences.hasTmdbApiKey,
-                    isOnline = uiState.isOnline,
-                    searchHistory = uiState.preferences.searchHistory,
+                    catalog = nativeCatalog,
+                    hasTmdbKey = preferences.hasTmdbApiKey,
+                    isOnline = isOnline,
+                    searchHistory = preferences.searchHistory,
                     onSearchTmdb = { query -> viewModel.searchTmdbOnline(query) },
                     onSaveSearchQuery = { query -> viewModel.recordSearchQuery(query) },
                     onRemoveSearchQuery = { query -> viewModel.removeSearchQuery(query) },
@@ -269,18 +314,18 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
             }
             composable(StreamFlowDestination.SOURCES.route) {
                 SourcesHubScreen(
-                    nativeSources = uiState.nativeSources,
-                    hasTmdbKey = uiState.preferences.hasTmdbApiKey,
-                    savedWebsiteCount = uiState.websites.size,
-                    scraperProviders = uiState.nativeScraperProviders,
-                    disabledScraperIds = uiState.preferences.disabledScraperIds,
+                    nativeSources = nativeSources,
+                    hasTmdbKey = preferences.hasTmdbApiKey,
+                    savedWebsiteCount = websites.size,
+                    scraperProviders = nativeScraperProviders,
+                    disabledScraperIds = preferences.disabledScraperIds,
                     onToggleScraper = { id, enabled -> viewModel.setScraperEnabled(id, enabled) },
-                    debridApiKeys = uiState.preferences.debridApiKeys,
-                    preferredDebridProviderId = uiState.preferences.preferredDebridProviderId,
+                    debridApiKeys = preferences.debridApiKeys,
+                    preferredDebridProviderId = preferences.preferredDebridProviderId,
                     onSaveDebridKey = { id, key -> viewModel.saveDebridApiKey(id, key) },
                     onSelectPreferredDebrid = { id -> viewModel.setPreferredDebridProvider(id) },
-                    pluginState = uiState.pluginState,
-                    enabledPluginIds = uiState.preferences.enabledPluginIds,
+                    pluginState = pluginState,
+                    enabledPluginIds = preferences.enabledPluginIds,
                     onAddPluginRepository = { url -> viewModel.addPluginRepository(url) },
                     onRefreshPluginRepository = { url -> viewModel.refreshPluginRepository(url) },
                     onRemovePluginRepository = { url -> viewModel.removePluginRepository(url) },
@@ -295,7 +340,7 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
             }
             composable(StreamFlowDestination.LIBRARY.route) {
                 MobileWebsitesScreen(
-                    websites = uiState.websites,
+                    websites = websites,
                     onOpenWebsite = openWebsite,
                     onToggleFavorite = { viewModel.toggleFavorite(it) },
                     onEditWebsite = {
@@ -313,7 +358,7 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
             }
             composable(StreamFlowDestination.FAVORITES.route) {
                 MobileFavoritesScreen(
-                    favorites = uiState.favorites,
+                    favorites = favorites,
                     onOpenWebsite = openWebsite,
                     onToggleFavorite = { viewModel.toggleFavorite(it) },
                     onEditWebsite = {
@@ -328,9 +373,9 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
             }
             composable(StreamFlowDestination.HISTORY.route) {
                 MobileHistoryScreen(
-                    history = uiState.history,
+                    history = history,
                     onOpenHistoryEntry = { entry ->
-                        val linkedSite = entry.websiteId?.let { id -> uiState.websites.find { it.id == id } }
+                        val linkedSite = entry.websiteId?.let { id -> websites.find { it.id == id } }
                         activeBrowserRequest = BrowserLaunchRequest(
                             websiteId = entry.websiteId,
                             title = entry.title,
@@ -346,9 +391,9 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
             }
             composable(StreamFlowDestination.SETTINGS.route) {
                 MobileSettingsScreen(
-                    preferences = uiState.preferences,
-                    websiteCount = uiState.websites.size,
-                    historyCount = uiState.history.size,
+                    preferences = preferences,
+                    websiteCount = websites.size,
+                    historyCount = history.size,
                     onManageWebsites = { navigateTo(StreamFlowDestination.LIBRARY) },
                     onAddWebsite = {
                         editingWebsite = null
@@ -376,14 +421,14 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                         pendingConfirmation = MobilePendingConfirmation.ClearCookies
                     },
                     onOpenHistory = { navigateTo(StreamFlowDestination.HISTORY) },
-                    isCheckingUpdate = uiState.isCheckingUpdate,
-                    hasUpdateAvailable = uiState.availableUpdate != null || uiState.isUpdateReadyToInstall,
-                    updateDownloadState = uiState.updateDownload,
+                    isCheckingUpdate = isCheckingUpdate,
+                    hasUpdateAvailable = availableUpdate != null || isUpdateReadyToInstall,
+                    updateDownloadState = updateDownload,
                     onCheckForUpdate = { viewModel.checkForAppUpdate() },
                     onExportBackup = { viewModel.exportBackupJson() },
                     onImportBackup = { raw -> viewModel.importBackupJson(raw) },
                     onShowStatus = { message -> viewModel.showStatusMessage(message) },
-                    traktState = uiState.trakt,
+                    traktState = trakt,
                     onConnectTrakt = { id, secret -> viewModel.connectTrakt(id, secret) },
                     onCancelTraktConnect = { viewModel.cancelTraktConnect() },
                     onDisconnectTrakt = { viewModel.disconnectTrakt() },
@@ -408,19 +453,19 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
         ) {
             MobileFloatingTabBar(
                 currentRoute = currentRoute,
-                hasUpdateAvailable = uiState.availableUpdate != null || uiState.isUpdateReadyToInstall,
+                hasUpdateAvailable = availableUpdate != null || isUpdateReadyToInstall,
                 onSelect = navigateTo,
             )
         }
 
         selectedNativeContent?.let { content ->
-            val isSaved = uiState.watchlist.any { it.id == content.id }
+            val isSaved = watchlist.any { it.id == content.id }
             Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
                 NativeContentDetailsScreen(
                     content = content,
                     isInWatchlist = isSaved,
-                    savedWebsites = uiState.websites,
-                    isOnline = uiState.isOnline,
+                    savedWebsites = websites,
+                    isOnline = isOnline,
                     isOverlayCovered = isDetailsCovered,
                     onPlay = {
                         scope.launch {
@@ -581,12 +626,12 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
 
         if (currentBrowser != null) {
             val linkedWebsite = currentBrowser.websiteId?.let { id ->
-                uiState.websites.find { it.id == id }
+                websites.find { it.id == id }
             }
             Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
                 BrowserScreen(
                     request = currentBrowser,
-                    preferences = uiState.preferences,
+                    preferences = preferences,
                     isFavorite = linkedWebsite?.isFavorite == true,
                     canToggleFavorite = linkedWebsite != null,
                     onToggleFavorite = {
@@ -636,16 +681,42 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
             } else {
                 launch.candidates
             }
+            val isSeriesEpisode = (launch.content.contentType == com.streamflow.app.integrations.core.ContentType.SERIES ||
+                launch.content.contentType == com.streamflow.app.integrations.core.ContentType.EPISODE) &&
+                launch.seasonNumber != null && launch.episodeNumber != null
             Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
                 NativeVideoPlayerScreen(
                     title = launch.displayTitle,
                     stream = launch.stream,
-                    preferences = uiState.preferences,
+                    preferences = preferences,
                     initialPositionMs = launch.resumePositionMs,
                     candidates = effectiveCandidates,
                     initialCandidateIndex = launch.initialCandidateIndex,
                     isSearchingMoreSources = isResolvingMoreSources,
                     liveSourceNotice = liveBetterSourceNotice,
+                    onNextEpisode = if (isSeriesEpisode) {
+                        {
+                            scope.launch {
+                                val nextEpNum = launch.episodeNumber + 1
+                                viewModel.postStatusMessage("Loading S${launch.seasonNumber}E$nextEpNum…")
+                                val nextLaunch = try {
+                                    viewModel.resolveNextEpisodePlayback(launch)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                if (nextLaunch != null) {
+                                    viewModel.stopLiveSourceResolution()
+                                    activeDirectPlayback = nextLaunch
+                                } else {
+                                    viewModel.postStatusMessage("No playable next episode found for S${launch.seasonNumber}E$nextEpNum")
+                                }
+                            }
+                        }
+                    } else {
+                        null
+                    },
                     onProgressSaved = { posMs, durMs ->
                         viewModel.saveNativePlaybackProgress(launch, posMs, durMs)
                     },
@@ -664,7 +735,7 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
             }
         }
 
-        uiState.statusMessage?.let { message ->
+        statusMessage?.let { message ->
             val toastShape = RoundedCornerShape(50)
             Box(
                 modifier = Modifier
@@ -686,11 +757,11 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     }
     }
 
-    if (uiState.showUpdateDialog) {
-        uiState.availableUpdate?.let { update ->
+    if (showUpdateDialog) {
+        availableUpdate?.let { update ->
             AppUpdateDialog(
                 update = update,
-                downloadState = uiState.updateDownload,
+                downloadState = updateDownload,
                 onDownload = { viewModel.startUpdateDownload() },
                 onHide = { viewModel.dismissUpdateDialog() },
                 onCancelDownload = { viewModel.cancelUpdateDownload() },

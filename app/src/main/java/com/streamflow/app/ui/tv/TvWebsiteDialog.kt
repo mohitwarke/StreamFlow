@@ -89,7 +89,10 @@ fun TvAddEditWebsiteDialog(
 
     val initialFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        initialFocusRequester.requestFocus()
+        repeat(6) {
+            if (runCatching { initialFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+            kotlinx.coroutines.delay(40L)
+        }
     }
 
     val textFieldColors = OutlinedTextFieldDefaults.colors(
@@ -305,7 +308,10 @@ fun TvWebsiteActionsDialog(
 ) {
     val openFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        openFocusRequester.requestFocus()
+        repeat(6) {
+            if (runCatching { openFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+            kotlinx.coroutines.delay(40L)
+        }
     }
 
     val dialogShape = RoundedCornerShape(24.dp)
@@ -378,7 +384,10 @@ fun TvConfirmDialog(
 ) {
     val cancelFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        cancelFocusRequester.requestFocus()
+        repeat(6) {
+            if (runCatching { cancelFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+            kotlinx.coroutines.delay(40L)
+        }
     }
 
     val dialogShape = RoundedCornerShape(24.dp)

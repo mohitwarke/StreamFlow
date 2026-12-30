@@ -26,6 +26,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
@@ -114,6 +115,7 @@ object TmdbCatalogClient {
     private const val MAX_ITEMS_PER_ROW = 20
     private const val JSON_CACHE_MAX_ENTRIES = 64
     private const val JSON_CACHE_TTL_MS = 2 * 60_000L
+    private const val SEARCH_CACHE_MAX_ENTRIES = 32
     private const val MAX_JSON_CHARS = 2 * 1024 * 1024
 
     private val jsonClient: OkHttpClient by lazy {
@@ -132,6 +134,10 @@ object TmdbCatalogClient {
 
     private val jsonCache = BoundedTtlCache<String, String>(
         maxEntries = JSON_CACHE_MAX_ENTRIES,
+        ttlMs = JSON_CACHE_TTL_MS,
+    )
+    private val searchCache = BoundedTtlCache<String, List<StreamContent>>(
+        maxEntries = SEARCH_CACHE_MAX_ENTRIES,
         ttlMs = JSON_CACHE_TTL_MS,
     )
     private val inFlightJson = ConcurrentHashMap<String, CompletableDeferred<JsonFetchOutcome>>()
@@ -426,17 +432,30 @@ object TmdbCatalogClient {
         pagesPerType = pagesPerType,
     ).items
 
-    suspend fun searchMulti(apiKey: String, query: String): List<StreamContent> {
+    suspend fun searchMulti(apiKey: String, query: String): List<StreamContent> =
+        searchMultiAt(API_BASE, apiKey, query)
+
+    internal suspend fun searchMultiAt(
+        apiBase: String,
+        apiKey: String,
+        query: String,
+    ): List<StreamContent> {
         val cleanKey = apiKey.trim()
         val cleanQuery = query.trim()
         if (cleanKey.isEmpty() || cleanQuery.length < 2) return emptyList()
+        val cacheKey = "${apiKeyFingerprint(cleanKey)}|$apiBase|${cleanQuery.lowercase()}"
+        searchCache.get(cacheKey)?.let { cached -> return cached }
         val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
-        return fetchEndpoint(
-            baseUrl = "$API_BASE/search/multi?language=en-US&include_adult=false&query=$encoded",
+        val result = fetchEndpoint(
+            baseUrl = "${apiBase.trimEnd('/')}/search/multi?language=en-US&include_adult=false&query=$encoded",
             apiKey = cleanKey,
             category = "TMDB Search Results",
             forcedType = null,
-        ).items
+        )
+        if (result.errorMessage == null) {
+            searchCache.put(cacheKey, result.items)
+        }
+        return result.items
     }
 
     suspend fun fetchRelated(
@@ -453,7 +472,7 @@ object TmdbCatalogClient {
         suspend fun load(path: String): List<StreamContent> {
             val (raw, _) = getJson("$API_BASE/$typeSegment/$tmdbId/$path?language=en-US&page=1", cleanKey)
             val json = raw ?: return emptyList()
-            return parseResultsJson(json, "You May Also Like", forcedType)
+            return parseOffMain { parseResultsJson(json, "You May Also Like", forcedType) }
         }
 
         val recommendations = load("recommendations")
@@ -473,7 +492,8 @@ object TmdbCatalogClient {
         if (cleanKey.isEmpty()) return null
         val typeSegment = if (contentType == ContentType.SERIES) "tv" else "movie"
         val (json, _) = getJson("$API_BASE/$typeSegment/$tmdbId/videos?language=en-US", cleanKey)
-        return json?.let { parseYoutubeTrailerUrl(it) }
+        val raw = json ?: return null
+        return parseOffMain { parseYoutubeTrailerUrl(raw) }
     }
 
     internal fun parseResultsJson(
@@ -560,7 +580,8 @@ object TmdbCatalogClient {
         if (cleanKey.isEmpty() || tmdbId <= 0) return null
         val typeSegment = if (contentType == ContentType.SERIES || contentType == ContentType.EPISODE) "tv" else "movie"
         val (json, _) = getJson("$API_BASE/$typeSegment/$tmdbId/external_ids", cleanKey)
-        return json?.let { parseExternalIdsJson(it) }
+        val raw = json ?: return null
+        return parseOffMain { parseExternalIdsJson(raw) }
     }
 
     suspend fun findByImdbId(
@@ -571,7 +592,8 @@ object TmdbCatalogClient {
         val normalized = ImdbIdParser.normalize(imdbId) ?: return null
         if (cleanKey.isEmpty()) return null
         val (json, _) = getJson("$API_BASE/find/$normalized?external_source=imdb_id&language=en-US", cleanKey)
-        return json?.let { parseFindByImdbJson(it, normalized) }
+        val raw = json ?: return null
+        return parseOffMain { parseFindByImdbJson(raw, normalized) }
     }
 
     /**
@@ -617,7 +639,8 @@ object TmdbCatalogClient {
             "$API_BASE/movie/$tmdbId?language=en-US&append_to_response=external_ids,credits,videos",
             cleanKey,
         )
-        return json?.let { parseMovieDetailsJson(it) }
+        val raw = json ?: return null
+        return parseOffMain { parseMovieDetailsJson(raw) }
     }
 
     suspend fun fetchTvDetails(
@@ -630,7 +653,8 @@ object TmdbCatalogClient {
             "$API_BASE/tv/$tmdbId?language=en-US&append_to_response=external_ids,credits,videos",
             cleanKey,
         )
-        return json?.let { parseTvDetailsJson(it) }
+        val raw = json ?: return null
+        return parseOffMain { parseTvDetailsJson(raw) }
     }
 
     suspend fun fetchTvSeasonEpisodes(
@@ -641,7 +665,8 @@ object TmdbCatalogClient {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty() || tmdbId <= 0 || seasonNumber < 0) return emptyList()
         val (json, _) = getJson("$API_BASE/tv/$tmdbId/season/$seasonNumber?language=en-US", cleanKey)
-        return json?.let { parseSeasonEpisodesJson(it, seasonNumber) } ?: emptyList()
+        val raw = json ?: return emptyList()
+        return parseOffMain { parseSeasonEpisodesJson(raw, seasonNumber) }
     }
 
     internal fun parseExternalIdsJson(rawJson: String): TmdbExternalIds? {
@@ -921,6 +946,12 @@ object TmdbCatalogClient {
         return castList to directorsOrCreators.distinct()
     }
 
+    private suspend fun <T> parseOffMain(block: () -> T): T =
+        withContext(Dispatchers.Default) { block() }
+
+    private fun apiKeyFingerprint(apiKey: String): String =
+        "${apiKey.length}:${apiKey.hashCode().toString(16)}"
+
     private suspend fun fetchEndpoint(
         baseUrl: String,
         apiKey: String,
@@ -929,7 +960,8 @@ object TmdbCatalogClient {
     ): TmdbFetchResult {
         val (json, error) = getJson(baseUrl, apiKey)
         if (json == null) return TmdbFetchResult(emptyList(), error)
-        return TmdbFetchResult(parseResultsJson(json, category, forcedType), null)
+        val items = parseOffMain { parseResultsJson(json, category, forcedType) }
+        return TmdbFetchResult(items, null)
     }
 
     private suspend fun fetchEndpointWithPagination(
@@ -941,21 +973,22 @@ object TmdbCatalogClient {
     ): TmdbFetchResult {
         val (json, error) = getJson(baseUrl, apiKey)
         if (json == null) return TmdbFetchResult(emptyList(), error, page = requestedPage, totalPages = requestedPage)
-        val totalPages = runCatching { JSONObject(json).optInt("total_pages", requestedPage) }
-            .getOrDefault(requestedPage)
-            .coerceIn(1, 500)
+        val (items, totalPages) = parseOffMain {
+            val pages = runCatching { JSONObject(json).optInt("total_pages", requestedPage) }
+                .getOrDefault(requestedPage)
+                .coerceIn(1, 500)
+            parseResultsJson(json, category, forcedType) to pages
+        }
         return TmdbFetchResult(
-            items = parseResultsJson(json, category, forcedType),
+            items = items,
             errorMessage = null,
             page = requestedPage,
             totalPages = totalPages,
         )
     }
 
-    private fun cacheKey(baseUrl: String, apiKey: String): String {
-        val keyFingerprint = "${apiKey.length}:${apiKey.hashCode().toString(16)}"
-        return "$keyFingerprint|$baseUrl"
-    }
+    private fun cacheKey(baseUrl: String, apiKey: String): String =
+        "${apiKeyFingerprint(apiKey)}|$baseUrl"
 
     internal suspend fun getJson(baseUrl: String, apiKey: String): Pair<String?, String?> {
         val key = cacheKey(baseUrl, apiKey)
@@ -1077,6 +1110,7 @@ object TmdbCatalogClient {
     /** Test hook to clear in-memory JSON responses between unit tests. */
     internal fun clearCachesForTests() {
         jsonCache.clear()
+        searchCache.clear()
         inFlightJson.clear()
     }
 }

@@ -125,7 +125,12 @@ fun StreamFlowTheme(
     themeMode: AppThemeMode = AppThemeMode.APPLE_TV_CHARCOAL,
     content: @Composable () -> Unit,
 ) {
-    StreamFlowColors.apply(themeMode)
+    // Only mutate the snapshot-backed palette when the mode actually changes, avoiding a
+    // redundant global write on every theme recomposition.
+    androidx.compose.runtime.remember(themeMode) {
+        StreamFlowColors.apply(themeMode)
+        themeMode
+    }
 
     when (formFactor) {
         DeviceFormFactor.TV -> {
