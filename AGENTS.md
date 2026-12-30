@@ -78,7 +78,9 @@ StreamFlow/
 │   └── TESTING_STRATEGY.md
 ├── scripts/
 │   └── perf-check.ps1
-├── .github/workflows/android.yml
+├── .github/workflows/
+│   ├── ci.yml
+│   └── release.yml
 ├── gradle/
 │   └── libs.versions.toml
 ├── build.gradle.kts
