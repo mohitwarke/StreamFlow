@@ -100,7 +100,7 @@ StreamFlow/
 6. **Testing**: Build and verify after implementation. Add focused tests for new behavior.
 7. **Git commits**: Never include `Co-authored-by` or AI attribution trailers in commit messages.
 8. **Quality check**: Run relevant tests and Android Lint for affected code, and fix bugs found in new or affected code. When building an APK, report the current `versionName` and `versionCode`.
-9. **GitHub Releases**: Always title releases `StreamFlow vX.Y.Z` (never bare `vX.Y.Z`) and write concise bullet-point release notes summarizing the changes (matching `StreamFlow v0.17.0`).
+9. **GitHub Releases**: Always title releases `StreamFlow vX.Y.Z` (never bare `vX.Y.Z`), add a matching `## vX.Y.Z` section to `CHANGELOG.md` with short user-facing bullet points (no usernames, author names, or commit-author lists), and never enable `generate_release_notes: true`. `release.yml` enforces this and fails if the section is missing.
 
 ## Useful Documentation
 
