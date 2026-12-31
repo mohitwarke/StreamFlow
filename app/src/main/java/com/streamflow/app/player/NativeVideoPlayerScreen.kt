@@ -391,10 +391,19 @@ fun NativeVideoPlayerScreen(
     val selectedSubtitleLabel = playbackState.selectedSubtitleLabel
     val playbackSpeed = playbackState.playbackSpeed
 
+    // Sessions started from the in-app browser (websites + embeds) can always return to the web
+    // player, so native failures fall back automatically instead of waiting for a dialog tap.
+    val hasWebFallback = onFallbackToWebPlayer != null
+    val latestOnFallbackToWebPlayer by rememberUpdatedState(onFallbackToWebPlayer)
+    var autoFallbackTriggered by remember(activeStream.url) { mutableStateOf(false) }
+    // While a browser session can auto-fallback, keep the blocking error dialog hidden (we are
+    // either failing over to a backup candidate or handing control back to the web player).
+    val showErrorDialog = errorMessage != null && !hasWebFallback
+
     // Mark active candidate healthy once playback actually starts, or auto-failover if a server errors out.
     // Keyed on candidates.size as well so newly discovered live backup sources trigger failover even if
     // the initial error arrived before live resolution finished (including resumed bare URLs).
-    LaunchedEffect(activeStream.url, isPlaying, isBuffering, errorMessage, candidates.size) {
+    LaunchedEffect(activeStream.url, isPlaying, isBuffering, errorMessage, candidates.size, hasWebFallback, autoFallbackTriggered) {
         val current = activeCandidate
         if (errorMessage == null && !isBuffering && isPlaying) {
             if (current != null) SourceHealthProbe.markHealthy(current)
@@ -419,6 +428,50 @@ fun NativeVideoPlayerScreen(
                 if (currentPos > 0L) resumePositionOverrideMs = currentPos
                 hudEvent = PlayerHudEvent.Message("Switching server: ${next.sourceName} (${nextIdx + 1}/${candidates.size})…")
                 activeCandidateIndex = nextIdx
+            } else if (
+                PlayerFallbackPolicy.shouldFallbackOnError(
+                    autoFallbackAvailable = latestOnFallbackToWebPlayer != null,
+                    alreadyTriggered = autoFallbackTriggered,
+                    errorMessage = errorMessage,
+                    hasRemainingCandidates = false,
+                )
+            ) {
+                // Small grace so a late-arriving backup candidate can still take over (this effect
+                // is cancelled and restarted when candidates.size changes).
+                delay(PlayerFallbackPolicy.ERROR_GRACE_MS)
+                if (!autoFallbackTriggered) {
+                    autoFallbackTriggered = true
+                    latestOnFallbackToWebPlayer?.invoke()
+                }
+            }
+        }
+    }
+
+    // Audio playing (position advancing) with no rendered video frame is the "sound but black
+    // screen" embed failure mode. Give it a short grace period, then hand back to the web player.
+    LaunchedEffect(controller, activeStream.url, hasWebFallback) {
+        if (!hasWebFallback) return@LaunchedEffect
+        var elapsedMs = 0L
+        while (true) {
+            delay(PlayerFallbackPolicy.WATCHDOG_TICK_MS)
+            val active = controller ?: continue
+            val state = active.state.value
+            val result = PlayerFallbackPolicy.advanceNoVideoWatchdog(
+                autoFallbackAvailable = latestOnFallbackToWebPlayer != null,
+                alreadyTriggered = autoFallbackTriggered,
+                errorMessage = state.errorMessage,
+                isBuffering = state.isBuffering,
+                isPlaying = state.isPlaying,
+                hasRenderedVideoFrame = state.hasRenderedVideoFrame,
+                positionMs = active.currentPositionMs(),
+                hasAudioTrack = state.audioTracks.isNotEmpty(),
+                elapsedMs = elapsedMs,
+            )
+            elapsedMs = result.accumulatedMs
+            if (result.shouldFallback) {
+                autoFallbackTriggered = true
+                latestOnFallbackToWebPlayer?.invoke()
+                return@LaunchedEffect
             }
         }
     }
@@ -480,9 +533,9 @@ fun NativeVideoPlayerScreen(
         }
     }
 
-    LaunchedEffect(controlsVisible, activeTrackDialog, errorMessage, showExternalPicker) {
+    LaunchedEffect(controlsVisible, activeTrackDialog, showErrorDialog, showExternalPicker) {
         if (activeTrackDialog != null || showExternalPicker) return@LaunchedEffect
-        if (errorMessage != null) {
+        if (showErrorDialog) {
             // Focus the error popup's primary action so D-pad navigation never gets trapped behind it.
             repeat(5) {
                 if (runCatching { errorPrimaryFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
@@ -642,7 +695,7 @@ fun NativeVideoPlayerScreen(
                 if (event.type != KeyEventType.KeyDown ||
                     activeTrackDialog != null ||
                     showExternalPicker ||
-                    errorMessage != null
+                    showErrorDialog
                 ) {
                     return@onPreviewKeyEvent false
                 }
@@ -1147,7 +1200,7 @@ fun NativeVideoPlayerScreen(
             }
         }
 
-        if (errorMessage != null) {
+        if (showErrorDialog) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1231,12 +1284,8 @@ fun NativeVideoPlayerScreen(
                                 onClick = { activeTrackDialog = TrackDialogType.QUALITY_AND_SOURCES },
                             )
                         }
-                        if (onFallbackToWebPlayer != null) {
-                            UniversalActionButton(
-                                label = "Use Web Player",
-                                onClick = onFallbackToWebPlayer,
-                            )
-                        }
+                        // Browser sessions now auto-fallback to the web player before the error
+                        // dialog can appear, so this dialog is only reachable for direct playback.
                         if (unsupportedFormat && preferredExternalPlayer != null) {
                             UniversalActionButton(
                                 label = "Other App",

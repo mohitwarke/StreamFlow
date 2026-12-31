@@ -136,6 +136,10 @@ class Media3PlaybackController(
             rebuildTracks(tracks)
         }
 
+        override fun onRenderedFirstFrame() {
+            _state.update { it.copy(hasRenderedVideoFrame = true) }
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             val mapped = PlayerErrorMapper.map(error)
             _state.update {
@@ -501,7 +505,14 @@ class Media3PlaybackController(
 
     override fun retry() {
         if (released) return
-        _state.update { it.copy(errorMessage = null, errorDecisionState = null, isBuffering = true) }
+        _state.update {
+            it.copy(
+                errorMessage = null,
+                errorDecisionState = null,
+                isBuffering = true,
+                hasRenderedVideoFrame = false,
+            )
+        }
         exoPlayer.prepare()
         exoPlayer.play()
     }

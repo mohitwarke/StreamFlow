@@ -3,6 +3,8 @@ package com.streamflow.app.ui.discover
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -78,6 +80,7 @@ import com.streamflow.app.feature.home.RecommendationsState
 import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.providers.TmdbCatalogClient
+import com.streamflow.app.ui.components.AppleTvEaseOut
 import com.streamflow.app.ui.components.OfflineStatusBanner
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.theme.StreamFlowColors
@@ -89,6 +92,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 private const val PosterAspectRatio = 2f / 3f
+private const val PrefetchPostersPerRow = 8
+private const val PrefetchRowsEachSide = 1
+private const val MaxTrackedPrefetchKeys = 240
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -771,32 +777,84 @@ fun NativeDiscoverScreen(
         }
     }
 
-    // Idle-only 1-row-ahead Coil prefetch via snapshotFlow so scrolling triggers ZERO recompositions.
+    // TV viewport-aware bidirectional Coil prefetch: keep the rows directly above/below the visible
+    // rows (plus the first few posters of each) decoded and memory-cached BEFORE D-pad Up/Down
+    // scrolls them in, so vertical navigation doesn't decode images on the scroll frame.
+    // Keys map LazyColumn item keys -> ordered poster URLs; non-poster rows (hero, categories) are omitted.
+    val prefetchRows = remember(
+        groupedCategories,
+        recommendedItems,
+        watchlist,
+        selectedFilter,
+        searchQuery,
+        selectedCategoryName,
+    ) {
+        buildList<Pair<String, List<String>>> {
+            if (selectedCategoryName != null && searchQuery.isBlank()) return@buildList
+            if (selectedFilter == DiscoverFilter.ALL && searchQuery.isBlank() && selectedCategoryName == null && watchlist.isNotEmpty()) {
+                add(
+                    "discover-watchlist-row" to watchlist.mapNotNull { it.posterUrl?.takeIf(String::isNotBlank) },
+                )
+            }
+            groupedCategories.forEachIndexed { idx, (categoryTitle, itemsInGroup) ->
+                add(
+                    "cat-$categoryTitle" to itemsInGroup.mapNotNull { it.posterUrl?.takeIf(String::isNotBlank) },
+                )
+                if (idx == 0 && recommendedItems.size >= 4) {
+                    add(
+                        "discover-recommended" to recommendedItems.mapNotNull { it.posterUrl?.takeIf(String::isNotBlank) },
+                    )
+                }
+            }
+        }
+    }
     val prefetchContext = LocalContext.current
-    LaunchedEffect(isTv, groupedCategories, posterWidthPx, posterHeightPx) {
-        if (!isTv || groupedCategories.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(isTv, prefetchRows, posterWidthPx, posterHeightPx, isOverlayCovered) {
+        if (!isTv || prefetchRows.isEmpty() || isOverlayCovered) return@LaunchedEffect
+        val rowsByKey = prefetchRows.toMap()
+        val rowOrder = prefetchRows.map { it.first }
+        val loader = coil.Coil.imageLoader(prefetchContext)
+        // Bounded insertion-order guard so re-entering a visible set never spams duplicate enqueues.
+        val recentlyPrefetched = LinkedHashSet<String>()
+        fun prefetchRow(rowIndex: Int) {
+            val rowKey = rowOrder.getOrNull(rowIndex) ?: return
+            val urls = rowsByKey[rowKey] ?: return
+            urls.take(PrefetchPostersPerRow).forEach { url ->
+                if (!recentlyPrefetched.add(url)) return@forEach
+                if (recentlyPrefetched.size > MaxTrackedPrefetchKeys) {
+                    val oldest = recentlyPrefetched.iterator()
+                    if (oldest.hasNext()) {
+                        oldest.next()
+                        oldest.remove()
+                    }
+                }
+                loader.enqueue(
+                    ImageRequest.Builder(prefetchContext)
+                        .data(url)
+                        .memoryCacheKey(url)
+                        .diskCacheKey(url)
+                        .size(posterWidthPx, posterHeightPx)
+                        .allowHardware(true)
+                        .crossfade(false)
+                        .build(),
+                )
+            }
+        }
         snapshotFlow {
-            outerListState.firstVisibleItemIndex to outerListState.isScrollInProgress
+            outerListState.layoutInfo.visibleItemsInfo
+                .mapNotNull { it.key as? String }
+                .filter { it in rowsByKey }
         }
             .distinctUntilChanged()
-            .collectLatest { (firstIdx, scrolling) ->
-                if (scrolling) return@collectLatest
-                delay(140L)
-                val nextCategoryIdx = (firstIdx + 1).coerceIn(0, groupedCategories.lastIndex)
-                val nextItems = groupedCategories.getOrNull(nextCategoryIdx)?.second?.take(7).orEmpty()
-                val loader = coil.Coil.imageLoader(prefetchContext)
-                nextItems.forEach { item ->
-                    val url = item.posterUrl?.takeIf { it.isNotBlank() } ?: return@forEach
-                    loader.enqueue(
-                        ImageRequest.Builder(prefetchContext)
-                            .data(url)
-                            .memoryCacheKey(url)
-                            .diskCacheKey(url)
-                            .size(posterWidthPx, posterHeightPx)
-                            .allowHardware(true)
-                            .crossfade(false)
-                            .build(),
-                    )
+            .collectLatest { visibleRowKeys ->
+                val visibleIndices = visibleRowKeys.mapNotNull { key ->
+                    rowOrder.indexOf(key).takeIf { it >= 0 }
+                }
+                if (visibleIndices.isEmpty()) return@collectLatest
+                val firstRow = visibleIndices.min()
+                val lastRow = visibleIndices.max()
+                for (idx in (firstRow - PrefetchRowsEachSide)..(lastRow + PrefetchRowsEachSide)) {
+                    if (idx in rowOrder.indices) prefetchRow(idx)
                 }
             }
     }
@@ -1524,6 +1582,13 @@ internal fun calculateTvDiscoverScrollDistance(
 
 @OptIn(ExperimentalFoundationApi::class)
 private val TvFocusPivotBringIntoViewSpec = object : BringIntoViewSpec {
+    // A short, fixed tween avoids the default spring's variable/long tail when stepping through
+    // rows, which is a large part of the perceived Up/Down choppiness on low-end TV GPUs.
+    override val scrollAnimationSpec: AnimationSpec<Float> = tween(
+        durationMillis = 190,
+        easing = AppleTvEaseOut,
+    )
+
     override fun calculateScrollDistance(
         offset: Float,
         size: Float,

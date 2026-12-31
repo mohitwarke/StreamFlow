@@ -690,6 +690,12 @@ fun BrowserScreen(
                 onFallbackToWebPlayer = {
                     dismissedAutoLaunchPageUrl = currentPageUrl
                     activeNativeStream = null
+                    browserNotice = "Native player couldn't play this stream — switched to web player."
+                    if (formFactor == DeviceFormFactor.TV && request.isEmbedPlayer) {
+                        // Embed players live in cross-origin iframes; restore Pointer Mode so the
+                        // remote cursor can reach the site's own Play button again.
+                        isPointerMode = true
+                    }
                     engine.resumeFromNativePlayer(restoreEmbeddedPlayers = true)
                 },
                 onClose = {

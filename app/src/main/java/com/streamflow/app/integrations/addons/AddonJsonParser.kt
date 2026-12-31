@@ -281,8 +281,4 @@ object AddonJsonParser {
         }
         return results
     }
-
-    internal fun computeScore(qualityLabel: String?, format: StreamFormat, hasMultiAudio: Boolean = false): Int {
-        return StreamScoring.score(qualityLabel, format, hasMultiAudio)
-    }
 }

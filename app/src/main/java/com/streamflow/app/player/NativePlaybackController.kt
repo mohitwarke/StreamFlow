@@ -29,6 +29,8 @@ data class PlayerTrackItem(
 data class NativePlayerState(
     val isPlaying: Boolean = true,
     val isBuffering: Boolean = true,
+    /** True once ExoPlayer has rendered at least one video frame for the active source. */
+    val hasRenderedVideoFrame: Boolean = false,
     val errorMessage: String? = null,
     val errorDecisionState: PlaybackDecisionState? = null,
     val compatibilityNotice: String? = null,

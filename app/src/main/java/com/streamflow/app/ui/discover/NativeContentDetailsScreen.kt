@@ -8,6 +8,8 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -90,7 +92,7 @@ private val DetailsHorizontalScrim = Brush.horizontalGradient(
     ),
 )
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun NativeContentDetailsScreen(
     content: StreamContent,
@@ -644,44 +646,44 @@ fun NativeContentDetailsScreen(
                     )
                 }
 
-                // Keep TV action row widths fixed (icon circles for secondary actions) so D-pad Left/Right
-                // never triggers Row relayout / horizontal button jumps on Mali-470 TVs.
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 2.dp, end = 2.dp, top = if (isTv) 8.dp else 6.dp, bottom = 4.dp)
-                        .onFocusChanged {
-                            if (isTv && it.hasFocus && (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
-                                uiScope.launch { runCatching { listState.animateScrollToItem(0, 0) } }
-                            }
-                        },
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    UniversalActionButton(
-                        label = primaryPlayLabel,
-                        icon = Icons.Filled.PlayArrow,
-                        isPrimary = true,
-                        isLoading = isPlayBusy,
-                        onClick = primaryPlayAction,
-                        modifier = Modifier.focusRequester(primaryFocusRequester),
-                    )
-                    val sourcesLabel = if (!streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty()) {
-                        "Sources (${streamUpdate.candidates.size})"
-                    } else {
-                        "Sources"
-                    }
-                    UniversalActionButton(
-                        label = sourcesLabel,
-                        icon = Icons.AutoMirrored.Filled.List,
-                        isHighlighted = isSourcesDrawerOpen,
-                        onClick = {
-                            hasOpenedSourcesDrawer = true
-                            isSourcesDrawerOpen = true
-                        },
-                        modifier = Modifier.focusRequester(sourcesButtonFocusRequester),
-                    )
-                    if (isTv) {
+                val sourcesLabel = if (!streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty()) {
+                    "Sources (${streamUpdate.candidates.size})"
+                } else {
+                    "Sources"
+                }
+                if (isTv) {
+                    // Keep TV action row widths fixed (icon circles for secondary actions) so D-pad Left/Right
+                    // never triggers Row relayout / horizontal button jumps on Mali-470 TVs.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 4.dp)
+                            .onFocusChanged {
+                                if (it.hasFocus && (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
+                                    uiScope.launch { runCatching { listState.animateScrollToItem(0, 0) } }
+                                }
+                            },
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        UniversalActionButton(
+                            label = primaryPlayLabel,
+                            icon = Icons.Filled.PlayArrow,
+                            isPrimary = true,
+                            isLoading = isPlayBusy,
+                            onClick = primaryPlayAction,
+                            modifier = Modifier.focusRequester(primaryFocusRequester),
+                        )
+                        UniversalActionButton(
+                            label = sourcesLabel,
+                            icon = Icons.AutoMirrored.Filled.List,
+                            isHighlighted = isSourcesDrawerOpen,
+                            onClick = {
+                                hasOpenedSourcesDrawer = true
+                                isSourcesDrawerOpen = true
+                            },
+                            modifier = Modifier.focusRequester(sourcesButtonFocusRequester),
+                        )
                         UniversalIconButton(
                             icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                             contentDescription = if (isInWatchlist) "Saved to Watchlist" else "Add to Watchlist",
@@ -703,7 +705,35 @@ fun NativeContentDetailsScreen(
                             },
                             modifier = Modifier.focusRequester(infoButtonFocusRequester),
                         )
-                    } else {
+                    }
+                } else {
+                    // Keep exact v0.17.4 mobile buttons and full Play label, wrapping cleanly with FlowRow
+                    // so narrow phones never clip Watchlist / Trailer / Info off the right edge.
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        UniversalActionButton(
+                            label = primaryPlayLabel,
+                            icon = Icons.Filled.PlayArrow,
+                            isPrimary = true,
+                            isLoading = isPlayBusy,
+                            onClick = primaryPlayAction,
+                            modifier = Modifier.focusRequester(primaryFocusRequester),
+                        )
+                        UniversalActionButton(
+                            label = sourcesLabel,
+                            icon = Icons.AutoMirrored.Filled.List,
+                            isHighlighted = isSourcesDrawerOpen,
+                            onClick = {
+                                hasOpenedSourcesDrawer = true
+                                isSourcesDrawerOpen = true
+                            },
+                            modifier = Modifier.focusRequester(sourcesButtonFocusRequester),
+                        )
                         UniversalActionButton(
                             label = if (isInWatchlist) "Saved" else "Watchlist",
                             icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
