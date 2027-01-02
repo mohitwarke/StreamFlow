@@ -193,9 +193,21 @@ object TmdbCatalogClient {
     private const val ARTWORK_CACHE_MAX_ENTRIES = 192
     private val detailsArtworkCache = ConcurrentHashMap<String, TmdbDetailsArtwork>()
     @Volatile private var artworkCacheListener: ((String) -> Unit)? = null
+    @Volatile private var artworkPersistDebounceMs: Long = 0L
+    private val artworkPersistScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val artworkPersistExecutor by lazy {
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "streamflow-artwork-persist").apply { isDaemon = true }
+        }
+    }
 
-    /** Attaches a lightweight async persistence hook (e.g. SharedPreferences) for cold-start logo hits. */
-    fun bindArtworkCachePersistence(initialJson: String?, onSaveJson: (String) -> Unit) {
+    /** Attaches a lightweight persistence hook (e.g. SharedPreferences) for cold-start logo hits. */
+    fun bindArtworkCachePersistence(
+        initialJson: String?,
+        debounceMs: Long = 0L,
+        onSaveJson: (String) -> Unit,
+    ) {
+        artworkPersistDebounceMs = debounceMs.coerceAtLeast(0L)
         artworkCacheListener = onSaveJson
         if (initialJson.isNullOrBlank()) return
         runCatching {
@@ -256,7 +268,26 @@ object TmdbCatalogClient {
             }
         }
         detailsArtworkCache[key] = artwork
-        artworkCacheListener?.invoke(exportArtworkCacheJson())
+        scheduleArtworkCachePersist()
+    }
+
+    private fun scheduleArtworkCachePersist() {
+        val listener = artworkCacheListener ?: return
+        val delayMs = artworkPersistDebounceMs
+        if (delayMs <= 0L) {
+            listener(exportArtworkCacheJson())
+            return
+        }
+        if (!artworkPersistScheduled.compareAndSet(false, true)) return
+        artworkPersistExecutor.schedule(
+            {
+                artworkPersistScheduled.set(false)
+                val currentListener = artworkCacheListener ?: return@schedule
+                runCatching { currentListener(exportArtworkCacheJson()) }
+            },
+            delayMs,
+            java.util.concurrent.TimeUnit.MILLISECONDS,
+        )
     }
 
     /**

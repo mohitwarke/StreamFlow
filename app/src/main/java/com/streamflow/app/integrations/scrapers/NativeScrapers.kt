@@ -468,11 +468,25 @@ class NativeScrapers(
                     return@mapNotNull null
                 }
                 val lang = sub.lang.trim().takeIf { it.isNotEmpty() }
+                val subHeaders = sub.headers
+                    ?.entries
+                    ?.mapNotNull { (k, v) ->
+                        val ck = k.trim()
+                        val cv = v.trim()
+                        if (ck.isEmpty() || cv.isEmpty() || ck.lowercase() in EXCLUDED_FORWARD_HEADERS) {
+                            null
+                        } else {
+                            ck to cv
+                        }
+                    }
+                    ?.toMap()
+                    .orEmpty()
                 DetectedSubtitleTrack(
                     url = subUrl,
                     label = sub.label?.trim()?.takeIf { it.isNotEmpty() } ?: lang?.uppercase() ?: "Subtitle",
                     language = lang,
                     mimeType = subtitleMimeType(subUrl, sub.mimeType),
+                    headers = subHeaders,
                 )
             }
 

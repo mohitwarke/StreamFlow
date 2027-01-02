@@ -15,9 +15,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +43,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -71,8 +75,6 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -98,6 +100,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -105,7 +110,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -528,18 +536,37 @@ fun NativeVideoPlayerScreen(
         }
     }
 
-    // Re-hide mobile system bars smoothly when controls auto-hide or are dismissed.
-    val isMobileNavBarVisible = if (isTv) {
-        false
-    } else {
-        WindowInsets.navigationBars.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
-    }
-    LaunchedEffect(activity, isTv, controlsVisible, isMobileNavBarVisible) {
-        if (isTv || !isMobileNavBarVisible || controlsVisible) return@LaunchedEffect
+    // Re-hide mobile system bars (BOTH status/notification bar AND navigation bar) reliably
+    // after swipe reveals, control auto-hide, orientation changes, and window refocus.
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val isWindowFocused = LocalWindowInfo.current.isWindowFocused
+    val isMobileStatusBarVisible = !isTv && WindowInsets.statusBars.getTop(density) > 0
+    val isMobileNavBarVisible = !isTv && WindowInsets.navigationBars.getBottom(density) > 0
+    val areMobileSystemBarsVisible = isMobileStatusBarVisible || isMobileNavBarVisible
+
+    LaunchedEffect(activity, isTv, configuration.orientation, isWindowFocused) {
+        if (isTv || !isWindowFocused) return@LaunchedEffect
         val window = activity?.window ?: return@LaunchedEffect
-        delay(2_800L)
-        WindowCompat.getInsetsController(window, window.decorView)
-            .hide(WindowInsetsCompat.Type.systemBars())
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+        insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        delay(250L)
+        if (!controlsVisible) {
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    LaunchedEffect(activity, isTv, controlsVisible, areMobileSystemBarsVisible) {
+        if (isTv || !areMobileSystemBarsVisible || controlsVisible) return@LaunchedEffect
+        val window = activity?.window ?: return@LaunchedEffect
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+        delay(2_500L)
+        insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        // Retry once after OEM gesture animation settles so the top status bar never gets stuck.
+        delay(350L)
+        insetsController.hide(WindowInsetsCompat.Type.systemBars())
     }
 
     // Periodically persist playback progress every 10s without triggering UI recomposition.
@@ -569,6 +596,12 @@ fun NativeVideoPlayerScreen(
         if (controlsVisible && isPlaying && !isScrubbing && activeTrackDialog == null && errorMessage == null) {
             delay(4_500L)
             controlsVisible = false
+            if (!isTv) {
+                activity?.window?.let { window ->
+                    WindowCompat.getInsetsController(window, window.decorView)
+                        .hide(WindowInsetsCompat.Type.systemBars())
+                }
+            }
         }
     }
 
@@ -709,14 +742,26 @@ fun NativeVideoPlayerScreen(
             }
             .pointerInput(controlsLocked, isTv) {
                 if (isTv || controlsLocked) return@pointerInput
-                var isBrightnessSide = true
+                var activeSide = VerticalGestureSide.NONE
                 var lastAppliedVolume = -1
                 detectVerticalDragGestures(
                     onDragStart = { offset ->
-                        isBrightnessSide = offset.x < size.width / 2f
+                        activeSide = resolveVerticalGestureSide(
+                            touchX = offset.x,
+                            widthPx = size.width.toFloat(),
+                            touchY = offset.y,
+                            heightPx = size.height.toFloat(),
+                        )
+                        if (activeSide == VerticalGestureSide.NONE) return@detectVerticalDragGestures
                         gestureState.isDragging = true
-                        if (isBrightnessSide) {
+                        if (activeSide == VerticalGestureSide.BRIGHTNESS) {
                             val winBright = activity?.window?.attributes?.screenBrightness?.takeIf { it in 0f..1f }
+                                ?: runCatching {
+                                    android.provider.Settings.System.getInt(
+                                        context.contentResolver,
+                                        android.provider.Settings.System.SCREEN_BRIGHTNESS,
+                                    ) / 255f
+                                }.getOrNull()?.coerceIn(0.05f, 1f)
                             if (winBright != null) {
                                 brightnessLevel = winBright
                             }
@@ -734,9 +779,10 @@ fun NativeVideoPlayerScreen(
                         gestureState.hideNonce++
                     },
                     onVerticalDrag = { change, dragAmount ->
+                        if (activeSide == VerticalGestureSide.NONE) return@detectVerticalDragGestures
                         change.consume()
                         val delta = -dragAmount / (size.height.toFloat().coerceAtLeast(1f) * 0.65f)
-                        if (isBrightnessSide) {
+                        if (activeSide == VerticalGestureSide.BRIGHTNESS) {
                             val win = activity?.window ?: return@detectVerticalDragGestures
                             brightnessLevel = (brightnessLevel + delta).coerceIn(0.05f, 1f)
                             val attrs = win.attributes
@@ -759,10 +805,12 @@ fun NativeVideoPlayerScreen(
                         }
                     },
                     onDragEnd = {
+                        activeSide = VerticalGestureSide.NONE
                         gestureState.isDragging = false
                         gestureState.hideNonce++
                     },
                     onDragCancel = {
+                        activeSide = VerticalGestureSide.NONE
                         gestureState.isDragging = false
                         gestureState.hideNonce++
                     },
@@ -875,7 +923,7 @@ fun NativeVideoPlayerScreen(
             VerticalGestureGauge(
                 state = gestureState,
                 modifier = Modifier
-                    .align(if (gestureState.isBrightness) Alignment.CenterEnd else Alignment.CenterStart)
+                    .align(if (gestureState.isBrightness) Alignment.CenterStart else Alignment.CenterEnd)
                     .padding(horizontal = 24.dp),
             )
         }
@@ -2565,16 +2613,21 @@ private fun PlayerTimelineSection(
     onScrub: (Float) -> Unit,
     onScrubFinished: (Long?) -> Unit,
 ) {
+    // Keep live drag position local so gliding at 60/120 Hz only redraws this bar (zero parent lag).
+    var localDragging by remember { mutableStateOf(false) }
+    var localFraction by remember { mutableFloatStateOf(0f) }
+    val effectiveScrubbing = localDragging || isScrubbing
+    val effectiveFraction = if (localDragging) localFraction else scrubFraction
     val timeline = computePlayerTimeline(
         positionMs = progress.positionMs,
         bufferedMs = progress.bufferedMs,
         durationMs = progress.durationMs,
-        isScrubbing = isScrubbing,
-        scrubFraction = scrubFraction,
+        isScrubbing = effectiveScrubbing,
+        scrubFraction = effectiveFraction,
     )
     val durationMs = progress.durationMs
-    val displayPositionMs = if (isScrubbing && durationMs > 0L) {
-        (scrubFraction * durationMs).toLong().coerceIn(0L, durationMs)
+    val displayPositionMs = if (effectiveScrubbing && durationMs > 0L) {
+        (effectiveFraction * durationMs).toLong().coerceIn(0L, durationMs)
     } else {
         progress.positionMs.coerceAtLeast(0L)
     }
@@ -2583,13 +2636,8 @@ private fun PlayerTimelineSection(
     } else {
         "LIVE"
     }
-    val sliderColors = SliderDefaults.colors(
-        thumbColor = Color.White,
-        activeTrackColor = Color.White,
-        inactiveTrackColor = Color.Transparent,
-    )
 
-    // Compact single timeline row: elapsed · buffered white scrubber · remaining (recomputes only this subtree)
+    // Compact single timeline row: elapsed · smooth Canvas scrubber · remaining
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -2603,43 +2651,36 @@ private fun PlayerTimelineSection(
             style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
             maxLines = 1,
         )
-        Box(
+        PlayerScrubBar(
+            valueFraction = timeline.sliderFraction,
+            bufferedFraction = timeline.bufferedFraction,
+            isDragging = effectiveScrubbing,
+            enabled = durationMs > 0L && !isTv,
+            isTv = isTv,
+            onDragStart = { fraction ->
+                localDragging = true
+                localFraction = fraction
+                onScrub(fraction)
+            },
+            onDrag = { fraction ->
+                localFraction = fraction
+            },
+            onDragEnd = { fraction ->
+                localDragging = false
+                localFraction = fraction
+                val currentDuration = progress.durationMs
+                onScrubFinished(
+                    if (currentDuration > 0L) (fraction * currentDuration).toLong().coerceIn(0L, currentDuration) else null,
+                )
+            },
+            onDragCancel = {
+                localDragging = false
+                onScrubFinished(null)
+            },
             modifier = Modifier
                 .weight(1f)
-                .height(22.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(PlayerTimelineTrackShape)
-                    .background(Color.White.copy(alpha = 0.16f)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(timeline.bufferedFraction)
-                        .fillMaxHeight()
-                        .background(Color.White.copy(alpha = 0.34f)),
-                )
-            }
-            if (durationMs > 0L) {
-                Slider(
-                    value = timeline.sliderFraction,
-                    onValueChange = { fraction -> onScrub(fraction) },
-                    onValueChangeFinished = {
-                        val currentDuration = progress.durationMs
-                        onScrubFinished(
-                            if (currentDuration > 0L) (scrubFraction * currentDuration).toLong() else null,
-                        )
-                    },
-                    colors = sliderColors,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusProperties { canFocus = !isTv },
-                )
-            }
-        }
+                .focusProperties { canFocus = false },
+        )
         Text(
             text = remainingText,
             color = Color.White.copy(alpha = 0.68f),
@@ -2648,6 +2689,128 @@ private fun PlayerTimelineSection(
             style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
             maxLines = 1,
         )
+    }
+}
+
+/**
+ * Custom Canvas timeline scrubber with a generous 44.dp touch target on mobile so users can
+ * tap-to-seek or glide smoothly without fighting Material3 Slider padding or root gestures.
+ */
+@Composable
+private fun PlayerScrubBar(
+    valueFraction: Float,
+    bufferedFraction: Float,
+    isDragging: Boolean,
+    enabled: Boolean,
+    isTv: Boolean,
+    onDragStart: (Float) -> Unit,
+    onDrag: (Float) -> Unit,
+    onDragEnd: (Float) -> Unit,
+    onDragCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDrag by rememberUpdatedState(onDrag)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
+
+    val touchModifier = if (enabled) {
+        Modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                down.consume()
+                var lastFraction = computeScrubFraction(down.position.x, size.width.toFloat())
+                latestOnDragStart(lastFraction)
+                var released = false
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        change.consume()
+                        lastFraction = computeScrubFraction(change.position.x, size.width.toFloat())
+                        released = true
+                        break
+                    }
+                    change.consume()
+                    val nextFraction = computeScrubFraction(change.position.x, size.width.toFloat())
+                    if (nextFraction != lastFraction) {
+                        lastFraction = nextFraction
+                        latestOnDrag(nextFraction)
+                    }
+                }
+                if (released) {
+                    latestOnDragEnd(lastFraction)
+                } else {
+                    latestOnDragCancel()
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+
+    val trackHeightDp = if (isDragging) 6.dp else if (isTv) 4.dp else 4.5.dp
+    val thumbRadiusDp = if (isDragging) 9.5.dp else if (isTv) 6.dp else 7.dp
+    Box(
+        modifier = modifier
+            .height(if (isTv) 26.dp else 44.dp)
+            .then(touchModifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(),
+        ) {
+            val trackHeight = trackHeightDp.toPx()
+            val trackRadius = trackHeight / 2f
+            val centerY = size.height / 2f
+            val trackTop = centerY - trackHeight / 2f
+            val width = size.width
+            val safeValue = valueFraction.coerceIn(0f, 1f)
+            val safeBuffered = bufferedFraction.coerceIn(safeValue, 1f)
+
+            // Inactive background track
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.22f),
+                topLeft = Offset(0f, trackTop),
+                size = Size(width, trackHeight),
+                cornerRadius = CornerRadius(trackRadius, trackRadius),
+            )
+            // Buffered segment
+            if (safeBuffered > 0f) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.40f),
+                    topLeft = Offset(0f, trackTop),
+                    size = Size(width * safeBuffered, trackHeight),
+                    cornerRadius = CornerRadius(trackRadius, trackRadius),
+                )
+            }
+            // Active played segment
+            if (safeValue > 0f) {
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(0f, trackTop),
+                    size = Size(width * safeValue, trackHeight),
+                    cornerRadius = CornerRadius(trackRadius, trackRadius),
+                )
+            }
+            // Thumb
+            val thumbRadius = thumbRadiusDp.toPx()
+            val thumbX = (width * safeValue).coerceIn(thumbRadius, (width - thumbRadius).coerceAtLeast(thumbRadius))
+            if (isDragging) {
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.28f),
+                    radius = thumbRadius * 1.55f,
+                    center = Offset(thumbX, centerY),
+                )
+            }
+            drawCircle(
+                color = Color.White,
+                radius = thumbRadius,
+                center = Offset(thumbX, centerY),
+            )
+        }
     }
 }
 

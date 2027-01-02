@@ -504,7 +504,7 @@ internal fun EpisodesSection(
         }
 
         if (episodes.isNotEmpty()) {
-            val epListState = rememberLazyListState()
+            val epListState = remember(selectedSeason) { androidx.compose.foundation.lazy.LazyListState() }
             val epScope = rememberCoroutineScope()
             LazyRow(
                 state = epListState,

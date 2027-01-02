@@ -85,4 +85,37 @@ class PlayerTimelineTest {
         // Expired window starts a fresh delta.
         assertEquals(10, accumulateSeekDeltaSeconds(previousDeltaSeconds = 30, newDeltaSeconds = 10, elapsedSinceLastSeekMs = 2_000L))
     }
+
+    @Test
+    fun resolvesVerticalGestureSidesWithVolumeLeftBrightnessRightAndEdgeGuard() {
+        assertEquals(
+            VerticalGestureSide.VOLUME,
+            resolveVerticalGestureSide(touchX = 200f, widthPx = 1000f, touchY = 300f, heightPx = 600f),
+        )
+        assertEquals(
+            VerticalGestureSide.BRIGHTNESS,
+            resolveVerticalGestureSide(touchX = 800f, widthPx = 1000f, touchY = 300f, heightPx = 600f),
+        )
+        // Top and bottom 10% edge zones stay reserved for system notification/navigation bar pulls.
+        assertEquals(
+            VerticalGestureSide.NONE,
+            resolveVerticalGestureSide(touchX = 200f, widthPx = 1000f, touchY = 40f, heightPx = 600f),
+        )
+        assertEquals(
+            VerticalGestureSide.NONE,
+            resolveVerticalGestureSide(touchX = 800f, widthPx = 1000f, touchY = 560f, heightPx = 600f),
+        )
+        assertEquals(
+            VerticalGestureSide.NONE,
+            resolveVerticalGestureSide(touchX = 100f, widthPx = 0f, touchY = 100f, heightPx = 600f),
+        )
+    }
+
+    @Test
+    fun computesAndClampsScrubFraction() {
+        assertEquals(0.25f, computeScrubFraction(touchX = 250f, widthPx = 1000f), 0.0001f)
+        assertEquals(0f, computeScrubFraction(touchX = -40f, widthPx = 1000f), 0.0001f)
+        assertEquals(1f, computeScrubFraction(touchX = 1200f, widthPx = 1000f), 0.0001f)
+        assertEquals(0f, computeScrubFraction(touchX = 50f, widthPx = 0f), 0.0001f)
+    }
 }

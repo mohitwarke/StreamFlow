@@ -45,3 +45,37 @@ internal fun computePlayerTimeline(
         remainingMs = remainingMs,
     )
 }
+
+internal enum class VerticalGestureSide {
+    NONE,
+    VOLUME,
+    BRIGHTNESS,
+}
+
+/**
+ * Resolves a mobile player vertical swipe into Volume (left half), Brightness (right half),
+ * or NONE when starting inside the top/bottom system-bar gesture edge zones.
+ */
+internal fun resolveVerticalGestureSide(
+    touchX: Float,
+    widthPx: Float,
+    touchY: Float,
+    heightPx: Float,
+    edgeGuardFraction: Float = 0.10f,
+): VerticalGestureSide {
+    if (widthPx <= 0f || heightPx <= 0f) return VerticalGestureSide.NONE
+    val minY = heightPx * edgeGuardFraction
+    val maxY = heightPx * (1f - edgeGuardFraction)
+    if (touchY < minY || touchY > maxY) return VerticalGestureSide.NONE
+    return if (touchX < widthPx / 2f) {
+        VerticalGestureSide.VOLUME
+    } else {
+        VerticalGestureSide.BRIGHTNESS
+    }
+}
+
+/** Maps a horizontal touch position along the scrub bar to a clamped [0f, 1f] fraction. */
+internal fun computeScrubFraction(touchX: Float, widthPx: Float): Float {
+    if (widthPx <= 0f) return 0f
+    return (touchX / widthPx).coerceIn(0f, 1f)
+}

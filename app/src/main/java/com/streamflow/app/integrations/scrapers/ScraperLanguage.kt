@@ -109,12 +109,15 @@ object ScraperLanguage {
     /** Maps a caption label (full language name or ISO-639-1/2 code) to a short ISO-639-1 code. */
     fun subtitleLanguageCode(raw: String?): String? {
         val key = raw?.trim()?.lowercase(Locale.US)?.replace('_', '-') ?: return null
-        if (key.isEmpty()) return null
+        if (key.isEmpty() || key == "und" || key == "unk" || key == "unknown") return null
         SUBTITLE_NAME_TO_CODE[key]?.let { return it }
         val base = key.substringBefore('(').substringBefore('[').substringBefore('-').trim()
         SUBTITLE_NAME_TO_CODE[base]?.let { return it }
+        val firstWord = base.substringBefore(' ').substringBefore(':').trim()
+        SUBTITLE_NAME_TO_CODE[firstWord]?.let { return it }
         if (SUBTITLE_CODE_RX.matches(key)) {
             val prefix = key.substringBefore('-')
+            if (prefix == "und" || prefix == "unk") return null
             return SUBTITLE_NAME_TO_CODE[prefix] ?: prefix
         }
         return null

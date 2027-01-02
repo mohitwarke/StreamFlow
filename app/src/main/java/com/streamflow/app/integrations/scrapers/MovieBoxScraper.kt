@@ -385,7 +385,7 @@ class MovieBoxScraper(private val http: ScraperHttp) : NativeScraper {
                 val cap = caps.optJSONObject(i) ?: continue
                 val url = cap.str("url") ?: continue
                 if (!seen.add(url)) continue
-                out += Cap(url, cap.str("lanName") ?: cap.str("language") ?: cap.str("lan") ?: "ScraperSubtitle")
+                out += Cap(url, cap.str("lanName") ?: cap.str("language") ?: cap.str("lan") ?: "Subtitle")
             }
         }
         return out
@@ -439,7 +439,7 @@ class MovieBoxScraper(private val http: ScraperHttp) : NativeScraper {
                 if (list != null) for (i in 0 until list.length()) {
                     val cap = list.optJSONObject(i) ?: continue
                     val url = cap.str("url") ?: cap.str("file") ?: continue
-                    captions += Cap(url, cap.str("lanName") ?: cap.str("language") ?: cap.str("name") ?: "Unknown")
+                    captions += Cap(url, cap.str("lanName") ?: cap.str("language") ?: cap.str("lan") ?: cap.str("name") ?: "Subtitle")
                 }
             }
         }
@@ -493,32 +493,54 @@ class MovieBoxScraper(private val http: ScraperHttp) : NativeScraper {
             }
         }
 
+        val captionHeaders = mapOf("User-Agent" to APP_UA)
         val shared = synchronized(captions) { captions.toList() }
             .distinctBy { it.url }
             .map {
+                val code = ScraperLanguage.subtitleLanguageCode(it.label)
                 ScraperSubtitle(
                     id = it.url,
                     url = it.url,
-                    lang = ScraperLanguage.subtitleLanguageCode(it.label) ?: it.label,
+                    lang = code ?: "und",
                     addonName = "MovieBox",
                     isStreamProvided = true,
+                    headers = captionHeaders,
                     label = it.label,
                 )
+            }
+            .sortedBy { labelRank ->
+                val l = labelRank.label.orEmpty()
+                when {
+                    l.contains("forced", ignoreCase = true) -> 2
+                    l.contains("sdh", ignoreCase = true) -> 1
+                    else -> 0
+                }
             }
         val seenKeys = HashSet<String>()
         val out = filtered
             .filter { seenKeys.add(it.url + "|" + it.quality + "|" + it.language) }
             .map { st ->
                 val own = (synchronized(capByUrl) { capByUrl[st.url + "|" + st.streamId] } ?: emptyList())
+                    .distinctBy { it.url }
                     .map {
+                        val code = ScraperLanguage.subtitleLanguageCode(it.label)
                         ScraperSubtitle(
                             id = it.url,
                             url = it.url,
-                            lang = ScraperLanguage.subtitleLanguageCode(it.label) ?: it.label,
+                            lang = code ?: "und",
                             addonName = "MovieBox",
                             isStreamProvided = true,
+                            headers = captionHeaders,
                             label = it.label,
                         )
+                    }
+                    .sortedBy { labelRank ->
+                        val l = labelRank.label.orEmpty()
+                        when {
+                            l.contains("forced", ignoreCase = true) -> 2
+                            l.contains("sdh", ignoreCase = true) -> 1
+                            else -> 0
+                        }
                     }
                 ScraperResult(
                     name = "${st.quality} · ${st.format.uppercase()}",

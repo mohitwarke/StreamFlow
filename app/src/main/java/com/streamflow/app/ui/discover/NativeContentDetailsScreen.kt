@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -155,14 +156,16 @@ fun NativeContentDetailsScreen(
             )
         }
     }
-    val primaryFocusRequester = remember { FocusRequester() }
-    val sourcesButtonFocusRequester = remember { FocusRequester() }
-    val listState = rememberLazyListState()
+    val primaryFocusRequester = remember(content.id) { FocusRequester() }
+    val sourcesButtonFocusRequester = remember(content.id) { FocusRequester() }
+    // Fresh LazyListState per title so pushing A -> B -> C via "You May Also Like" never carries
+    // stale scroll/fling/nested-scroll lock state across screens.
+    val listState = remember(content.id) { LazyListState() }
 
     var isSourcesDrawerOpen by remember(content.id) { mutableStateOf(false) }
     var isInfoDialogOpen by remember(content.id) { mutableStateOf(false) }
     var hasOpenedSourcesDrawer by remember(content.id) { mutableStateOf(false) }
-    val infoButtonFocusRequester = remember { FocusRequester() }
+    val infoButtonFocusRequester = remember(content.id) { FocusRequester() }
     var hasOpenedInfoDialog by remember(content.id) { mutableStateOf(false) }
     var lastFocusedActionKey by remember(content.id) { mutableStateOf<String?>(null) }
     val episodeFocusRequesters = remember(content.id) { mutableMapOf<Int, FocusRequester>() }
@@ -332,7 +335,12 @@ fun NativeContentDetailsScreen(
             emptyList()
         }
         relatedItems = loadedRelated
-        if (loadedRelated.isNotEmpty()) cachedRelatedByContentId[content.id] = loadedRelated
+        if (loadedRelated.isNotEmpty()) {
+            if (cachedRelatedByContentId.size >= 16 && !cachedRelatedByContentId.containsKey(content.id)) {
+                cachedRelatedByContentId.keys.firstOrNull()?.let { cachedRelatedByContentId.remove(it) }
+            }
+            cachedRelatedByContentId[content.id] = loadedRelated
+        }
         isLoadingRelated = false
     }
 
@@ -606,6 +614,7 @@ fun NativeContentDetailsScreen(
             else scrollOffsetPx() > mobileHeroHeightPx * 0.45f
         }
     }
+    androidx.compose.runtime.key(content.id) {
     Box(modifier = modifier.fillMaxSize()) {
     CompositionLocalProvider(LocalBringIntoViewSpec provides detailsBringIntoViewSpec) {
     LazyColumn(
@@ -1107,6 +1116,9 @@ fun NativeContentDetailsScreen(
                         },
                         onSelectRelated = { related ->
                             lastFocusedActionKey = "related-${related.id}"
+                            if (savedPositionsByContentId.size >= 16 && !savedPositionsByContentId.containsKey(content.id)) {
+                                savedPositionsByContentId.keys.firstOrNull()?.let { savedPositionsByContentId.remove(it) }
+                            }
                             savedPositionsByContentId[content.id] = Triple(
                                 listState.firstVisibleItemIndex,
                                 listState.firstVisibleItemScrollOffset,
@@ -1205,6 +1217,7 @@ fun NativeContentDetailsScreen(
             },
             onDismiss = { isSourcesDrawerOpen = false },
         )
+    }
     }
     }
 }

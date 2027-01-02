@@ -1,7 +1,9 @@
 package com.streamflow.app.player
 
+import com.streamflow.app.integrations.scrapers.ScraperLanguage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -32,5 +34,25 @@ class SubtitleMimeTypeTest {
         assertTrue(SubtitleMimeType.isSameOriginFamily("https://cdn1.example.com/v.m3u8", "https://subs.example.com/en.vtt"))
         assertFalse(SubtitleMimeType.isSameOriginFamily("https://cdn.videohost.net/v.m3u8", "https://sub.wyzie.ru/en.srt"))
         assertFalse(SubtitleMimeType.isSameOriginFamily("https://cdn.videohost.net/v.m3u8", "invalid-url"))
+    }
+
+    @Test
+    fun `treats unknown language placeholders as null so label fallback runs`() {
+        assertNull(ScraperLanguage.subtitleLanguageCode("und"))
+        assertNull(ScraperLanguage.subtitleLanguageCode("unk"))
+        assertNull(Media3PlayerFactory.normalizeIsoLanguage("und"))
+        assertNull(Media3PlayerFactory.normalizeIsoLanguage("unknown"))
+        assertEquals("en", ScraperLanguage.subtitleLanguageCode("English SDH"))
+        assertEquals("en", ScraperLanguage.subtitleLanguageCode("English Forced"))
+        assertEquals("en", ScraperLanguage.subtitleLanguageCode("English CC"))
+        assertEquals("en", Media3PlayerFactory.normalizeIsoLanguage("eng"))
+    }
+
+    @Test
+    fun `prioritizes full subtitles before sdh and forced tracks`() {
+        assertEquals(0, Media3PlayerFactory.subtitlePriorityRank("English"))
+        assertEquals(1, Media3PlayerFactory.subtitlePriorityRank("English (SDH)"))
+        assertEquals(1, Media3PlayerFactory.subtitlePriorityRank("English CC"))
+        assertEquals(2, Media3PlayerFactory.subtitlePriorityRank("English (Forced)"))
     }
 }

@@ -67,12 +67,35 @@ object Media3PlayerFactory {
             .setReadTimeoutMs(20_000)
 
         // Many external subtitle CDNs (OpenSubtitles, Wyzie, etc.) reject requests carrying a
-        // foreign video CDN's Referer/Origin/Cookie headers with 403. Keep video headers strictly
-        // scoped away from cross-origin sidecar subtitle URLs — including dynamically loaded ones.
-        stream.subtitleTracks
-            .mapNotNull { it.url.trim().takeIf(String::isNotEmpty) }
-            .filterNot { subUrl -> SubtitleMimeType.isSameOriginFamily(stream.url, subUrl) }
-            .forEach { dynamicCrossOriginSubtitleUrls.add(normalizeSubtitleUrlKey(it)) }
+        // foreign video CDN's Referer/Origin/Cookie headers with 403, while some scraper proxies
+        // (AniKage, Vidy, Punkflix) REQUIRE their own Referer/Origin on cross-origin subtitle URLs.
+        // Route subtitles in 3 tiers: explicit per-track headers -> clean UA-only -> primary video factory.
+        val subtitleHeadersByUrl = LinkedHashMap<String, Map<String, String>>()
+        val headerFactories = LinkedHashMap<Map<String, String>, DataSource.Factory>()
+        stream.subtitleTracks.forEach { sub ->
+            val rawUrl = sub.url.trim()
+            if (rawUrl.isEmpty()) return@forEach
+            val urlKey = normalizeSubtitleUrlKey(rawUrl)
+            val explicitHeaders = sub.headers.filter { (k, v) -> k.isNotBlank() && v.isNotBlank() }
+            if (explicitHeaders.isNotEmpty()) {
+                subtitleHeadersByUrl[urlKey] = explicitHeaders
+                headerFactories.getOrPut(explicitHeaders) {
+                    val trackUa = explicitHeaders.entries
+                        .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                        ?.value
+                        ?: stream.userAgent
+                    val trackProps = explicitHeaders.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+                    DefaultHttpDataSource.Factory()
+                        .setUserAgent(trackUa)
+                        .setDefaultRequestProperties(trackProps)
+                        .setAllowCrossProtocolRedirects(true)
+                        .setConnectTimeoutMs(15_000)
+                        .setReadTimeoutMs(20_000)
+                }
+            } else if (!SubtitleMimeType.isSameOriginFamily(stream.url, rawUrl)) {
+                dynamicCrossOriginSubtitleUrls.add(urlKey)
+            }
+        }
         val cleanSubtitleHttpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(stream.userAgent)
             .setAllowCrossProtocolRedirects(true)
@@ -82,6 +105,8 @@ object Media3PlayerFactory {
             primaryFactory = httpFactory,
             cleanSubtitleFactory = cleanSubtitleHttpFactory,
             crossOriginSubtitleUrls = dynamicCrossOriginSubtitleUrls,
+            subtitleHeadersByUrl = subtitleHeadersByUrl,
+            explicitHeaderFactories = headerFactories,
         )
 
         val loadControl = DefaultLoadControl.Builder()
@@ -171,7 +196,7 @@ object Media3PlayerFactory {
         val remoteConfigs = stream.subtitleTracks
             .distinctBy { it.url.trim() }
             .filter { it.url.isNotBlank() }
-            .sortedBy { if (it.label.contains("forced", ignoreCase = true)) 1 else 0 }
+            .sortedBy { subtitlePriorityRank(it.label) }
             .map { sub ->
                 val resolvedMime = SubtitleMimeType.infer(sub.url, sub.mimeType)
                 val normalizedLang = normalizeIsoLanguage(sub.language) ?: normalizeIsoLanguage(sub.label)
@@ -180,7 +205,7 @@ object Media3PlayerFactory {
                 if (isDefault) assignedDefault = true
                 val builder = MediaItem.SubtitleConfiguration.Builder(sub.url.trim().toUri())
                     .setMimeType(resolvedMime)
-                    .setLanguage(normalizedLang ?: sub.language?.trim()?.takeIf { it.isNotEmpty() })
+                    .setLanguage(normalizedLang ?: sub.language?.trim()?.takeIf { it.isNotEmpty() && !isUnknownLanguage(it) })
                     .setLabel(uniqueLabel(sub.label))
                 if (isDefault) {
                     builder.setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
@@ -208,10 +233,21 @@ object Media3PlayerFactory {
     internal fun normalizeSubtitleUrlKey(rawUrl: String): String =
         rawUrl.trim().substringBefore('#')
 
-    private fun normalizeIsoLanguage(raw: String?): String? {
-        val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    internal fun subtitlePriorityRank(label: String): Int = when {
+        label.contains("forced", ignoreCase = true) -> 2
+        label.contains("sdh", ignoreCase = true) || Regex("""\bcc\b""", RegexOption.IGNORE_CASE).containsMatchIn(label) -> 1
+        else -> 0
+    }
+
+    internal fun isUnknownLanguage(raw: String?): Boolean {
+        val clean = raw?.trim()?.lowercase().orEmpty()
+        return clean.isEmpty() || clean == "und" || clean == "unk" || clean == "unknown" || clean == "mul"
+    }
+
+    internal fun normalizeIsoLanguage(raw: String?): String? {
+        val clean = raw?.trim()?.takeIf { !isUnknownLanguage(it) } ?: return null
         return ScraperLanguage.subtitleLanguageCode(clean)
-            ?: clean.lowercase().takeIf { it.length in 2..3 && it.all(Char::isLetter) }
+            ?: clean.lowercase().takeIf { it.length in 2..3 && it.all(Char::isLetter) && !isUnknownLanguage(it) }
     }
 }
 
@@ -235,17 +271,23 @@ private class HostScopedSubtitleHttpDataSourceFactory(
     private val primaryFactory: DataSource.Factory,
     private val cleanSubtitleFactory: DataSource.Factory,
     private val crossOriginSubtitleUrls: Set<String>,
+    private val subtitleHeadersByUrl: Map<String, Map<String, String>> = emptyMap(),
+    private val explicitHeaderFactories: Map<Map<String, String>, DataSource.Factory> = emptyMap(),
 ) : DataSource.Factory {
     override fun createDataSource(): DataSource = RoutedDataSource(
         primaryFactory = primaryFactory,
         cleanSubtitleFactory = cleanSubtitleFactory,
         crossOriginSubtitleUrls = crossOriginSubtitleUrls,
+        subtitleHeadersByUrl = subtitleHeadersByUrl,
+        explicitHeaderFactories = explicitHeaderFactories,
     )
 
     private class RoutedDataSource(
         private val primaryFactory: DataSource.Factory,
         private val cleanSubtitleFactory: DataSource.Factory,
         private val crossOriginSubtitleUrls: Set<String>,
+        private val subtitleHeadersByUrl: Map<String, Map<String, String>>,
+        private val explicitHeaderFactories: Map<Map<String, String>, DataSource.Factory>,
     ) : DataSource {
         private val listeners = mutableListOf<TransferListener>()
         private var delegate: DataSource? = null
@@ -261,10 +303,12 @@ private class HostScopedSubtitleHttpDataSourceFactory(
             val isKnownExternalSubHost = urlKey.contains(".strem.io/en/download/", ignoreCase = true) ||
                 urlKey.contains("opensubtitles", ignoreCase = true) ||
                 urlKey.contains("wyzie", ignoreCase = true)
-            val chosenFactory = if (urlKey in crossOriginSubtitleUrls || isKnownExternalSubHost) {
-                cleanSubtitleFactory
-            } else {
-                primaryFactory
+            val explicitFactory = subtitleHeadersByUrl[urlKey]?.let { explicitHeaderFactories[it] }
+            val chosenFactory = when {
+                isKnownExternalSubHost -> cleanSubtitleFactory
+                explicitFactory != null -> explicitFactory
+                urlKey in crossOriginSubtitleUrls -> cleanSubtitleFactory
+                else -> primaryFactory
             }
             val source = chosenFactory.createDataSource()
             listeners.forEach { source.addTransferListener(it) }

@@ -26,6 +26,7 @@ class StreamFlowApp : Application(), ImageLoaderFactory {
         val prefs = getSharedPreferences("streamflow_artwork_cache", MODE_PRIVATE)
         TmdbCatalogClient.bindArtworkCachePersistence(
             initialJson = prefs.getString("tmdb_artwork_v1", null),
+            debounceMs = 1_500L,
             onSaveJson = { serialized ->
                 prefs.edit { putString("tmdb_artwork_v1", serialized) }
             },

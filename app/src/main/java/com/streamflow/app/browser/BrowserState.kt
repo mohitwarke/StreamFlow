@@ -32,6 +32,7 @@ data class DetectedSubtitleTrack(
     val label: String,
     val language: String?,
     val mimeType: String,
+    val headers: Map<String, String> = emptyMap(),
 )
 
 data class DetectedMediaStream(

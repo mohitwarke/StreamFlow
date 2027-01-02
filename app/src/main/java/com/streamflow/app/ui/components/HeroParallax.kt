@@ -1,14 +1,17 @@
 package com.streamflow.app.ui.components
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
@@ -44,15 +47,15 @@ class HeroStretchState internal constructor(
     private val enabled: Boolean,
     private val isAtTop: () -> Boolean,
 ) {
-    private val stretchAnim = Animatable(0f)
+    private var stretchFloat by mutableFloatStateOf(0f)
     private var settleJob: Job? = null
 
-    val stretchPx: Float get() = stretchAnim.value
+    val stretchPx: Float get() = stretchFloat
 
     val nestedScrollConnection: NestedScrollConnection = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
             if (!enabled) return Offset.Zero
-            val stretch = stretchAnim.value
+            val stretch = stretchFloat
             if (available.y < 0f && stretch > 0f) {
                 val consumedY = available.y.coerceAtLeast(-stretch)
                 snapTo(stretch + consumedY)
@@ -68,7 +71,7 @@ class HeroStretchState internal constructor(
         ): Offset {
             if (!enabled || available.y <= 0f || !isAtTop()) return Offset.Zero
             if (source == NestedScrollSource.UserInput) {
-                val stretch = stretchAnim.value
+                val stretch = stretchFloat
                 val resistance = HERO_STRETCH_DRAG_RESISTANCE *
                     (1f - stretch / maxStretchPx).coerceIn(0f, 1f)
                 snapTo(stretch + available.y * resistance)
@@ -78,7 +81,12 @@ class HeroStretchState internal constructor(
         }
 
         override suspend fun onPreFling(available: Velocity): Velocity {
-            if (!enabled || stretchAnim.value <= 0.5f) return Velocity.Zero
+            if (!enabled || stretchFloat <= 0.5f) return Velocity.Zero
+            if (available.y < 0f) {
+                // User is flinging down into the page — release stretch cleanly without swallowing scroll.
+                reset()
+                return Velocity.Zero
+            }
             if (settleJob?.isActive != true) {
                 settle(available.y * HERO_STRETCH_RELEASE_ABSORB)
             }
@@ -86,26 +94,36 @@ class HeroStretchState internal constructor(
         }
 
         override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-            if (enabled && stretchAnim.value > 0.5f && settleJob?.isActive != true) {
+            if (enabled && stretchFloat > 0.5f && settleJob?.isActive != true) {
                 settle(0f)
             }
             return Velocity.Zero
         }
     }
 
+    fun reset() {
+        settleJob?.cancel()
+        settleJob = null
+        stretchFloat = 0f
+    }
+
     private fun snapTo(value: Float) {
         settleJob?.cancel()
         settleJob = null
-        scope.launch { stretchAnim.snapTo(value.coerceIn(0f, maxStretchPx)) }
+        stretchFloat = value.coerceIn(0f, maxStretchPx)
     }
 
     private fun settle(initialVelocity: Float) {
+        val start = stretchFloat
         settleJob = scope.launch {
-            stretchAnim.animateTo(
+            animate(
+                initialValue = start,
                 targetValue = 0f,
-                animationSpec = HeroStretchReleaseSpring,
                 initialVelocity = initialVelocity,
-            )
+                animationSpec = HeroStretchReleaseSpring,
+            ) { value, _ ->
+                stretchFloat = value
+            }
         }
     }
 }

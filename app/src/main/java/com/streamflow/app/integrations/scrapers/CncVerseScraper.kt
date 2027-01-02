@@ -53,14 +53,20 @@ class CncVerseScraper(private val http: ScraperHttp) : NativeScraper {
                 for (j in 0 until subs.length()) {
                     val sub = subs.optJSONObject(j) ?: continue
                     val subUrl = sub.str("url") ?: continue
-                    val subLang = sub.str("lang") ?: "eng"
+                    val rawLang = sub.str("lang") ?: "eng"
+                    val isoLang = ScraperLanguage.subtitleLanguageCode(rawLang) ?: rawLang
+                    val readableLabel = audioLanguageName(rawLang, null)
+                        ?: audioLanguageName(isoLang, null)
+                        ?: rawLang.uppercase()
                     subtitles.add(ScraperSubtitle(
-                        id = "cncverse-$subLang-$j",
+                        id = "cncverse-$isoLang-$j",
                         url = subUrl,
-                        lang = subLang,
+                        lang = isoLang,
                         addonName = "CNCVerse",
                         addonLogo = null,
-                        isStreamProvided = true
+                        isStreamProvided = true,
+                        label = readableLabel,
+                        mimeType = com.streamflow.app.player.SubtitleMimeType.infer(subUrl, null),
                     ))
                 }
             }
