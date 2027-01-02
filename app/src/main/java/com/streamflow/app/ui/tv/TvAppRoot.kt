@@ -3,6 +3,9 @@ package com.streamflow.app.ui.tv
 import androidx.activity.compose.BackHandler
 import android.view.KeyEvent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -61,6 +64,8 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1160,12 +1165,11 @@ private fun TvFloatingSidebar(
                 .width(sidebarWidth)
                 .wrapContentHeight()
                 .clip(sidebarShape)
-                // Apple TV floating matte dark glass drawer — higher opacity when collapsed so
-                // scrolled posters/titles never wash out the navigation icons.
-                .background(if (isOpen) Color(0xFF141418).copy(alpha = 0.96f) else Color(0xFF050507).copy(alpha = 0.80f))
+                // Deep AMOLED black glass drawer — cleaner contrast and zero visual haze on TV panels.
+                .background(if (isOpen) Color(0xFF020204).copy(alpha = 0.96f) else Color(0xFF000000).copy(alpha = 0.88f))
                 .border(
                     width = 1.dp,
-                    color = Color.White.copy(alpha = if (isOpen) 0.14f else 0.12f),
+                    color = Color.White.copy(alpha = if (isOpen) 0.10f else 0.08f),
                     shape = sidebarShape,
                 )
                 .focusProperties { canFocus = false }
@@ -1201,27 +1205,66 @@ private fun TvFloatingSidebar(
                 Spacer(modifier = Modifier.height(4.dp))
             }
 
-            destinations.forEachIndexed { idx, destination ->
-                if (isOpen && destination == StreamFlowDestination.SETTINGS && idx > 0) {
+            val sidebarTransitionsEnabled = LocalScreenTransitionsEnabled.current
+            val itemOffsetsY = remember(destinations.size) { mutableStateListOf<Float>().apply { repeat(destinations.size) { add(Float.NaN) } } }
+            val targetOffsetY = itemOffsetsY.getOrNull(focusedIndex)?.takeIf { !it.isNaN() } ?: 0f
+            val hasMeasuredTarget = !((itemOffsetsY.getOrNull(focusedIndex) ?: Float.NaN).isNaN())
+            val slidingOffsetY by animateFloatAsState(
+                targetValue = targetOffsetY,
+                animationSpec = if (sidebarTransitionsEnabled && isOpen) {
+                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh)
+                } else {
+                    tween(0)
+                },
+                label = "tvSidebarHighlightY",
+            )
+            val useSlidingHighlight = isOpen && hasMeasuredTarget && sidebarTransitionsEnabled
+
+            Box(modifier = Modifier.fillMaxWidth()) {
+                if (useSlidingHighlight) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                            .height(1.dp)
-                            .background(Color.White.copy(alpha = 0.10f)),
+                            .height(40.dp)
+                            .graphicsLayer { translationY = slidingOffsetY }
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFF2F2F7)),
                     )
                 }
-                TvSidebarItem(
-                    label = destination.label,
-                    icon = destination.icon(),
-                    selected = currentRoute == destination.route,
-                    highlighted = isOpen && idx == focusedIndex,
-                    expanded = isOpen,
-                    showBadgeDot = hasUpdateAvailable && destination == StreamFlowDestination.SETTINGS,
-                    onClick = {
-                        if (isOpen) onSelectDestination(destination) else onOpen()
-                    },
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(if (isOpen) 4.dp else 3.dp),
+                ) {
+                    destinations.forEachIndexed { idx, destination ->
+                        if (isOpen && destination == StreamFlowDestination.SETTINGS && idx > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .height(1.dp)
+                                    .background(Color.White.copy(alpha = 0.10f)),
+                            )
+                        }
+                        TvSidebarItem(
+                            label = destination.label,
+                            icon = destination.icon(),
+                            selected = currentRoute == destination.route,
+                            highlighted = isOpen && idx == focusedIndex,
+                            drawOwnHighlight = !useSlidingHighlight,
+                            expanded = isOpen,
+                            showBadgeDot = hasUpdateAvailable && destination == StreamFlowDestination.SETTINGS,
+                            onClick = {
+                                if (isOpen) onSelectDestination(destination) else onOpen()
+                            },
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                val y = coords.positionInParent().y
+                                if (idx < itemOffsetsY.size && (itemOffsetsY[idx].isNaN() || kotlin.math.abs(itemOffsetsY[idx] - y) > 0.5f)) {
+                                    itemOffsetsY[idx] = y
+                                }
+                            },
+                        )
+                    }
+                }
             }
         }
     }
@@ -1236,10 +1279,12 @@ private fun TvSidebarItem(
     expanded: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    drawOwnHighlight: Boolean = true,
     showBadgeDot: Boolean = false,
 ) {
     val containerColor = when {
-        highlighted -> Color(0xFFF2F2F7)
+        highlighted && drawOwnHighlight -> Color(0xFFF2F2F7)
+        highlighted -> Color.Transparent
         selected -> Color.White.copy(alpha = 0.16f)
         else -> Color.Transparent
     }

@@ -156,6 +156,14 @@ fun SourcesHubScreen(
         ?: SourcesCategory.OVERVIEW
     val probeResults = remember { mutableStateMapOf<String, AddonProbeResult>() }
     val probingIds = remember { mutableStateMapOf<String, Boolean>() }
+    var manualRefreshPulse by remember { mutableStateOf(false) }
+    LaunchedEffect(manualRefreshPulse) {
+        if (manualRefreshPulse) {
+            kotlinx.coroutines.delay(950L)
+            manualRefreshPulse = false
+        }
+    }
+    val isHubRefreshing = manualRefreshPulse || probingScrapers.isNotEmpty() || probingIds.values.any { it }
 
     LaunchedEffect(scraperProviders) {
         if (scraperProviders.isNotEmpty()) onProbeScrapers(false)
@@ -277,7 +285,11 @@ fun SourcesHubScreen(
                         UniversalIconButton(
                             icon = Icons.Filled.Refresh,
                             contentDescription = "Refresh all sources",
-                            onClick = onRefreshCatalog,
+                            isSpinning = isHubRefreshing,
+                            onClick = {
+                                manualRefreshPulse = true
+                                onRefreshCatalog()
+                            },
                             modifier = Modifier
                                 .focusRequester(headerRequesters[3])
                                 .onPreviewKeyEvent { ev ->

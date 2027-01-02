@@ -235,6 +235,51 @@ class SourceResolverTest {
     }
 
     @Test
+    fun keepsDuplicateUrlSeparateWhenRefererOrOriginConflicts() = runTest {
+        val url = "https://cdn.example.com/shared.m3u8"
+        val vidRock = object : StreamCandidateProvider {
+            override val providerId = "vidrock"
+            override val displayName = "VidRock"
+            override suspend fun fetchCandidates() = listOf(
+                ResolvedStreamCandidate(
+                    id = "vr1",
+                    sourceId = "vidrock",
+                    sourceName = "VidRock",
+                    title = "VidRock HLS",
+                    url = url,
+                    formatLabel = "HLS",
+                    priorityScore = 80,
+                    refererUrl = "https://vidrock.net/",
+                    originUrl = "https://vidrock.net",
+                ),
+            )
+        }
+        val moveNerds = object : StreamCandidateProvider {
+            override val providerId = "movenerds"
+            override val displayName = "MoveNerds"
+            override suspend fun fetchCandidates() = listOf(
+                ResolvedStreamCandidate(
+                    id = "mn1",
+                    sourceId = "movenerds",
+                    sourceName = "MoveNerds",
+                    title = "MoveNerds HLS",
+                    url = url,
+                    formatLabel = "HLS",
+                    priorityScore = 70,
+                    refererUrl = "https://movenerds.space/",
+                    originUrl = "https://movenerds.space",
+                ),
+            )
+        }
+
+        val updates = SourceResolver(maxConcurrency = 2).resolve(listOf(vidRock, moveNerds)).toList()
+        val candidates = updates.last().candidates
+        assertEquals(2, candidates.size)
+        assertEquals("https://vidrock.net/", candidates.first { it.sourceId == "vidrock" }.refererUrl)
+        assertEquals("https://movenerds.space/", candidates.first { it.sourceId == "movenerds" }.refererUrl)
+    }
+
+    @Test
     fun skippedLastResortDoesNotLeakHalfOpenReservation() = runTest {
         var now = 1_000L
         val tracker = ProviderHealthTracker(failureThreshold = 1, cooldownMs = 60_000L, clock = { now })

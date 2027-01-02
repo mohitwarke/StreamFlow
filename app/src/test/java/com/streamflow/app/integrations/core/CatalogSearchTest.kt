@@ -115,4 +115,22 @@ class CatalogSearchTest {
         assertTrue(CatalogSearch.matches("anime movies", animeMovie))
         assertFalse(CatalogSearch.matches("anime movies", animeSeries))
     }
+
+    @Test
+    fun fuzzyMatchesRecoverMisspelledMovieAndSeriesTitles() {
+        val catalog = listOf(
+            content("Interstellar"),
+            content("Breaking Bad", contentType = ContentType.SERIES),
+            content("Avengers: Doomsday"),
+            content("Spider-Man: No Way Home"),
+            content("Dune: Part Two"),
+        )
+
+        assertEquals("Interstellar", CatalogSearch.fuzzyMatches("interstelar", catalog).firstOrNull()?.title)
+        assertEquals("Breaking Bad", CatalogSearch.fuzzyMatches("brakng bad", catalog).firstOrNull()?.title)
+        assertEquals("Avengers: Doomsday", CatalogSearch.fuzzyMatches("avngers", catalog).firstOrNull()?.title)
+        assertEquals("Spider-Man: No Way Home", CatalogSearch.fuzzyMatches("spderman", catalog).firstOrNull()?.title)
+        assertTrue(CatalogSearch.fuzzyMatches("zzzzqqqqxxxx", catalog).isEmpty())
+        assertTrue(CatalogSearch.fuzzyMatches("a", catalog).isEmpty())
+    }
 }

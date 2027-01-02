@@ -1,16 +1,20 @@
 package com.streamflow.app.ui.discover
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,7 +30,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -41,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -55,6 +60,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -79,6 +85,10 @@ import com.streamflow.app.ui.components.AppleTvEaseOut
 import com.streamflow.app.ui.components.OfflineStatusBanner
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
+import com.streamflow.app.ui.components.calculateMobileDetailsHeroHeightDp
+import com.streamflow.app.ui.components.heroStretchHeight
+import com.streamflow.app.ui.components.heroStretchZoom
+import com.streamflow.app.ui.components.rememberHeroStretchState
 import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
@@ -98,7 +108,7 @@ private val DetailsHorizontalScrim = Brush.horizontalGradient(
     ),
 )
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun NativeContentDetailsScreen(
     content: StreamContent,
@@ -322,12 +332,32 @@ fun NativeContentDetailsScreen(
         isLoadingRelated = false
     }
 
-    val heroImageUrl = effectiveContent.backdropUrl ?: effectiveContent.posterUrl
+    val heroImageUrl = if (isTv) {
+        effectiveContent.backdropUrl ?: effectiveContent.posterUrl
+    } else {
+        effectiveContent.posterUrl ?: effectiveContent.backdropUrl
+    }
     val configuration = LocalConfiguration.current
     val heroDensity = LocalDensity.current
-    // Cap decoded Details backdrop to 1280x720 (saves ~4.5 MB/title vs 1080p on 32 MB TV Coil cache).
-    val heroWidthPx = with(heroDensity) { configuration.screenWidthDp.dp.roundToPx() }.coerceIn(640, 1280)
-    val heroHeightPx = with(heroDensity) { configuration.screenHeightDp.dp.roundToPx() }.coerceIn(360, 720)
+    val mobileHeroHeight = remember(configuration.screenWidthDp, configuration.screenHeightDp) {
+        calculateMobileDetailsHeroHeightDp(configuration.screenWidthDp, configuration.screenHeightDp).dp
+    }
+    val mobileHeroHeightPx = with(heroDensity) { mobileHeroHeight.toPx() }
+    val heroStretchState = rememberHeroStretchState(
+        listState = listState,
+        enabled = !isTv && transitionsEnabled,
+    )
+    // Cap decoded Details artwork (saves memory on 32 MB TV Coil cache while keeping mobile poster crisp).
+    val heroWidthPx = if (isTv) {
+        with(heroDensity) { configuration.screenWidthDp.dp.roundToPx() }.coerceIn(640, 1280)
+    } else {
+        with(heroDensity) { configuration.screenWidthDp.dp.roundToPx() }.coerceIn(540, 1080)
+    }
+    val heroHeightPx = if (isTv) {
+        with(heroDensity) { configuration.screenHeightDp.dp.roundToPx() }.coerceIn(360, 720)
+    } else {
+        with(heroDensity) { mobileHeroHeight.roundToPx() }.coerceIn(720, 1440)
+    }
     // Larger "You May Also Like" posters inside the Details content menu: 5 columns on TV
     // (~165 dp cards) and 2 on phones (~159 dp cards) instead of the old 6/3 grid.
     val relatedCols = if (isTv) 5 else 2
@@ -380,10 +410,23 @@ fun NativeContentDetailsScreen(
         }
     }
 
-    LaunchedEffect(
+    // Key source resolution on canonical identity (preferring TMDB ID over IMDb ID) so richDetails
+    // filling in imdbId after initial load does NOT restart the collector or wipe found sources.
+    val resolutionIdentity = remember(
         effectiveContent.id,
-        effectiveContent.imdbId,
+        effectiveContent.streamUrl,
         effectiveContent.tmdbId,
+        effectiveContent.imdbId,
+    ) {
+        when {
+            !effectiveContent.streamUrl.isNullOrBlank() -> "direct:${effectiveContent.id}"
+            effectiveContent.tmdbId != null && effectiveContent.tmdbId > 0 -> "tmdb:${effectiveContent.tmdbId}"
+            !effectiveContent.imdbId.isNullOrBlank() -> "imdb:${effectiveContent.imdbId.trim().lowercase()}"
+            else -> "content:${effectiveContent.id}"
+        }
+    }
+    LaunchedEffect(
+        resolutionIdentity,
         selectedSeason,
         selectedEpisode,
         resolveNonce,
@@ -526,36 +569,32 @@ fun NativeContentDetailsScreen(
         hasMultiAudio = topCandidate?.hasMultiAudio == true,
         compact = false,
     )
-    // Compact phone variant keeps the same single-row actions as TV without dropping the episode cue
-    // or the discovered quality badge; secondary text is shortened first.
-    val compactPrimaryPlayButton = buildPlayButtonContent(
-        isSeriesLike = isSeriesLike,
-        season = selectedSeason,
-        episode = selectedEpisode,
-        isPendingPlay = isPendingPlay,
-        isPreparingPlayback = isPreparingPlayback,
-        waitCapReached = waitCapReached,
-        candidateCount = streamUpdate.candidates.size,
-        completedSources = streamUpdate.completedSources,
-        totalSources = streamUpdate.totalSources,
-        qualityLabel = bestKnownQuality,
-        hasMultiAudio = topCandidate?.hasMultiAudio == true,
-        compact = true,
-    )
 
     val detailsBringIntoViewSpec = if (isTv) TvDetailsBringIntoViewSpec else LocalBringIntoViewSpec.current
+    val scrollOffsetPx = {
+        if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset else mobileHeroHeightPx.toInt()
+    }
+    val headerCollapseAlpha by remember(isTv, mobileHeroHeightPx) {
+        derivedStateOf {
+            if (isTv) 0f
+            else ((scrollOffsetPx() - mobileHeroHeightPx * 0.45f) / (mobileHeroHeightPx * 0.25f)).coerceIn(0f, 1f)
+        }
+    }
     Box(modifier = modifier.fillMaxSize()) {
     CompositionLocalProvider(LocalBringIntoViewSpec provides detailsBringIntoViewSpec) {
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
+            .then(if (!isTv) Modifier.nestedScroll(heroStretchState.nestedScrollConnection) else Modifier)
             .background(StreamFlowColors.Background),
         contentPadding = PaddingValues(bottom = if (isTv) 48.dp else 32.dp),
     ) {
         item(key = "details-hero", contentType = "details-hero") {
-        // Edge-to-edge cinematic backdrop sized so the full poster + title + meta + synopsis +
-        // Play row fit inside the 540.dp TV viewport without cutting the poster in half.
+        // Edge-to-edge cinematic hero:
+        // - TV stays compact so backdrop + title + synopsis + Play row fit inside 540.dp.
+        // - Mobile highlights ~72% portrait poster with 0.5x parallax scroll & pull-down stretch
+        //   (parallax portrait poster), pushing "You May Also Like" cleanly below the fold.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -569,7 +608,13 @@ fun NativeContentDetailsScreen(
                     scaleY = scale
                     transformOrigin = TransformOrigin(0.5f, 0f)
                 }
-                .heightIn(min = if (isTv) 380.dp else 300.dp)
+                .then(
+                    if (isTv) {
+                        Modifier.heightIn(min = 380.dp)
+                    } else {
+                        Modifier.heroStretchHeight(mobileHeroHeight) { heroStretchState.stretchPx }.clipToBounds()
+                    },
+                )
                 .background(StreamFlowColors.SurfaceVariant),
         ) {
             if (heroImageRequest != null) {
@@ -578,7 +623,22 @@ fun NativeContentDetailsScreen(
                     contentDescription = effectiveContent.title,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
-                    modifier = Modifier.matchParentSize(),
+                    modifier = Modifier
+                        .matchParentSize()
+                        .then(
+                            if (isTv) {
+                                Modifier
+                            } else {
+                                Modifier
+                                    .heroStretchZoom { heroStretchState.stretchPx }
+                                    .graphicsLayer {
+                                        clip = true
+                                        translationY = scrollOffsetPx() * 0.5f
+                                        scaleX = 1.04f
+                                        scaleY = 1.04f
+                                    }
+                            },
+                        ),
                 )
             } else {
                 Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
@@ -636,6 +696,7 @@ fun NativeContentDetailsScreen(
                         top = if (isTv) 84.dp else 72.dp,
                         bottom = if (isTv) 20.dp else 18.dp,
                     ),
+                horizontalAlignment = Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 7.dp),
             ) {
                 val typeLabel = effectiveContent.contentType.label.uppercase()
@@ -674,22 +735,50 @@ fun NativeContentDetailsScreen(
                     )
                 }
 
-                // Clamp synopsis on TV to 3 lines so full backdrop + Play row always fit cleanly on 540.dp;
-                // full synopsis remains readable inside the Info dialog.
+                // Compact synopsis left-aligned in StreamFlow's signature hero position;
+                // tapping/clicking expands or collapses smoothly in place.
                 val summaryText = effectiveContent.description?.trim().orEmpty()
                 if (summaryText.isNotEmpty()) {
-                    Text(
-                        text = summaryText,
-                        color = Color.White.copy(alpha = 0.90f),
-                        fontSize = if (isTv) 14.sp else 13.sp,
-                        lineHeight = if (isTv) 19.sp else 19.sp,
-                        fontWeight = FontWeight.Normal,
-                        maxLines = if (isTv) 3 else Int.MAX_VALUE,
-                        overflow = TextOverflow.Ellipsis,
+                    var isSynopsisExpanded by remember(content.id) { mutableStateOf(false) }
+                    var hasSynopsisOverflow by remember(content.id, summaryText) { mutableStateOf(false) }
+                    val collapsedLines = if (isTv) 3 else 2
+                    Column(
                         modifier = Modifier
                             .widthIn(max = if (isTv) 740.dp else 520.dp)
+                            .animateContentSize(
+                                animationSpec = if (transitionsEnabled) {
+                                    tween(durationMillis = 200, easing = AppleTvEaseOut)
+                                } else {
+                                    tween(durationMillis = 0)
+                                },
+                            )
+                            .clickable(enabled = hasSynopsisOverflow || isSynopsisExpanded) {
+                                isSynopsisExpanded = !isSynopsisExpanded
+                            }
                             .padding(vertical = if (isTv) 2.dp else 1.dp),
-                    )
+                    ) {
+                        Text(
+                            text = summaryText,
+                            color = Color.White.copy(alpha = 0.90f),
+                            fontSize = if (isTv) 14.sp else 13.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.Normal,
+                            maxLines = if (isSynopsisExpanded) Int.MAX_VALUE else collapsedLines,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { layout ->
+                                if (!isSynopsisExpanded) hasSynopsisOverflow = layout.hasVisualOverflow
+                            },
+                        )
+                        if (hasSynopsisOverflow || isSynopsisExpanded) {
+                            Text(
+                                text = if (isSynopsisExpanded) "Show less" else "More",
+                                color = Color.White.copy(alpha = 0.62f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
                 }
 
                 val sourcesLabel = if (!streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty()) {
@@ -756,27 +845,26 @@ fun NativeContentDetailsScreen(
                         )
                     }
                 } else {
-                    // Same single-row layout as TV, compacted to fit 360 dp phones. A horizontal
-                    // scroll safety net keeps every action reachable during long pending labels.
-                    val mobileActionScrollState = rememberScrollState()
-                    Row(
+                    // StreamFlow's original left-aligned hero button row with slightly larger Play (46.dp)
+                    // than Sources (40.dp) and crisp 40.dp icon circles; FlowRow prevents clipping on 360.dp phones.
+                    FlowRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(mobileActionScrollState)
-                            .padding(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         UniversalActionButton(
-                            label = compactPrimaryPlayButton.label,
-                            badge = compactPrimaryPlayButton.qualityBadge,
-                            status = compactPrimaryPlayButton.status,
+                            label = primaryPlayButton.label,
+                            badge = primaryPlayButton.qualityBadge,
+                            status = primaryPlayButton.status,
                             icon = Icons.Filled.PlayArrow,
                             isPrimary = true,
-                            isLoading = compactPrimaryPlayButton.showSpinner,
-                            compact = true,
+                            isLoading = primaryPlayButton.showSpinner,
                             onClick = primaryPlayAction,
-                            modifier = Modifier.focusRequester(primaryFocusRequester),
+                            modifier = Modifier
+                                .heightIn(min = 46.dp)
+                                .focusRequester(primaryFocusRequester),
                         )
                         UniversalActionButton(
                             label = sourcesLabel,
@@ -787,30 +875,32 @@ fun NativeContentDetailsScreen(
                                 hasOpenedSourcesDrawer = true
                                 isSourcesDrawerOpen = true
                             },
-                            modifier = Modifier.focusRequester(sourcesButtonFocusRequester),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .focusRequester(sourcesButtonFocusRequester),
                         )
                         UniversalIconButton(
                             icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                             contentDescription = if (isInWatchlist) "Saved to Watchlist" else "Add to Watchlist",
                             popKey = isInWatchlist,
-                            size = 36.dp,
-                            iconSize = 16.dp,
+                            size = 40.dp,
+                            iconSize = 18.dp,
                             onClick = onToggleWatchlist,
                         )
                         if (effectiveContent.tmdbId != null) {
                             UniversalIconButton(
                                 icon = Icons.Filled.SmartDisplay,
                                 contentDescription = "Watch Trailer",
-                                size = 36.dp,
-                                iconSize = 16.dp,
+                                size = 40.dp,
+                                iconSize = 18.dp,
                                 onClick = onWatchTrailer,
                             )
                         }
                         UniversalIconButton(
                             icon = Icons.Filled.Info,
                             contentDescription = "Info",
-                            size = 36.dp,
-                            iconSize = 16.dp,
+                            size = 40.dp,
+                            iconSize = 18.dp,
                             onClick = {
                                 hasOpenedInfoDialog = true
                                 isInfoDialogOpen = true
@@ -857,6 +947,7 @@ fun NativeContentDetailsScreen(
                         selectedSeason = selectedSeason,
                         selectedEpisode = selectedEpisode,
                         loadingEpisode = pendingAutoPlayEpisode ?: if (isPreparingPlayback) selectedEpisode else null,
+                        isLoadingSeasons = !detailsLoaded && isOnline,
                         focusRequesterForEpisode = { epNum ->
                             episodeFocusRequesters.getOrPut(epNum) { FocusRequester() }
                         },
@@ -957,6 +1048,38 @@ fun NativeContentDetailsScreen(
             }
         }
     }
+    }
+
+    if (!isTv && headerCollapseAlpha > 0.01f) {
+        // Sticky floating top bar fades in smoothly once the mobile hero scrolls past midpoint.
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .graphicsLayer { alpha = headerCollapseAlpha }
+                .background(StreamFlowColors.Background.copy(alpha = 0.92f))
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            UniversalIconButton(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                onClick = onBack,
+                size = 38.dp,
+                iconSize = 18.dp,
+            )
+            Text(
+                text = effectiveContent.title,
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 
     if (isInfoDialogOpen) {

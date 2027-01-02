@@ -69,8 +69,8 @@ android {
         applicationId = "com.streamflow.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 49
-        versionName = "0.17.4"
+        versionCode = 50
+        versionName = "0.17.5"
 
         buildConfigField("String", "TMDB_API_KEY", "\"$tmdbApiKey\"")
 
@@ -126,6 +126,12 @@ kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
     }
+}
+
+composeCompiler {
+    // Treat immutable Kotlin collection interfaces as stable so Compose skips unchanged
+    // poster rows, episode carousels, and stream lists on both TV and mobile.
+    stabilityConfigurationFiles.add(project.layout.projectDirectory.file("compose_stability_config.conf"))
 }
 
 dependencies {

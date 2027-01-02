@@ -4,18 +4,25 @@ import android.webkit.CookieManager
 import android.webkit.WebStorage
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
@@ -31,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,7 +50,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -70,6 +84,7 @@ import com.streamflow.app.playback.canonicalProgressKey
 import com.streamflow.app.player.NativeVideoPlayerScreen
 import com.streamflow.app.ui.components.AppUpdateDialog
 import com.streamflow.app.ui.components.AppUpdateEffects
+import com.streamflow.app.ui.components.JellyTabBarMotion
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
@@ -870,10 +885,38 @@ private fun MobileFloatingTabBar(
 ) {
     val destinations = StreamFlowDestination.mobileTabItems
     val barShape = RoundedCornerShape(30.dp)
+    val selectedIndex = destinations.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
+    val haptics = LocalHapticFeedback.current
+    val transitionsEnabled = LocalScreenTransitionsEnabled.current
+    val jelly = remember(destinations.size) { JellyTabBarMotion(selectedIndex, destinations.size) }
+    val latestOnSelect by androidx.compose.runtime.rememberUpdatedState(onSelect)
+    val latestSelectedIndex by androidx.compose.runtime.rememberUpdatedState(selectedIndex)
 
-    Row(
+    LaunchedEffect(selectedIndex, transitionsEnabled) {
+        jelly.selectTab(selectedIndex, animate = transitionsEnabled)
+    }
+    LaunchedEffect(jelly.isRunning) {
+        if (!jelly.isRunning) return@LaunchedEffect
+        var lastNanos = 0L
+        while (jelly.isRunning) {
+            withFrameNanos { nanos ->
+                val dt = if (lastNanos == 0L) 1.0 / 60.0 else (nanos - lastNanos) / 1_000_000_000.0
+                lastNanos = nanos
+                jelly.advance(dt)
+            }
+        }
+    }
+
+    val frame = jelly.frame
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = frame.trackScale
+                scaleY = frame.trackScale
+                translationY = frame.trackOffsetY
+            }
             .clip(barShape)
             .background(
                 Brush.verticalGradient(
@@ -883,19 +926,88 @@ private fun MobileFloatingTabBar(
                     ),
                 ),
             )
-            .border(1.dp, Color.White.copy(alpha = 0.12f), barShape)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .border(1.dp, Color.White.copy(alpha = 0.14f), barShape)
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .onSizeChanged { size ->
+                jelly.updateLayout(size.width.toFloat(), size.height.toFloat(), destinations.size)
+            }
+            .pointerInput(destinations, transitionsEnabled) {
+                var lastHovered = -1
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    lastHovered = -1
+                    jelly.beginDrag(down.position.x, down.position.y)
+                    var cancelled = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        val hovered = jelly.dragTo(change.position.x, change.position.y)
+                        if (hovered != lastHovered) {
+                            if (lastHovered != -1) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            lastHovered = hovered
+                        }
+                        if (change.isConsumed) {
+                            cancelled = true
+                            break
+                        }
+                    }
+                    if (cancelled) {
+                        jelly.cancelDrag(latestSelectedIndex)
+                    } else {
+                        val chosen = jelly.finishDrag(latestSelectedIndex)
+                        if (chosen in destinations.indices) {
+                            val target = destinations[chosen]
+                            if (chosen != latestSelectedIndex) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            latestOnSelect(target)
+                        }
+                    }
+                }
+            },
     ) {
-        destinations.forEach { destination ->
-            MobileTabBarItem(
-                destination = destination,
-                selected = currentRoute == destination.route,
-                showBadgeDot = hasUpdateAvailable && destination == StreamFlowDestination.SETTINGS,
-                onClick = { onSelect(destination) },
-                modifier = Modifier.weight(1f),
+        val count = destinations.size.coerceAtLeast(1)
+        val gap = 2.dp
+        val pillWidth = ((maxWidth - gap * (count - 1)) / count).coerceAtLeast(0.dp)
+        // Physics-driven elastic Jelly pill behind the active tab (GPU-only graphicsLayer).
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(pillWidth)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        val stepPx = (pillWidth + gap).toPx()
+                        translationX = stepPx * frame.position
+                        scaleX = frame.pillScaleX
+                        scaleY = frame.pillScaleY
+                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                    }
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color.White.copy(alpha = 0.18f))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp)),
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                destinations.forEachIndexed { idx, destination ->
+                    MobileTabBarItem(
+                        destination = destination,
+                        selected = currentRoute == destination.route,
+                        iconScale = if (idx == selectedIndex) frame.activeIconScale else 1f,
+                        showBadgeDot = hasUpdateAvailable && destination == StreamFlowDestination.SETTINGS,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
     }
 }
@@ -904,30 +1016,30 @@ private fun MobileFloatingTabBar(
 private fun MobileTabBarItem(
     destination: StreamFlowDestination,
     selected: Boolean,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    iconScale: Float = 1f,
     showBadgeDot: Boolean = false,
 ) {
-    val bgColor by animateColorAsState(
-        targetValue = if (selected) Color.White.copy(alpha = 0.15f) else Color.Transparent,
-        animationSpec = tween(190),
-        label = "mobileTabBg",
-    )
     val contentColor by animateColorAsState(
         targetValue = if (selected) Color.White else Color.White.copy(alpha = 0.52f),
-        animationSpec = tween(190),
+        animationSpec = tween(150),
         label = "mobileTabContent",
     )
     Column(
         modifier = modifier
-            .tvClickable(onClick = onClick, pressedScale = 0.94f)
             .clip(RoundedCornerShape(24.dp))
-            .background(bgColor)
             .padding(vertical = 7.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Box(modifier = Modifier.size(22.dp)) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                },
+        ) {
             Icon(
                 imageVector = destination.icon(),
                 contentDescription = destination.label,

@@ -253,8 +253,9 @@ class SourceResolver(
         suspend fun publish(results: List<ResolvedStreamCandidate>?, advanceBy: Int) {
             val snapshot = mutex.withLock {
                 results?.forEach { incoming ->
-                    val existing = collected[incoming.url]
-                    collected[incoming.url] = if (existing == null) {
+                    val key = candidateMergeKey(incoming, collected)
+                    val existing = collected[key]
+                    collected[key] = if (existing == null) {
                         incoming
                     } else {
                         mergeCandidates(existing, incoming)
@@ -353,6 +354,61 @@ class SourceResolver(
         }
     }
 
+    private fun candidateMergeKey(
+        incoming: ResolvedStreamCandidate,
+        collected: Map<String, ResolvedStreamCandidate>,
+    ): String {
+        val url = incoming.url.trim()
+        val existingExact = collected[url]
+        if (existingExact != null && headersCompatible(existingExact, incoming)) return url
+        val scope = headerScopeKey(incoming)
+        val scopedKey = if (scope.isEmpty()) url else "$url|$scope"
+        if (collected.containsKey(scopedKey)) return scopedKey
+        // Merge into an existing entry with identical URL if one side lacks Origin/Referer headers
+        // (preserves header enrichment without letting conflicting providers overwrite each other).
+        val compatibleKey = collected.entries.firstOrNull { (k, existing) ->
+            (k == url || k.startsWith("$url|")) && headersCompatible(existing, incoming)
+        }?.key
+        return compatibleKey ?: scopedKey
+    }
+
+    private fun headersCompatible(
+        a: ResolvedStreamCandidate,
+        b: ResolvedStreamCandidate,
+    ): Boolean {
+        val refA = normalizedOriginOrHost(effectiveHeader(a.refererUrl, a.extraHeaders, "Referer"))
+        val refB = normalizedOriginOrHost(effectiveHeader(b.refererUrl, b.extraHeaders, "Referer"))
+        if (refA != null && refB != null && refA != refB) return false
+        val origA = normalizedOriginOrHost(effectiveHeader(a.originUrl, a.extraHeaders, "Origin"))
+        val origB = normalizedOriginOrHost(effectiveHeader(b.originUrl, b.extraHeaders, "Origin"))
+        if (origA != null && origB != null && origA != origB) return false
+        return true
+    }
+
+    private fun headerScopeKey(candidate: ResolvedStreamCandidate): String {
+        val ref = normalizedOriginOrHost(effectiveHeader(candidate.refererUrl, candidate.extraHeaders, "Referer")).orEmpty()
+        val orig = normalizedOriginOrHost(effectiveHeader(candidate.originUrl, candidate.extraHeaders, "Origin")).orEmpty()
+        return if (ref.isEmpty() && orig.isEmpty()) "" else "ref=$ref|orig=$orig"
+    }
+
+    private fun effectiveHeader(
+        explicit: String?,
+        extraHeaders: Map<String, String>,
+        name: String,
+    ): String? = explicit?.trim()?.takeIf { it.isNotEmpty() }
+        ?: extraHeaders.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }
+            ?.value?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun normalizedOriginOrHost(raw: String?): String? {
+        val cleaned = raw?.trim()?.trimEnd('/')?.lowercase().orEmpty()
+        if (cleaned.isEmpty()) return null
+        return runCatching {
+            val uri = java.net.URI(cleaned)
+            val host = uri.host?.lowercase()
+            if (!host.isNullOrBlank()) host else cleaned
+        }.getOrDefault(cleaned)
+    }
+
     private fun mergeCandidates(
         existing: ResolvedStreamCandidate,
         incoming: ResolvedStreamCandidate,
@@ -394,6 +450,6 @@ class SourceResolver(
         const val MAX_RETRIES_AT_ONCE = 2
         const val RETRY_LIMIT_MS = 10_000L
         const val DEFAULT_PROVIDER_STAGGER_MS = 30L
-        private const val MAX_RESULTS = 40
+        private const val MAX_RESULTS = 50
     }
 }

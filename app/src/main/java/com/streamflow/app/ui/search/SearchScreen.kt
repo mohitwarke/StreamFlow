@@ -192,8 +192,11 @@ fun SearchScreen(
 
     val results = remember(query, catalog, remoteResults, selectedFilter, isTv) {
         val q = query.trim()
-        val base = if (q.isEmpty()) {
-            catalog
+        val base: List<StreamContent>
+        val usedFuzzy: Boolean
+        if (q.isEmpty()) {
+            usedFuzzy = false
+            base = catalog
                 .asSequence()
                 .filter {
                     !it.posterUrl.isNullOrBlank() &&
@@ -209,7 +212,21 @@ fun SearchScreen(
             } else {
                 remoteResults.filter { CatalogSearch.matches(q, it) }
             }
-            (remote + local).distinctBy { TmdbCatalogClient.stableContentKey(it) }
+            val exact = (remote + local).distinctBy { TmdbCatalogClient.stableContentKey(it) }
+            if (exact.isNotEmpty() || CatalogSearch.queryIntent(q) != CatalogSearch.QueryIntent.GENERIC) {
+                usedFuzzy = false
+                base = exact
+            } else {
+                // When TMDB/exact matching misses (e.g. a misspelled title), surface closest matches
+                // from the catalog instead of showing a dead "No results" screen.
+                val fuzzy = CatalogSearch.fuzzyMatches(
+                    rawQuery = q,
+                    items = catalog.distinctBy { TmdbCatalogClient.stableContentKey(it) },
+                    limit = if (isTv) 18 else 15,
+                )
+                usedFuzzy = fuzzy.isNotEmpty()
+                base = fuzzy
+            }
         }
         val filtered = when (selectedFilter) {
             SearchTypeFilter.ALL -> base
@@ -218,10 +235,12 @@ fun SearchScreen(
                 it.contentType == ContentType.SERIES || it.contentType == ContentType.EPISODE
             }
         }
-        if (q.isEmpty()) filtered.take(if (isTv) 24 else 18) else filtered
+        val finalList = if (q.isEmpty()) filtered.take(if (isTv) 24 else 18) else filtered
+        finalList to usedFuzzy
     }
+    val (displayResults, showingFuzzyFallback) = results
 
-    val rows = remember(results, cols) { results.chunked(cols) }
+    val rows = remember(displayResults, cols) { displayResults.chunked(cols) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -380,10 +399,10 @@ fun SearchScreen(
             }
         }
 
-        if (query.trim().length >= 2 && results.isNotEmpty()) {
+        if (query.trim().length >= 2 && displayResults.isNotEmpty()) {
             item(key = "search-live-suggestions") {
                 SearchSuggestionsPanel(
-                    suggestions = results.take(5),
+                    suggestions = displayResults.take(5),
                     onSelectSuggestion = { item ->
                         onSaveSearchQuery(query.ifBlank { item.title })
                         onSelectContent(item)
@@ -562,7 +581,11 @@ fun SearchScreen(
 
         item(key = "search-results-label") {
             Text(
-                text = if (query.isBlank()) "Trending & Popular" else "Results (${results.size})",
+                text = when {
+                    query.isBlank() -> "Trending & Popular"
+                    showingFuzzyFallback -> "Closest matches (${displayResults.size})"
+                    else -> "Results (${displayResults.size})"
+                },
                 style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
             )
         }

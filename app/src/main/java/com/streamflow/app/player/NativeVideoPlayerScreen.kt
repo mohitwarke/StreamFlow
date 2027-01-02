@@ -426,7 +426,7 @@ fun NativeVideoPlayerScreen(
                 val next = candidates[nextIdx]
                 val currentPos = progress.positionMs
                 if (currentPos > 0L) resumePositionOverrideMs = currentPos
-                hudEvent = PlayerHudEvent.Message("Switching server: ${next.sourceName} (${nextIdx + 1}/${candidates.size})…")
+                hudEvent = PlayerHudEvent.Message("Switching server: ${next.displaySourceName} (${nextIdx + 1}/${candidates.size})…")
                 activeCandidateIndex = nextIdx
             } else if (
                 PlayerFallbackPolicy.shouldFallbackOnError(
@@ -603,7 +603,7 @@ fun NativeVideoPlayerScreen(
         if (nextIdx !in candidates.indices || nextIdx == activeCandidateIndex) return
         resumePositionOverrideMs = progress.positionMs.coerceAtLeast(0L)
         failedCandidateUrls.remove(candidates[nextIdx].url)
-        hudEvent = PlayerHudEvent.Message("Switching to ${candidates[nextIdx].sourceName}…")
+        hudEvent = PlayerHudEvent.Message("Switching to ${candidates[nextIdx].displaySourceName}…")
         activeCandidateIndex = nextIdx
         interactionNonce++
     }
@@ -856,7 +856,7 @@ fun NativeVideoPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 activeCandidate?.let {
-                                    PlayerHudBadge(text = it.sourceName, accent = true)
+                                    PlayerHudBadge(text = it.displaySourceName, accent = true)
                                 }
                                 PlayerHudBadge(text = selectedQualityLabel)
                                 if (playbackState.audioTracks.size > 1) {

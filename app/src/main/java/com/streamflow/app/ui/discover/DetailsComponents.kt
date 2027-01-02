@@ -373,6 +373,7 @@ internal fun EpisodesSection(
     selectedSeason: Int,
     selectedEpisode: Int,
     loadingEpisode: Int?,
+    isLoadingSeasons: Boolean = false,
     focusRequesterForEpisode: (Int) -> FocusRequester,
     onSelectSeason: (Int) -> Unit,
     onSelectEpisodeAndPlay: (Int) -> Unit,
@@ -445,8 +446,37 @@ internal fun EpisodesSection(
                     )
                 }
             }
+        } else if (isLoadingSeasons) {
+            // Show season/episode skeletons instead of flashing the old offline S-/E- stepper on open.
+            val skeletonStyle = rememberSkeletonStyle()
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+            ) {
+                repeat(2) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 86.dp, height = 34.dp)
+                            .clip(SeasonTabShape)
+                            .skeletonFill(style = skeletonStyle, cornerRadius = 17.dp),
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            ) {
+                repeat(3) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 236.dp, height = 133.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .skeletonFill(style = skeletonStyle, cornerRadius = 12.dp),
+                    )
+                }
+            }
         } else {
-            // Simple fallback selector when offline / no TMDB season list
+            // Simple fallback selector only when loaded offline / no TMDB season list exists.
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -835,6 +865,7 @@ private fun SourcesSection(
                     UniversalIconButton(
                         icon = Icons.Filled.Refresh,
                         contentDescription = "Refresh streams",
+                        isSpinning = streamUpdate.isSearching,
                         onClick = onRefreshStreams,
                     )
                     if (onOpenSourcesHub != null) {

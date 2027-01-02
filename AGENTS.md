@@ -115,7 +115,9 @@ StreamFlow/
 
 ## Current Phase & Handoff (New Machine / Next Session)
 
-- **Latest released (`v0.17.4`, `versionCode = 49`)**:
+- **Latest released (`v0.17.5`, `versionCode = 50`)**:
+  - Includes all items previously listed in the post-`v0.17.4` working tree plus `SourceResolver` header-safe URL merging & canonical Details resolution identity, `HeroParallax` mobile parallax/stretch hero, `JellyTabBarMotion` draggable floating bottom tab bar (single `pointerInput`), pure AMOLED black `TvFloatingSidebar` with critically damped sliding highlight, `LoadingMotion` circular icon↔spinner morph + full-turn `rememberRefreshSpinAngle`, `compose_stability_config.conf`, episode loading skeletons, tap-to-expand synopsis, refined Discover `AppleTvGenreCard`, and typo-tolerant fuzzy search (`CatalogSearch.fuzzyMatches`).
+- **Previous (`v0.17.4`, `versionCode = 49`)**:
   - Includes all working-tree items below (multi-audio/AudioTrackLabels fixes, back-navigation focus restore fix, stable `tvFocusEffect`, Hero optimization for mobile & TV, Details framing + lazy Related rows, Native Video Player vector HUD + compact single-screen layout + `Better Server` direct jump + `Next Ep` for series, smart resume playback via `parseNativeProgressKey`, native-capable pre-flight verification + live failover fix, error popup D-pad trap fix, and Charcoal cold-start fix).
 - **Post-v0.17.4 working tree (unreleased, on top of `v0.17.4`)**:
   - **Source-provider audit hardening (2027-01-01)** (`HlsProbe.kt`, `HubSupport.kt`, `ScraperConcurrency.kt`, `ScraperHttp.kt`, `SourceHealthProbe.kt`, `HdHubScraper.kt`, `MovieBoxScraper.kt`, `VegaMoviesScraper.kt`, `AnimeSaltScraper.kt`, `PurStreamScraper.kt`, `FourMoviesScraper.kt`, `LmScriptScraper.kt`, `DesiFlixScraper.kt`, `Addon111477Scraper.kt`, `MoveNerdsScraper.kt`, `PunkflixScraper.kt`, `VidRockScraper.kt`):

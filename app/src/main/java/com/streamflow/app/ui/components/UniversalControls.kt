@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -156,18 +155,14 @@ fun UniversalActionButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp),
     ) {
-        if (isLoading) {
-            CircularProgressIndicator(
-                color = contentColor,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(if (compact) 14.dp else 18.dp),
-            )
-        } else if (icon != null) {
-            Icon(
-                imageVector = icon,
+        if (isLoading || icon != null) {
+            LoadingActionGlyph(
+                isLoading = isLoading,
+                icon = icon,
                 contentDescription = label,
                 tint = contentColor,
-                modifier = Modifier.size(if (compact) 16.dp else 20.dp),
+                iconSize = if (compact) 16.dp else 20.dp,
+                spinnerSize = if (compact) 14.dp else 18.dp,
             )
         }
         if (isExpanded) {
@@ -230,6 +225,8 @@ fun UniversalIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isPrimary: Boolean = false,
+    isLoading: Boolean = false,
+    isSpinning: Boolean = false,
     size: Dp = 44.dp,
     iconSize: Dp = 21.dp,
     popKey: Any? = null,
@@ -301,17 +298,30 @@ fun UniversalIconButton(
             .border(1.dp, borderColor, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = contentColor,
-            modifier = Modifier
-                .size(iconSize)
-                .graphicsLayer {
-                    scaleX = iconPop.value
-                    scaleY = iconPop.value
-                },
-        )
+        val spinAngle = rememberRefreshSpinAngle(isSpinning)
+        if (isLoading) {
+            LoadingActionGlyph(
+                isLoading = true,
+                icon = icon,
+                contentDescription = contentDescription,
+                tint = contentColor,
+                iconSize = iconSize,
+                spinnerSize = (iconSize - 2.dp).coerceAtLeast(14.dp),
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = contentColor,
+                modifier = Modifier
+                    .size(iconSize)
+                    .graphicsLayer {
+                        scaleX = iconPop.value
+                        scaleY = iconPop.value
+                        rotationZ = spinAngle
+                    },
+            )
+        }
     }
 }
 

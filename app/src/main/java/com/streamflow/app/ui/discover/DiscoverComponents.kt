@@ -1112,8 +1112,8 @@ private fun AppleTvGenreCard(
     val restBrush = remember(style.startColor, selected) {
         Brush.linearGradient(
             listOf(
-                style.startColor.copy(alpha = if (selected) 0.48f else 0.28f),
-                Color(0xFF15151A),
+                style.startColor.copy(alpha = if (selected) 0.44f else 0.24f),
+                Color(0xFF0C0C10),
             ),
         )
     }
@@ -1121,20 +1121,20 @@ private fun AppleTvGenreCard(
     val textColor = if (isFocused) Color.Black else Color.White
     val iconBg = when {
         isFocused -> Color.Black.copy(alpha = 0.08f)
-        selected -> style.startColor.copy(alpha = 0.45f)
-        else -> style.startColor.copy(alpha = 0.26f)
+        selected -> style.startColor.copy(alpha = 0.42f)
+        else -> style.startColor.copy(alpha = 0.22f)
     }
-    val iconTint = if (isFocused) Color.Black else Color.White.copy(alpha = 0.92f)
+    val iconTint = if (isFocused) Color.Black else Color.White.copy(alpha = 0.94f)
 
     Box(
         modifier = modifier
-            .width(if (isTv) 186.dp else 148.dp)
-            .height(if (isTv) 92.dp else 72.dp)
+            .width(if (isTv) 182.dp else 144.dp)
+            .height(if (isTv) 88.dp else 68.dp)
             .onFocusChanged { isFocused = it.isFocused }
             .tvFocusEffect(
                 focused = isFocused,
                 cornerRadius = 18.dp,
-                focusedScale = 1.065f,
+                focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
             .tvClickable(onClick = onClick, pressedScale = 0.96f)
@@ -1144,50 +1144,65 @@ private fun AppleTvGenreCard(
                 width = 1.dp,
                 color = when {
                     isFocused -> Color.Transparent
-                    selected -> style.startColor.copy(alpha = 0.72f)
-                    else -> Color.White.copy(alpha = 0.09f)
+                    selected -> style.startColor.copy(alpha = 0.78f)
+                    else -> Color.White.copy(alpha = 0.10f)
                 },
                 shape = GenreCardShape,
-            )
-            .padding(horizontal = if (isTv) 16.dp else 12.dp, vertical = if (isTv) 13.dp else 10.dp),
+            ),
     ) {
-        Row(
-            modifier = Modifier.align(Alignment.TopStart),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        // Subtle bottom accent bar gives each genre a distinct curated identity without loud fills.
+        if (!isFocused) {
             Box(
                 modifier = Modifier
-                    .size(if (isTv) 28.dp else 24.dp)
-                    .clip(CircleShape)
-                    .background(iconBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = style.icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(if (isTv) 15.dp else 13.dp),
-                )
-            }
-            if (selected) {
-                Text(
-                    text = "Active",
-                    color = if (isFocused) Color.Black.copy(alpha = 0.65f) else style.startColor,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(style.startColor.copy(alpha = if (selected) 0.90f else 0.50f)),
+            )
         }
-        Text(
-            text = genre,
-            color = textColor,
-            fontSize = if (isTv) 16.sp else 14.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.align(Alignment.BottomStart),
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = if (isTv) 15.dp else 12.dp, vertical = if (isTv) 12.dp else 10.dp),
+        ) {
+            Row(
+                modifier = Modifier.align(Alignment.TopStart),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (isTv) 28.dp else 24.dp)
+                        .clip(CircleShape)
+                        .background(iconBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = style.icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(if (isTv) 15.dp else 13.dp),
+                    )
+                }
+                if (selected) {
+                    Text(
+                        text = "Active",
+                        color = if (isFocused) Color.Black.copy(alpha = 0.65f) else style.startColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Text(
+                text = genre,
+                color = textColor,
+                fontSize = if (isTv) 15.sp else 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.BottomStart),
+            )
+        }
     }
 }
 

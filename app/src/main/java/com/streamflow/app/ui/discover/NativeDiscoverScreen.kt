@@ -737,6 +737,7 @@ fun NativeDiscoverScreen(
         watchlistCount,
         topBarRequesters,
         filterFocusRequester,
+        isLoading,
         outerListState,
         focusMemory,
         uiScope,
@@ -746,6 +747,7 @@ fun NativeDiscoverScreen(
                 selectedFilter = selectedFilter,
                 watchlistSize = watchlistCount,
                 isTv = isTv,
+                isRefreshing = isLoading,
                 onSelectFilter = { selectedFilterName = it.name },
                 onSearchClick = {
                     val openSearch = latestOnOpenSearch
@@ -841,12 +843,15 @@ fun NativeDiscoverScreen(
             }
         }
         snapshotFlow {
-            outerListState.layoutInfo.visibleItemsInfo
+            val visibleRowKeys = outerListState.layoutInfo.visibleItemsInfo
                 .mapNotNull { it.key as? String }
                 .filter { it in rowsByKey }
+            visibleRowKeys to outerListState.isScrollInProgress
         }
             .distinctUntilChanged()
-            .collectLatest { visibleRowKeys ->
+            .collectLatest { (visibleRowKeys, isScrolling) ->
+                // Brief settle guard while actively scrolling so mid-fling decodes never starve visible frames.
+                if (isScrolling) delay(90L)
                 val visibleIndices = visibleRowKeys.mapNotNull { key ->
                     rowOrder.indexOf(key).takeIf { it >= 0 }
                 }
@@ -1415,6 +1420,7 @@ private fun DiscoverTopBar(
     selectedFilter: DiscoverFilter,
     watchlistSize: Int,
     isTv: Boolean,
+    isRefreshing: Boolean,
     onSelectFilter: (DiscoverFilter) -> Unit,
     onSearchClick: () -> Unit,
     onRefreshClick: () -> Unit,
@@ -1428,6 +1434,16 @@ private fun DiscoverTopBar(
     // are never clipped off-screen on narrow phones. TV keeps its explicit Left/Right focus chain order.
     val displayFilters = discoverTopBarFilters(isTv)
     val filterScrollState = rememberScrollState()
+    LaunchedEffect(selectedFilter, isTv) {
+        if (!isTv && filterScrollState.maxValue > 0) {
+            val idx = displayFilters.indexOf(selectedFilter).coerceAtLeast(0)
+            val fraction = if (displayFilters.size <= 1) 0f else idx.toFloat() / displayFilters.lastIndex
+            filterScrollState.animateScrollTo(
+                value = (filterScrollState.maxValue * fraction).toInt(),
+                animationSpec = tween(durationMillis = 220, easing = AppleTvEaseOut),
+            )
+        }
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1531,6 +1547,7 @@ private fun DiscoverTopBar(
         UniversalIconButton(
             icon = Icons.Filled.Refresh,
             contentDescription = "Refresh catalog",
+            isSpinning = isRefreshing,
             onClick = onRefreshClick,
             size = if (isTv) 44.dp else 38.dp,
             iconSize = if (isTv) 21.dp else 19.dp,
