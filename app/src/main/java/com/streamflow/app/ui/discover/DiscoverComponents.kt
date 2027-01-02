@@ -97,6 +97,7 @@ import com.streamflow.app.core.common.LocalDeviceFormFactor
 import com.streamflow.app.data.model.PlaybackProgress
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.providers.TmdbCatalogClient
+import com.streamflow.app.integrations.providers.TmdbDetailsArtwork
 import com.streamflow.app.ui.components.AppleTvEaseOut
 import com.streamflow.app.ui.components.SkeletonStyle
 import com.streamflow.app.ui.components.UniversalIconButton
@@ -108,6 +109,9 @@ import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -156,6 +160,7 @@ internal fun AppleTvHeroBanner(
     modifier: Modifier = Modifier,
     playFocusRequester: FocusRequester? = null,
     onControlFocused: (() -> Unit)? = null,
+    onLoadHeroArtwork: (suspend (StreamContent) -> TmdbDetailsArtwork?)? = null,
     topBarOverlay: (@Composable () -> Unit)? = null,
     bottomContent: (@Composable () -> Unit)? = null,
 ) {
@@ -172,11 +177,57 @@ internal fun AppleTvHeroBanner(
         pageCount = { if (looping) 2_000 else 1 },
     )
     val transitionsEnabled = LocalScreenTransitionsEnabled.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var heroControlsFocused by remember { mutableStateOf(false) }
     var interactionNonce by remember { mutableIntStateOf(0) }
     val safeIndex by remember(pagerState, itemCount, looping) {
         derivedStateOf { if (looping) heroLogicalIndex(pagerState.currentPage, itemCount) else 0 }
+    }
+    // Pre-seeded synchronously from TMDB's session artwork cache so logos apply on frame 1.
+    val heroArtworkByKey = remember(uniqueItems) {
+        androidx.compose.runtime.mutableStateMapOf<String, TmdbDetailsArtwork>().apply {
+            uniqueItems.forEach { candidate ->
+                TmdbCatalogClient.getCachedDetailsArtwork(candidate)?.let { cached ->
+                    put(TmdbCatalogClient.stableContentKey(candidate), cached)
+                }
+            }
+        }
+    }
+    // Prefetch lightweight `/images` metadata in parallel + warm logo PNGs in Coil memory cache for Hero slides.
+    // Prioritizes the currently visible slide first so both Hero and Details open with instant logos.
+    LaunchedEffect(uniqueItems, onLoadHeroArtwork) {
+        val active = safeIndex.coerceIn(0, uniqueItems.lastIndex)
+        val ordered = buildList {
+            add(uniqueItems[active])
+            uniqueItems.forEachIndexed { idx, candidate ->
+                if (idx != active) add(candidate)
+            }
+        }
+        suspend fun loadAndWarm(candidate: StreamContent) {
+            val key = TmdbCatalogClient.stableContentKey(candidate)
+            val artwork = heroArtworkByKey[key]
+                ?: TmdbCatalogClient.getCachedDetailsArtwork(candidate)
+                ?: try {
+                    onLoadHeroArtwork?.invoke(candidate)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            if (artwork != null) {
+                heroArtworkByKey[key] = artwork
+                prefetchOfficialTitleLogo(context, artwork.logoUrl)
+            }
+        }
+        // Load active slide first for fastest visible swap, then fetch the remaining slides in parallel.
+        ordered.firstOrNull()?.let { loadAndWarm(it) }
+        val rest = ordered.drop(1)
+        if (rest.isNotEmpty()) {
+            coroutineScope {
+                rest.map { candidate -> async { loadAndWarm(candidate) } }.awaitAll()
+            }
+        }
     }
     val fallbackPlayRequester = remember { FocusRequester() }
     val internalPlayRequester = playFocusRequester ?: fallbackPlayRequester
@@ -271,8 +322,11 @@ internal fun AppleTvHeroBanner(
         )
 
         val detailsAndControls: @Composable (Modifier) -> Unit = { controlsModifier ->
+            val activeItem = uniqueItems[safeIndex]
+            val activeLogoUrl = heroArtworkByKey[TmdbCatalogClient.stableContentKey(activeItem)]?.logoUrl
             HeroDetailsAndControlsOverlay(
-                item = uniqueItems[safeIndex],
+                item = activeItem,
+                logoUrl = activeLogoUrl,
                 itemCount = itemCount,
                 safeIndex = safeIndex,
                 isTv = isTv,
@@ -462,6 +516,7 @@ private fun HeroBackdropPager(
 @Composable
 private fun HeroDetailsAndControlsOverlay(
     item: StreamContent,
+    logoUrl: String?,
     itemCount: Int,
     safeIndex: Int,
     isTv: Boolean,
@@ -496,12 +551,13 @@ private fun HeroDetailsAndControlsOverlay(
             .fillMaxWidth(if (isTv) 0.56f else 0.90f),
         verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 6.dp),
     ) {
-        Text(
-            text = item.title,
-            style = if (isTv) StreamFlowType.heroTitle else StreamFlowType.heroTitleMobile,
-            color = Color.White,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+        OfficialTitleLogo(
+            title = item.title,
+            logoUrl = logoUrl,
+            fallbackStyle = if (isTv) StreamFlowType.heroTitle else StreamFlowType.heroTitleMobile,
+            maxLogoWidth = if (isTv) 340.dp else 240.dp,
+            maxLogoHeight = if (isTv) 76.dp else 62.dp,
+            maxFallbackWidth = if (isTv) 620.dp else 440.dp,
         )
         if (metaLine.isNotEmpty()) {
             Text(

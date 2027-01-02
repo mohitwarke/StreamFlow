@@ -46,6 +46,11 @@ class PreferencesDataStore(
         DeviceFormFactor.TV -> UserAgentMode.DESKTOP
         DeviceFormFactor.MOBILE -> UserAgentMode.MOBILE
     }
+    private val defaultThemeMode = when (defaultFormFactor) {
+        DeviceFormFactor.MOBILE -> AppThemeMode.AMOLED_BLACK
+        DeviceFormFactor.TV -> AppThemeMode.APPLE_TV_CHARCOAL
+    }
+    private val defaultClearCacheOnExit = defaultFormFactor == DeviceFormFactor.TV
     private val defaultTvPerformanceMode = defaultFormFactor == DeviceFormFactor.TV
 
     val preferencesFlow: Flow<BrowserPreferences> = context.streamFlowDataStore.data
@@ -60,7 +65,7 @@ class PreferencesDataStore(
             val userAgentName = prefs[KEY_USER_AGENT_MODE]
             val userAgent = UserAgentMode.entries.find { it.name == userAgentName } ?: defaultUserAgent
             val themeName = prefs[KEY_THEME_MODE]
-            val themeMode = AppThemeMode.entries.find { it.name == themeName } ?: AppThemeMode.APPLE_TV_CHARCOAL
+            val themeMode = AppThemeMode.entries.find { it.name == themeName } ?: defaultThemeMode
             val defaultQuality = DefaultVideoQuality.entries.find { it.name == prefs[KEY_DEFAULT_QUALITY] }
                 ?: DefaultVideoQuality.AUTO
             val preferredAudio = PreferredAudioLanguage.entries.find { it.name == prefs[KEY_PREFERRED_AUDIO] }
@@ -74,7 +79,7 @@ class PreferencesDataStore(
             BrowserPreferences(
                 userAgentMode = userAgent,
                 blockPopups = prefs[KEY_BLOCK_POPUPS] ?: true,
-                clearCacheOnExit = prefs[KEY_CLEAR_CACHE_ON_EXIT] ?: false,
+                clearCacheOnExit = prefs[KEY_CLEAR_CACHE_ON_EXIT] ?: defaultClearCacheOnExit,
                 tvPerformanceMode = prefs[KEY_TV_PERFORMANCE_MODE] ?: defaultTvPerformanceMode,
                 lowRenderMode = prefs[KEY_LOW_RENDER_MODE] ?: false,
                 screenTransitions = prefs[KEY_SCREEN_TRANSITIONS] ?: true,

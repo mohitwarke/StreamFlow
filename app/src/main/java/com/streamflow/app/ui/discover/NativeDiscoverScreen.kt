@@ -80,6 +80,7 @@ import com.streamflow.app.feature.home.RecommendationsState
 import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.providers.TmdbCatalogClient
+import com.streamflow.app.integrations.providers.TmdbDetailsArtwork
 import com.streamflow.app.ui.components.AppleTvEaseOut
 import com.streamflow.app.ui.components.OfflineStatusBanner
 import com.streamflow.app.ui.components.UniversalIconButton
@@ -119,6 +120,7 @@ fun NativeDiscoverScreen(
     onClearSearchHistory: () -> Unit = {},
     onLoadCategory: suspend (String) -> List<StreamContent> = { emptyList() },
     onLoadCategoryResult: (suspend (String, ContentType?, Int) -> NativeCatalogLoadResult)? = null,
+    onLoadHeroArtwork: (suspend (StreamContent) -> TmdbDetailsArtwork?)? = null,
     recommendations: RecommendationsState = RecommendationsState(),
     onAutoRefresh: () -> Unit = onRefresh,
     onOpenSearch: (() -> Unit)? = null,
@@ -900,6 +902,7 @@ fun NativeDiscoverScreen(
                             uiScope.launch { runCatching { outerListState.scrollToItem(0, 0) } }
                         }
                     },
+                    onLoadHeroArtwork = onLoadHeroArtwork,
                     topBarOverlay = topBarContent,
                     bottomContent = if (blendContinueWatchingIntoHero) {
                         {

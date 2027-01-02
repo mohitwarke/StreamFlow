@@ -1072,7 +1072,7 @@ internal fun ContentInfoDialog(
     val synopsis = content.description?.trim().orEmpty()
     val releaseLabel = richDetails?.releaseDate?.takeIf { it.isNotBlank() }
         ?: content.releaseYear?.takeIf { it > 0 }?.toString()
-    val ratingLabel = content.rating?.takeIf { it > 0.0 }?.let { "★ %.1f".format(Locale.US, it) }
+    val ratingLabel = content.rating?.takeIf { it > 0.0 }?.let { "TMDB %.1f".format(Locale.US, it) }
     val runtimeLabel = content.runtimeMinutes?.takeIf { it > 0 }?.let { formatRuntime(it) }
     val genresList = content.genres.filter { it.isNotBlank() }
     val languageLabel = richDetails?.originalLanguage?.takeIf { it.isNotBlank() }?.let { code ->

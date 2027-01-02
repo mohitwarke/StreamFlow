@@ -13,8 +13,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -78,6 +76,7 @@ import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.embeds.EmbedProvider
 import com.streamflow.app.integrations.embeds.EmbedProviderRegistry
+import com.streamflow.app.integrations.providers.TmdbCatalogClient
 import com.streamflow.app.integrations.providers.TmdbContentDetails
 import com.streamflow.app.integrations.providers.TmdbEpisodeDetails
 import com.streamflow.app.playback.SourceResolutionUpdate
@@ -108,7 +107,7 @@ private val DetailsHorizontalScrim = Brush.horizontalGradient(
     ),
 )
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NativeContentDetailsScreen(
     content: StreamContent,
@@ -332,11 +331,20 @@ fun NativeContentDetailsScreen(
         isLoadingRelated = false
     }
 
-    val heroImageUrl = if (isTv) {
+    val placeholderHeroUrl = if (isTv) {
         effectiveContent.backdropUrl ?: effectiveContent.posterUrl
     } else {
         effectiveContent.posterUrl ?: effectiveContent.backdropUrl
     }
+    val cachedArtwork = remember(effectiveContent.tmdbId, effectiveContent.contentType) {
+        TmdbCatalogClient.getCachedDetailsArtwork(effectiveContent)
+    }
+    val heroImageUrl = if (isTv) {
+        richDetails?.heroBackdropUrl ?: cachedArtwork?.heroBackdropUrl ?: placeholderHeroUrl
+    } else {
+        richDetails?.heroPosterUrl ?: cachedArtwork?.heroPosterUrl ?: placeholderHeroUrl
+    }
+    val logoUrl = (richDetails?.logoUrl ?: cachedArtwork?.logoUrl)?.takeIf { it.isNotBlank() }
     val configuration = LocalConfiguration.current
     val heroDensity = LocalDensity.current
     val mobileHeroHeight = remember(configuration.screenWidthDp, configuration.screenHeightDp) {
@@ -365,16 +373,21 @@ fun NativeContentDetailsScreen(
     val relatedPosterWidthPx = with(heroDensity) { relatedPosterWidth.roundToPx() }
     val relatedPosterHeightPx = with(heroDensity) { (relatedPosterWidth * 1.5f).roundToPx() }
     val relatedRows = remember(relatedItems, relatedCols) { relatedItems.chunked(relatedCols) }
-    val heroImageRequest = remember(heroImageUrl, context, heroWidthPx, heroHeightPx) {
+    val heroImageRequest = remember(heroImageUrl, placeholderHeroUrl, context, heroWidthPx, heroHeightPx, transitionsEnabled, isTv) {
         heroImageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            val crossfadeMs = if (transitionsEnabled && placeholderHeroUrl != null && url != placeholderHeroUrl) {
+                if (isTv) 160 else 220
+            } else {
+                0
+            }
             ImageRequest.Builder(context)
                 .data(url)
                 .memoryCacheKey(url)
                 .diskCacheKey(url)
-                .placeholderMemoryCacheKey(url)
+                .placeholderMemoryCacheKey(placeholderHeroUrl ?: url)
                 .size(heroWidthPx, heroHeightPx)
                 .allowHardware(true)
-                .crossfade(false)
+                .crossfade(crossfadeMs)
                 .build()
         }
     }
@@ -652,16 +665,30 @@ fun NativeContentDetailsScreen(
             }
 
             val detailsBgColor = StreamFlowColors.Background
-            val detailsVerticalScrim = remember(detailsBgColor) {
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0f to Color.Black.copy(alpha = 0.38f),
-                        0.32f to Color.Transparent,
-                        0.55f to detailsBgColor.copy(alpha = 0.48f),
-                        0.78f to detailsBgColor.copy(alpha = 0.86f),
-                        1f to detailsBgColor,
-                    ),
-                )
+            val detailsVerticalScrim = remember(detailsBgColor, isTv) {
+                if (isTv) {
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0f to Color.Black.copy(alpha = 0.36f),
+                            0.32f to Color.Transparent,
+                            0.54f to detailsBgColor.copy(alpha = 0.48f),
+                            0.78f to detailsBgColor.copy(alpha = 0.86f),
+                            1f to detailsBgColor,
+                        ),
+                    )
+                } else {
+                    // Slightly firmer lower gradient on mobile so white Play + secondary row stay crisp over full-thumb art.
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0f to Color.Black.copy(alpha = 0.34f),
+                            0.30f to Color.Transparent,
+                            0.48f to detailsBgColor.copy(alpha = 0.42f),
+                            0.70f to detailsBgColor.copy(alpha = 0.86f),
+                            0.86f to detailsBgColor.copy(alpha = 0.96f),
+                            1f to detailsBgColor,
+                        ),
+                    )
+                }
             }
             Box(modifier = Modifier.matchParentSize().background(detailsVerticalScrim))
             Box(modifier = Modifier.matchParentSize().background(DetailsHorizontalScrim))
@@ -709,16 +736,17 @@ fun NativeContentDetailsScreen(
                         letterSpacing = 1.8.sp,
                     )
                 }
-                Text(
-                    text = effectiveContent.title,
-                    style = if (isTv) StreamFlowType.heroTitle else StreamFlowType.heroTitleMobile,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = if (isTv) 780.dp else 520.dp),
+                OfficialTitleLogo(
+                    title = effectiveContent.title,
+                    logoUrl = logoUrl,
+                    fallbackStyle = if (isTv) StreamFlowType.heroTitle else StreamFlowType.heroTitleMobile,
+                    maxLogoWidth = if (isTv) 440.dp else 300.dp,
+                    maxLogoHeight = if (isTv) 92.dp else 80.dp,
+                    maxFallbackWidth = if (isTv) 780.dp else 520.dp,
                 )
                 val metaText = remember(effectiveContent) {
                     listOfNotNull(
-                        effectiveContent.rating?.let { String.format(Locale.US, "★ %.1f", it) },
+                        effectiveContent.rating?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "TMDB %.1f", it) },
                         effectiveContent.releaseYear?.toString(),
                         effectiveContent.runtimeMinutes?.let { formatRuntime(it) },
                         effectiveContent.genres.take(2).takeIf { it.isNotEmpty() }?.joinToString(" / "),
@@ -845,13 +873,13 @@ fun NativeContentDetailsScreen(
                         )
                     }
                 } else {
-                    // StreamFlow's original left-aligned hero button row with slightly larger Play (46.dp)
-                    // than Sources (40.dp) and crisp 40.dp icon circles; FlowRow prevents clipping on 360.dp phones.
-                    FlowRow(
+                    // Mobile two-row layout: Play alone at its natural 46.dp pill size on top,
+                    // with Sources (40.dp compact pill) + Watchlist / Trailer / Info (40.dp circles) below.
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.Start,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         UniversalActionButton(
@@ -866,47 +894,52 @@ fun NativeContentDetailsScreen(
                                 .heightIn(min = 46.dp)
                                 .focusRequester(primaryFocusRequester),
                         )
-                        UniversalActionButton(
-                            label = sourcesLabel,
-                            icon = Icons.AutoMirrored.Filled.List,
-                            isHighlighted = isSourcesDrawerOpen,
-                            compact = true,
-                            onClick = {
-                                hasOpenedSourcesDrawer = true
-                                isSourcesDrawerOpen = true
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .focusRequester(sourcesButtonFocusRequester),
-                        )
-                        UniversalIconButton(
-                            icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                            contentDescription = if (isInWatchlist) "Saved to Watchlist" else "Add to Watchlist",
-                            popKey = isInWatchlist,
-                            size = 40.dp,
-                            iconSize = 18.dp,
-                            onClick = onToggleWatchlist,
-                        )
-                        if (effectiveContent.tmdbId != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            UniversalActionButton(
+                                label = sourcesLabel,
+                                icon = Icons.AutoMirrored.Filled.List,
+                                isHighlighted = isSourcesDrawerOpen,
+                                compact = true,
+                                onClick = {
+                                    hasOpenedSourcesDrawer = true
+                                    isSourcesDrawerOpen = true
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .focusRequester(sourcesButtonFocusRequester),
+                            )
                             UniversalIconButton(
-                                icon = Icons.Filled.SmartDisplay,
-                                contentDescription = "Watch Trailer",
+                                icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                                contentDescription = if (isInWatchlist) "Saved to Watchlist" else "Add to Watchlist",
+                                popKey = isInWatchlist,
                                 size = 40.dp,
                                 iconSize = 18.dp,
-                                onClick = onWatchTrailer,
+                                onClick = onToggleWatchlist,
+                            )
+                            if (effectiveContent.tmdbId != null) {
+                                UniversalIconButton(
+                                    icon = Icons.Filled.SmartDisplay,
+                                    contentDescription = "Watch Trailer",
+                                    size = 40.dp,
+                                    iconSize = 18.dp,
+                                    onClick = onWatchTrailer,
+                                )
+                            }
+                            UniversalIconButton(
+                                icon = Icons.Filled.Info,
+                                contentDescription = "Info",
+                                size = 40.dp,
+                                iconSize = 18.dp,
+                                onClick = {
+                                    hasOpenedInfoDialog = true
+                                    isInfoDialogOpen = true
+                                },
+                                modifier = Modifier.focusRequester(infoButtonFocusRequester),
                             )
                         }
-                        UniversalIconButton(
-                            icon = Icons.Filled.Info,
-                            contentDescription = "Info",
-                            size = 40.dp,
-                            iconSize = 18.dp,
-                            onClick = {
-                                hasOpenedInfoDialog = true
-                                isInfoDialogOpen = true
-                            },
-                            modifier = Modifier.focusRequester(infoButtonFocusRequester),
-                        )
                     }
                 }
             }

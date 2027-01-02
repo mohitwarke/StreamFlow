@@ -148,9 +148,9 @@ fun Modifier.heroStretchZoom(
     scaleY = zoom
 }
 
-/** Balanced mobile portrait hero height (~60–68% viewport, clamped 400–560 dp) keeping artwork prominent while StreamFlow's left-aligned title & actions stay cleanly framed. */
+/** Full-thumb mobile portrait hero height (~70–74% viewport, clamped 460–640 dp) giving artwork room above the fold while leaving a scroll cue for Episodes/Related. */
 internal fun calculateMobileDetailsHeroHeightDp(screenWidthDp: Int, screenHeightDp: Int): Int {
-    val byWidth = (screenWidthDp * 1.12f).toInt()
-    val byViewport = (screenHeightDp * 0.65f).toInt()
-    return minOf(byWidth, byViewport).coerceIn(400, 560)
+    val byWidth = (screenWidthDp * 1.35f).toInt()
+    val byViewport = (screenHeightDp * 0.74f).toInt()
+    return minOf(byWidth, byViewport).coerceIn(460, 640)
 }

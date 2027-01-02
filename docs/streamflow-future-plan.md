@@ -1,6 +1,6 @@
 # StreamFlow — Parked Future Plan
 
-_Last updated: 2027-01-01 (AniZone native upgrade + staggered SourceResolver launch landed)_
+_Last updated: 2027-01-02 (MegaPlay landed in v0.17.5; Reanime parked pending Turnstile/FlixCloud access)_
 
 This file holds parked/deferred items kept out of the active plan; landed work is summarized in
 section 3 and pruned from the backlog.
@@ -59,10 +59,12 @@ registry. Plan: live-test each chain on fixed anime targets, keep only working o
 as native `NativeScraper`s (preferred: circuit breaker/probes/Sources Hub health, no JS memory cost
 on 2 GB TVs) with local mock tests.
 
-- **MegaPlay** (`megaplay.buzz`): TMDB → ARM → MAL/AniList id → `/stream/{mal|ani}/{id}/{ep}/{sub|dub}`
-  → `"File N"` title → `/stream/getSources?id=N&platform=OTHER` → AES-256-CBC decrypt of base64url
-  `enc` (plugin key/IV scheme; zero-padded 16-char key to 32 bytes; accept both IV variants) → HLS
-  master + subtitle tracks; `enc-dec.app/api/dec-megaplay` only as fallback. Needs
+- **MegaPlay** (`megaplay.buzz`) — **ported in `v0.17.5`** (`MegaPlayScraper.kt`,
+  `MegaPlayScraperTest.kt`; live playback still pending): TMDB → ARM → MAL/AniList id →
+  `/stream/{mal|ani}/{id}/{ep}/{sub|dub}` → `"File N"` title →
+  `/stream/getSources?id=N&platform=OTHER` → AES-256-CBC decrypt of base64url `enc` (plugin
+  key/IV scheme; zero-padded 16-char key to 32 bytes; accept both IV variants) → HLS master +
+  subtitle tracks; `enc-dec.app/api/dec-megaplay` only as fallback. Needs
   `Origin`/`Referer`/`X-Requested-With: XMLHttpRequest` on API calls and `Origin`/`Referer` on
   playback. Local decrypt is required because `enc-dec.app` can be Cloudflare-blocked.
 - **Anikoto** (`anikototv.bz`, `anikototv.to`): ARM → AniList/Kitsu titles → `/filter?keyword=…&page=1`
@@ -71,12 +73,14 @@ on 2 GB TVs) with local mock tests.
   (Abyss/vibe/player) → MegaPlay-style `/stream/getSources` → AES decrypt → master HLS + VTT.
   Supports up to 8 servers; implement bounded per-server probing and stage details. Needs RC4 +
   AES-256-CBC in Kotlin (`VidRockScraper` has an AES-GCM precedent).
-- **Reanime** (`reanime.wtf` + `flixcloud.cc`): ARM → AniList id → `/api/flix/{anilistId}/{ep}` →
-  server embeds → `flixcloud.cc/d/{aid}/__data.json` (SvelteKit devalue array: fileId, base, token
-  JWT) → `<base>/download/{fileId}?token=<jwt>` 302 to signed `dl.spacedl.top` MKV. Sub/dub share one
-  dual-audio MKV (BD/DVD rips, often 1 GB+). JWT carries client IP, so it must stay on-device and
-  never go through a proxy. Test MKV seek/track switching on Hisense A71F before shipping; classify
-  as `mkv` direct with size/quality/resolution metadata.
+- **Reanime** (`reanime.wtf` + `flixcloud.cc`) — **parked (verified 2027-01-02):** token flow
+  required Cloudflare Turnstile and the FlixCloud embed returned 404 from this network; revisit
+  only if it becomes accessible without bypassing CAPTCHA. Original notes: ARM → AniList id →
+  `/api/flix/{anilistId}/{ep}` → server embeds → `flixcloud.cc/d/{aid}/__data.json` (SvelteKit
+  devalue array: fileId, base, token JWT) → `<base>/download/{fileId}?token=<jwt>` 302 to signed
+  `dl.spacedl.top` MKV. Sub/dub share one dual-audio MKV (BD/DVD rips, often 1 GB+). JWT carries
+  client IP, so it must stay on-device and never go through a proxy. Test MKV seek/track switching
+  on Hisense A71F before shipping; classify as `mkv` direct with size/quality/resolution metadata.
 - **AnimeWorld** (`watchanimeworld.one`): Hindi/multi-audio; WordPress + AJAX season/episode flow
   with AbyssPlayer / Zephyr extractors, `enc-dec.app/api/dec-abyss`, `fetch.1proxy.workers.dev`
   subtitle wrapper, and `meatusbyway.cfd/cuid/` cookie. Upstream embeds minified provider bundles;
@@ -160,7 +164,7 @@ landed (see section 3); remaining candidates:
 **Verification for section 2:** local mock-server unit tests per scraper (decrypt vectors,
 season/cour selection, subtitle/audio/quality parsing, failure isolation), extend
 `NativeScrapersTest`, run `gradlew.bat testDebugUnitTest lintDebug assembleDebug`, then live JVM
-probe and phone-emulator/Hisense playback (Reanime MKV especially). Update `AGENTS.md`, `Plan.md`,
+probe and phone-emulator/Hisense playback (Reanime MKV if it becomes accessible). Update `AGENTS.md`, `Plan.md`,
 `docs/SCRAPER_GUIDE.md`, `docs/ARCHITECTURE.md`, and third-party notices.
 
 ## 3. Landed since this file was first drafted (pruned from backlog)

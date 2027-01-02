@@ -464,6 +464,11 @@ class StreamFlowViewModel(
         return repo.fetchContentDetails(currentTmdbApiKey(), content)
     }
 
+    suspend fun fetchHeroArtwork(content: StreamContent): com.streamflow.app.integrations.providers.TmdbDetailsArtwork? {
+        val repo = nativeCatalogRepository ?: return null
+        return repo.fetchHeroArtwork(currentTmdbApiKey(), content)
+    }
+
     suspend fun fetchSeasonEpisodes(tmdbId: Int, seasonNumber: Int): List<TmdbEpisodeDetails> {
         val repo = nativeCatalogRepository ?: return emptyList()
         return repo.fetchSeasonEpisodes(currentTmdbApiKey(), tmdbId, seasonNumber)

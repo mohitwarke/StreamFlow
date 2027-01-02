@@ -111,6 +111,7 @@ interface NativeCatalogRepository {
     )
     suspend fun fetchTrailerUrl(tmdbApiKey: String, tmdbId: Int, contentType: ContentType): String?
     suspend fun fetchContentDetails(tmdbApiKey: String, content: StreamContent): TmdbContentDetails?
+    suspend fun fetchHeroArtwork(tmdbApiKey: String, content: StreamContent): com.streamflow.app.integrations.providers.TmdbDetailsArtwork? = null
     suspend fun fetchSeasonEpisodes(tmdbApiKey: String, tmdbId: Int, seasonNumber: Int): List<TmdbEpisodeDetails>
     suspend fun fetchRelatedContent(tmdbApiKey: String, content: StreamContent): List<StreamContent> = emptyList()
     fun scraperProviders(): List<ScraperProviderInfo> = emptyList()
@@ -780,6 +781,22 @@ class LocalNativeCatalogRepository(
         } else {
             TmdbCatalogClient.fetchMovieDetails(cleanKey, tmdbId)
         }
+    }
+
+    override suspend fun fetchHeroArtwork(
+        tmdbApiKey: String,
+        content: StreamContent,
+    ): com.streamflow.app.integrations.providers.TmdbDetailsArtwork? {
+        val cleanKey = tmdbApiKey.trim()
+        val tmdbId = content.tmdbId?.takeIf { it > 0 } ?: return null
+        if (cleanKey.isEmpty()) return null
+        return TmdbCatalogClient.fetchDetailsArtwork(
+            apiKey = cleanKey,
+            tmdbId = tmdbId,
+            contentType = content.contentType,
+            fallbackPosterUrl = content.posterUrl,
+            fallbackBackdropUrl = content.backdropUrl,
+        )
     }
 
     override suspend fun fetchSeasonEpisodes(

@@ -153,6 +153,7 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     val scope = rememberCoroutineScope()
 
     var activeBrowserRequest by remember { mutableStateOf<BrowserLaunchRequest?>(null) }
+    var activeTrailerRequest by remember { mutableStateOf<com.streamflow.app.ui.discover.TrailerLaunchRequest?>(null) }
     val nativeContentStack = remember { mutableStateListOf<StreamContent>() }
     val selectedNativeContent = nativeContentStack.lastOrNull()
     var activeDirectPlayback by remember { mutableStateOf<DirectPlaybackLaunch?>(null) }
@@ -186,8 +187,8 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     }
 
     val currentBrowser = activeBrowserRequest
-    val hasAnyOverlay = selectedNativeContent != null || currentBrowser != null || activeDirectPlayback != null
-    val isDetailsCovered = currentBrowser != null || activeDirectPlayback != null
+    val hasAnyOverlay = selectedNativeContent != null || currentBrowser != null || activeDirectPlayback != null || activeTrailerRequest != null
+    val isDetailsCovered = currentBrowser != null || activeDirectPlayback != null || activeTrailerRequest != null
     val density = LocalDensity.current
     var floatingTabBarInsetDp by remember { mutableStateOf(88.dp) }
     val transitionsEnabled = remember(context, preferences.screenTransitions) {
@@ -198,7 +199,13 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     val liveBetterSourceNotice by viewModel.liveBetterSourceNotice.collectAsStateWithLifecycle()
 
     val onSelectDiscoverContent: (StreamContent) -> Unit = remember {
-        { item -> nativeContentStack.add(item) }
+        { item ->
+            com.streamflow.app.ui.discover.prefetchOfficialTitleLogo(
+                context,
+                com.streamflow.app.integrations.providers.TmdbCatalogClient.getCachedDetailsArtwork(item)?.logoUrl,
+            )
+            nativeContentStack.add(item)
+        }
     }
     val onRemoveContinueWatching = remember(viewModel) {
         { item: com.streamflow.app.data.model.PlaybackProgress -> viewModel.removeContinueWatching(item) }
@@ -246,6 +253,7 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                     catalogError = catalogError,
                     isOnline = isOnline,
                     isOverlayCovered = hasAnyOverlay,
+                    onLoadHeroArtwork = { item -> viewModel.fetchHeroArtwork(item) },
                     onSelectContent = onSelectDiscoverContent,
                     onResumeContinueWatching = { item ->
                         if (item.hasNextEpisodeTaken) {
@@ -574,7 +582,14 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                         scope.launch {
                             try {
                                 val trailerUrl = viewModel.fetchTrailerUrl(content)
-                                if (trailerUrl != null) {
+                                val videoId = com.streamflow.app.ui.discover.extractYoutubeVideoId(trailerUrl)
+                                if (trailerUrl != null && videoId != null) {
+                                    activeTrailerRequest = com.streamflow.app.ui.discover.TrailerLaunchRequest(
+                                        title = content.title,
+                                        youtubeUrl = trailerUrl,
+                                        videoId = videoId,
+                                    )
+                                } else if (trailerUrl != null) {
                                     activeBrowserRequest = BrowserLaunchRequest(
                                         websiteId = null,
                                         title = "${content.title} — Trailer",
@@ -631,6 +646,14 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                     },
                 )
             }
+        }
+
+        activeTrailerRequest?.let { trailer ->
+            com.streamflow.app.ui.discover.TrailerPlayerDialog(
+                request = trailer,
+                isTv = false,
+                onDismiss = { activeTrailerRequest = null },
+            )
         }
 
         if (currentBrowser != null) {

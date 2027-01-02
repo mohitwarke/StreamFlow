@@ -2,6 +2,7 @@ package com.streamflow.app
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import androidx.core.content.edit
 import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -10,6 +11,7 @@ import coil.memory.MemoryCache
 import com.streamflow.app.core.common.AppContainer
 import com.streamflow.app.core.common.DevicePerformanceDetector
 import com.streamflow.app.core.common.DevicePerformanceProfile
+import com.streamflow.app.integrations.providers.TmdbCatalogClient
 
 class StreamFlowApp : Application(), ImageLoaderFactory {
 
@@ -18,6 +20,17 @@ class StreamFlowApp : Application(), ImageLoaderFactory {
     }
 
     val appContainer: AppContainer by lazy { AppContainer(this) }
+
+    override fun onCreate() {
+        super.onCreate()
+        val prefs = getSharedPreferences("streamflow_artwork_cache", MODE_PRIVATE)
+        TmdbCatalogClient.bindArtworkCachePersistence(
+            initialJson = prefs.getString("tmdb_artwork_v1", null),
+            onSaveJson = { serialized ->
+                prefs.edit { putString("tmdb_artwork_v1", serialized) }
+            },
+        )
+    }
 
     override fun newImageLoader(): ImageLoader {
         val profile = performanceProfile

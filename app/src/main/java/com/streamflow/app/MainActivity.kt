@@ -83,7 +83,12 @@ class MainActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             setContent {
-                val themeMode by themeModeFlow.collectAsStateWithLifecycle(initialValue = AppThemeMode.APPLE_TV_CHARCOAL)
+                val defaultThemeMode = if (formFactor == DeviceFormFactor.MOBILE) {
+                    AppThemeMode.AMOLED_BLACK
+                } else {
+                    AppThemeMode.APPLE_TV_CHARCOAL
+                }
+                val themeMode by themeModeFlow.collectAsStateWithLifecycle(initialValue = defaultThemeMode)
                 CompositionLocalProvider(
                     LocalDeviceFormFactor provides formFactor,
                     LocalFullscreenVideoController provides controller,

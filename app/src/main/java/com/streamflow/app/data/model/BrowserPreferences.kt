@@ -6,8 +6,8 @@ enum class UserAgentMode(val label: String, val description: String) {
 }
 
 enum class AppThemeMode(val label: String, val description: String) {
-    AMOLED_BLACK("Pure Black (OLED)", "Pure #000000 black background for OLED contrast"),
-    APPLE_TV_CHARCOAL("Charcoal (Default)", "Static #111114 deep cinema graphite background"),
+    AMOLED_BLACK("Pure Black (OLED)", "Pure #000000 black background (mobile default)"),
+    APPLE_TV_CHARCOAL("Charcoal", "Static #111114 deep cinema graphite background (TV default)"),
     DARK_SLATE("Deep Slate", "Deep #0C1118 navy-slate dark background"),
     WARM_OBSIDIAN("Warm Obsidian", "Warm #120E0D theater charcoal background"),
 }

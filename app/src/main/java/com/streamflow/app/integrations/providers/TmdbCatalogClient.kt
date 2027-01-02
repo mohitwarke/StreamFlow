@@ -76,6 +76,13 @@ data class TmdbEpisodeDetails(
 )
 
 @Immutable
+data class TmdbDetailsArtwork(
+    val heroPosterUrl: String? = null,
+    val heroBackdropUrl: String? = null,
+    val logoUrl: String? = null,
+)
+
+@Immutable
 data class TmdbContentDetails(
     val tmdbId: Int,
     val imdbId: String?,
@@ -97,6 +104,9 @@ data class TmdbContentDetails(
     val networks: List<String> = emptyList(),
     val originalLanguage: String? = null,
     val totalEpisodes: Int? = null,
+    val heroPosterUrl: String? = null,
+    val heroBackdropUrl: String? = null,
+    val logoUrl: String? = null,
 )
 
 /**
@@ -110,13 +120,117 @@ object TmdbCatalogClient {
 
     private const val API_BASE = "https://api.themoviedb.org/3"
     private const val POSTER_BASE = "https://image.tmdb.org/t/p/w500"
+    private const val HERO_POSTER_BASE = "https://image.tmdb.org/t/p/w780"
     private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280"
+    private const val LOGO_BASE = "https://image.tmdb.org/t/p/w500"
     private const val STILL_BASE = "https://image.tmdb.org/t/p/w780"
     private const val MAX_ITEMS_PER_ROW = 20
     private const val JSON_CACHE_MAX_ENTRIES = 64
     private const val JSON_CACHE_TTL_MS = 2 * 60_000L
     private const val SEARCH_CACHE_MAX_ENTRIES = 32
     private const val MAX_JSON_CHARS = 2 * 1024 * 1024
+    private const val ARTWORK_CACHE_MAX_ENTRIES = 192
+    private val detailsArtworkCache = ConcurrentHashMap<String, TmdbDetailsArtwork>()
+    @Volatile private var artworkCacheListener: ((String) -> Unit)? = null
+
+    /** Attaches a lightweight async persistence hook (e.g. SharedPreferences) for cold-start logo hits. */
+    fun bindArtworkCachePersistence(initialJson: String?, onSaveJson: (String) -> Unit) {
+        artworkCacheListener = onSaveJson
+        if (initialJson.isNullOrBlank()) return
+        runCatching {
+            val root = JSONObject(initialJson)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val obj = root.optJSONObject(key) ?: continue
+                if (detailsArtworkCache.size >= ARTWORK_CACHE_MAX_ENTRIES) break
+                detailsArtworkCache.putIfAbsent(
+                    key,
+                    TmdbDetailsArtwork(
+                        heroPosterUrl = obj.optString("p").takeIf { it.isNotBlank() && it != "null" },
+                        heroBackdropUrl = obj.optString("b").takeIf { it.isNotBlank() && it != "null" },
+                        logoUrl = obj.optString("l").takeIf { it.isNotBlank() && it != "null" },
+                    ),
+                )
+            }
+        }
+    }
+
+    internal fun exportArtworkCacheJson(): String {
+        val root = JSONObject()
+        detailsArtworkCache.entries.take(ARTWORK_CACHE_MAX_ENTRIES).forEach { (key, value) ->
+            val obj = JSONObject()
+            value.heroPosterUrl?.let { obj.put("p", it) }
+            value.heroBackdropUrl?.let { obj.put("b", it) }
+            value.logoUrl?.let { obj.put("l", it) }
+            root.put(key, obj)
+        }
+        return root.toString()
+    }
+
+    private fun artworkCacheKey(tmdbId: Int, contentType: ContentType): String =
+        if (contentType == ContentType.SERIES || contentType == ContentType.EPISODE) "tv:$tmdbId" else "movie:$tmdbId"
+
+    /** Synchronous zero-I/O lookup so Hero and Details can apply preloaded logos/art on frame 1. */
+    fun getCachedDetailsArtwork(content: StreamContent): TmdbDetailsArtwork? {
+        val id = content.tmdbId?.takeIf { it > 0 } ?: return null
+        return detailsArtworkCache[artworkCacheKey(id, content.contentType)]
+    }
+
+    fun getCachedDetailsArtwork(tmdbId: Int, contentType: ContentType): TmdbDetailsArtwork? {
+        if (tmdbId <= 0) return null
+        return detailsArtworkCache[artworkCacheKey(tmdbId, contentType)]
+    }
+
+    private fun putArtworkCache(tmdbId: Int, contentType: ContentType, artwork: TmdbDetailsArtwork) {
+        if (tmdbId <= 0) return
+        val key = artworkCacheKey(tmdbId, contentType)
+        if (detailsArtworkCache.size >= ARTWORK_CACHE_MAX_ENTRIES && !detailsArtworkCache.containsKey(key)) {
+            detailsArtworkCache.clear()
+        }
+        detailsArtworkCache[key] = artwork
+        artworkCacheListener?.invoke(exportArtworkCacheJson())
+    }
+
+    /**
+     * Lightweight `/images` fetch for Discover Hero slides (much smaller than full `/movie`/`/tv` details).
+     * Populates [detailsArtworkCache] so opening Details from Hero renders logo & clean art immediately.
+     */
+    suspend fun fetchDetailsArtwork(
+        apiKey: String,
+        tmdbId: Int,
+        contentType: ContentType,
+        fallbackPosterUrl: String? = null,
+        fallbackBackdropUrl: String? = null,
+    ): TmdbDetailsArtwork? {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty() || tmdbId <= 0) return null
+        getCachedDetailsArtwork(tmdbId, contentType)?.let { return it }
+        val typeSegment = if (contentType == ContentType.SERIES || contentType == ContentType.EPISODE) "tv" else "movie"
+        val (json, _) = getJson(
+            "$API_BASE/$typeSegment/$tmdbId/images?include_image_language=en,null",
+            cleanKey,
+        )
+        val raw = json ?: return null
+        val artwork = parseOffMain {
+            parseImagesResponseJson(
+                rawJson = raw,
+                fallbackPosterPath = fallbackPosterUrl?.substringAfterLast("/")?.takeIf { it.isNotBlank() }?.let { "/$it" },
+                fallbackBackdropPath = fallbackBackdropUrl?.substringAfterLast("/")?.takeIf { it.isNotBlank() }?.let { "/$it" },
+            )
+        } ?: return null
+        putArtworkCache(tmdbId, contentType, artwork)
+        return artwork
+    }
+
+    internal fun parseImagesResponseJson(
+        rawJson: String,
+        fallbackPosterPath: String? = null,
+        fallbackBackdropPath: String? = null,
+    ): TmdbDetailsArtwork? {
+        val images = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        return parseImagesObject(images, fallbackPosterPath, fallbackBackdropPath)
+    }
 
     private val jsonClient: OkHttpClient by lazy {
         ScraperHttp.sharedBaseClient.newBuilder()
@@ -581,20 +695,28 @@ object TmdbCatalogClient {
     internal fun parseYoutubeTrailerUrl(rawJson: String): String? {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
         val array = root.optJSONArray("results") ?: return null
-        var fallbackKey: String? = null
+        var officialTrailerKey: String? = null
+        var anyTrailerKey: String? = null
+        var officialTeaserKey: String? = null
+        var anyTeaserKey: String? = null
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
             if (!obj.optString("site").equals("YouTube", ignoreCase = true)) continue
             val key = obj.optString("key").takeIf { it.isNotBlank() } ?: continue
             val type = obj.optString("type")
-            if (type.equals("Trailer", ignoreCase = true)) {
-                return "https://www.youtube.com/watch?v=$key"
-            }
-            if (fallbackKey == null && type.equals("Teaser", ignoreCase = true)) {
-                fallbackKey = key
+            val isOfficial = obj.optBoolean("official", false)
+            when {
+                type.equals("Trailer", ignoreCase = true) && isOfficial -> {
+                    officialTrailerKey = key
+                    break
+                }
+                type.equals("Trailer", ignoreCase = true) && anyTrailerKey == null -> anyTrailerKey = key
+                type.equals("Teaser", ignoreCase = true) && isOfficial && officialTeaserKey == null -> officialTeaserKey = key
+                type.equals("Teaser", ignoreCase = true) && anyTeaserKey == null -> anyTeaserKey = key
             }
         }
-        return fallbackKey?.let { "https://www.youtube.com/watch?v=$it" }
+        val bestKey = officialTrailerKey ?: anyTrailerKey ?: officialTeaserKey ?: anyTeaserKey
+        return bestKey?.let { "https://www.youtube.com/watch?v=$it" }
     }
 
     suspend fun fetchExternalIds(
@@ -662,7 +784,7 @@ object TmdbCatalogClient {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty() || tmdbId <= 0) return null
         val (json, _) = getJson(
-            "$API_BASE/movie/$tmdbId?language=en-US&append_to_response=external_ids,credits,videos",
+            "$API_BASE/movie/$tmdbId?language=en-US&append_to_response=external_ids,credits,videos,images&include_image_language=en,null",
             cleanKey,
         )
         val raw = json ?: return null
@@ -676,7 +798,7 @@ object TmdbCatalogClient {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty() || tmdbId <= 0) return null
         val (json, _) = getJson(
-            "$API_BASE/tv/$tmdbId?language=en-US&append_to_response=external_ids,credits,videos",
+            "$API_BASE/tv/$tmdbId?language=en-US&append_to_response=external_ids,credits,videos,images&include_image_language=en,null",
             cleanKey,
         )
         val raw = json ?: return null
@@ -741,6 +863,8 @@ object TmdbCatalogClient {
         val genres = parseGenres(root)
         val (cast, directors) = parseCredits(root, isTv = false)
         val trailerUrl = root.optJSONObject("videos")?.let { parseYoutubeTrailerUrl(it.toString()) }
+        val artwork = parseDetailsArtwork(root, posterPath, backdropPath)
+        putArtworkCache(idNum, ContentType.MOVIE, artwork)
 
         return TmdbContentDetails(
             tmdbId = idNum,
@@ -760,6 +884,9 @@ object TmdbCatalogClient {
             releaseDate = releaseDate,
             status = status,
             originalLanguage = originalLanguage,
+            heroPosterUrl = artwork.heroPosterUrl,
+            heroBackdropUrl = artwork.heroBackdropUrl,
+            logoUrl = artwork.logoUrl,
         )
     }
 
@@ -796,6 +923,8 @@ object TmdbCatalogClient {
         val genres = parseGenres(root)
         val (cast, creators) = parseCredits(root, isTv = true)
         val trailerUrl = root.optJSONObject("videos")?.let { parseYoutubeTrailerUrl(it.toString()) }
+        val artwork = parseDetailsArtwork(root, posterPath, backdropPath)
+        putArtworkCache(idNum, ContentType.SERIES, artwork)
 
         val seasons = mutableListOf<TmdbSeasonSummary>()
         val seasonsArray = root.optJSONArray("seasons")
@@ -839,7 +968,95 @@ object TmdbCatalogClient {
             networks = networks,
             originalLanguage = originalLanguage,
             totalEpisodes = totalEpisodes ?: seasons.sumOf { it.episodeCount }.takeIf { it > 0 },
+            heroPosterUrl = artwork.heroPosterUrl,
+            heroBackdropUrl = artwork.heroBackdropUrl,
+            logoUrl = artwork.logoUrl,
         )
+    }
+
+    /**
+     * Selects crisp, clean Details artwork from TMDB's appended `images` block:
+     * - Textless (`iso_639_1 == null`) posters/backdrops first so native title/logo never clashes with baked-in text.
+     * - English PNG logo preferred (`null` universal fallback); `.svg` skipped because Coil has no SVG decoder.
+     */
+    private fun parseDetailsArtwork(
+        root: JSONObject,
+        fallbackPosterPath: String?,
+        fallbackBackdropPath: String?,
+    ): TmdbDetailsArtwork = parseImagesObject(
+        images = root.optJSONObject("images"),
+        fallbackPosterPath = fallbackPosterPath,
+        fallbackBackdropPath = fallbackBackdropPath,
+    )
+
+    private fun parseImagesObject(
+        images: JSONObject?,
+        fallbackPosterPath: String?,
+        fallbackBackdropPath: String?,
+    ): TmdbDetailsArtwork {
+        val bestPosterPath = pickBestImagePath(
+            images?.optJSONArray("posters"),
+            preferredLanguageOrder = listOf(null, "en"),
+            minAspect = 0.55,
+            maxAspect = 0.80,
+            allowOtherLanguages = true,
+        ) ?: fallbackPosterPath
+        val bestBackdropPath = pickBestImagePath(
+            images?.optJSONArray("backdrops"),
+            preferredLanguageOrder = listOf(null, "en"),
+            minAspect = 1.50,
+            maxAspect = 2.00,
+            allowOtherLanguages = true,
+        ) ?: fallbackBackdropPath
+        val bestLogoPath = pickBestImagePath(
+            images?.optJSONArray("logos"),
+            preferredLanguageOrder = listOf("en", null),
+            minAspect = 0.0,
+            maxAspect = Double.MAX_VALUE,
+            allowOtherLanguages = false,
+        )
+        return TmdbDetailsArtwork(
+            heroPosterUrl = bestPosterPath?.let { "$HERO_POSTER_BASE$it" },
+            heroBackdropUrl = bestBackdropPath?.let { "$BACKDROP_BASE$it" },
+            logoUrl = bestLogoPath?.let { "$LOGO_BASE$it" },
+        )
+    }
+
+    private fun pickBestImagePath(
+        array: org.json.JSONArray?,
+        preferredLanguageOrder: List<String?>,
+        minAspect: Double,
+        maxAspect: Double,
+        allowOtherLanguages: Boolean,
+    ): String? {
+        if (array == null || array.length() == 0) return null
+        var bestPath: String? = null
+        var bestScore = Long.MIN_VALUE
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val path = item.optString("file_path").trim()
+            if (path.isEmpty() || path == "null" || path.endsWith(".svg", ignoreCase = true)) continue
+            val rawLang = if (item.isNull("iso_639_1")) null else item.optString("iso_639_1").trim().ifEmpty { null }
+            val lang = rawLang?.takeUnless { it.equals("null", ignoreCase = true) }?.lowercase()
+            val langIndex = preferredLanguageOrder.indexOf(lang)
+            if (langIndex < 0 && !allowOtherLanguages) continue
+            val langRank = if (langIndex >= 0) (preferredLanguageOrder.size - langIndex) else 0
+            val aspect = item.optDouble("aspect_ratio", 0.0)
+            val aspectFit = if (aspect in minAspect..maxAspect || aspect <= 0.0) 1 else 0
+            val voteAvg = (item.optDouble("vote_average", 0.0).coerceIn(0.0, 10.0) * 100.0).toLong()
+            val voteCount = item.optInt("vote_count", 0).coerceIn(0, 9999).toLong()
+            val width = item.optInt("width", 0).coerceIn(0, 9999).toLong()
+            val score = (langRank.toLong() * 1_000_000_000_000L) +
+                (aspectFit.toLong() * 100_000_000_000L) +
+                (voteAvg * 10_000_000L) +
+                (voteCount * 10_000L) +
+                width
+            if (score > bestScore) {
+                bestScore = score
+                bestPath = path
+            }
+        }
+        return bestPath
     }
 
     internal fun parseSeasonEpisodesJson(
@@ -1138,5 +1355,6 @@ object TmdbCatalogClient {
         jsonCache.clear()
         searchCache.clear()
         inFlightJson.clear()
+        detailsArtworkCache.clear()
     }
 }
