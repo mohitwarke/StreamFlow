@@ -259,10 +259,10 @@ internal class HubResolver(private val http: ScraperHttp) {
     suspend fun fastdl(url: String): HubLink? {
         val html = page(url) ?: return null
         val re = Regex("""reurl\s*=\s*["']([^"']+)["']""").find(html)?.groupValues?.get(1) ?: return null
-        val link = Regex("[?&]link=(https?.+)$").find(re)?.groupValues?.get(1)?.let {
+        val link = Regex("[?&]link=(https?[^&]+)").find(re)?.groupValues?.get(1)?.let {
             runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)
         } ?: re
-        return HubLink(link, "G-Direct")
+        return link.takeIf { it.startsWith("http", ignoreCase = true) }?.let { HubLink(it, "G-Direct") }
     }
 
     /** hshare.lol/?id=<file> -> HindShare page -> gdirect.online redirect page -> Google video URL. */

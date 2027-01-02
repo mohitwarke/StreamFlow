@@ -2,6 +2,18 @@
 
 User-facing release notes for StreamFlow. Every tagged release (`vX.Y.Z`) must include a matching section below before publishing.
 
+## v0.17.6
+
+- Added the Vidy native source (movies, TV, and anime) with manifest-resolved quality, audio, and subtitle metadata.
+- Fixed subtitles end-to-end: English subtitles enabled by default, ISO-639-2 language mapping (`eng`/`hin`/`spa`/etc.), Punkflix direct JSON VTT support with broken HLS duplicate filtering, full tracks prioritized over SDH/Forced, OpenSubtitles FPS/format/split-release ranking, and live **Subtitle Sync** (`-0.5s` / `Reset` / `+0.5s`) controls in the player CC dialog.
+- Upgraded the mobile native video player with a responsive side vertical brightness/volume swipe gauge pill and dynamic bottom controls that slide smoothly up and back down with the mobile navigation bar.
+- Replaced automatic Sources tab probing with an on-demand **Ping All** button to prevent unnecessary rate limits (`HTTP 429`) before playback.
+- Fixed real-phone Sources drawer cutoff and scrolling by moving it into the main window with symmetric rounded corners above 3-button and gesture navigation bars, and matched Android system bars to the active theme.
+- Refined mobile Details with full-width **Play** alongside Watchlist, Trailer, and Info circles (plus a live flipping `1080p` / `Multi-Audio` badge to prevent clipping) and **Sources** below.
+- Switched the **Trailer** button to open directly in the native YouTube / SmartTube app, eliminating WebView Error 153.
+- Expanded Discover with dedicated streaming-platform and global shelves (Netflix, Prime Video, Apple TV+, Disney+, Max, Hulu, Crunchyroll, Anime Series, Korean Dramas, and Bollywood & Hindi) and balanced curation.
+- Improved artwork and UI smoothness: Metahub logo fallback, single-reveal clean Details hero with focus/viewport prefetch, smoother mobile bottom tab bar glide, theme-aware typography, and fixes across TV focus, sidebar Back handling, Trakt scrobbling, backup export, live stream re-sorting, and scraper reliability.
+
 ## v0.17.5
 
 - Added more native streaming sources and reliability improvements (including VidRock, VidLink, KickAssAnime, AniKage, AniZone, MegaPlay, and Internet Archive), plus merged provider labels so duplicate sources show all contributing providers and conflicting headers stay isolated.

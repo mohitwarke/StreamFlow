@@ -67,7 +67,7 @@ data class BrowserPreferences(
     val themeMode: AppThemeMode = AppThemeMode.APPLE_TV_CHARCOAL,
     val defaultVideoQuality: DefaultVideoQuality = DefaultVideoQuality.AUTO,
     val preferredAudioLanguage: PreferredAudioLanguage = PreferredAudioLanguage.AUTO,
-    val preferredSubtitleLanguage: PreferredSubtitleLanguage = PreferredSubtitleLanguage.OFF,
+    val preferredSubtitleLanguage: PreferredSubtitleLanguage = PreferredSubtitleLanguage.ENGLISH,
     val subtitleTextScale: SubtitleTextScale = SubtitleTextScale.MEDIUM,
     val subtitleStylePreset: SubtitleStylePreset = SubtitleStylePreset.WHITE_TRANSLUCENT,
     val autoLaunchNativePlayer: Boolean = true,

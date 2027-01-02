@@ -149,23 +149,29 @@ fun Modifier.pressScale(
     pressedScale: Float = 0.96f,
 ): Modifier {
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        // Fast dip on press, then a springy release: phones get a tiny overshoot, TV stays
-        // critically damped so repeated D-pad OK presses never feel bouncy.
-        animationSpec = if (pressed) {
-            tween(durationMillis = 80, easing = FastOutSlowInEasing)
-        } else {
-            spring(
-                dampingRatio = if (isTv) Spring.DampingRatioNoBouncy else 0.58f,
-                stiffness = if (isTv) Spring.StiffnessMedium else 620f,
+    val scale = remember { Animatable(1f) }
+    LaunchedEffect(pressed, pressedScale, isTv) {
+        if (pressed) {
+            scale.animateTo(
+                targetValue = pressedScale,
+                animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
             )
-        },
-        label = "pressScale",
-    )
+        } else {
+            scale.animateTo(
+                targetValue = 1f,
+                // Fast dip on press, then a springy release: phones get a tiny overshoot, TV stays
+                // critically damped so repeated D-pad OK presses never feel bouncy.
+                animationSpec = spring(
+                    dampingRatio = if (isTv) Spring.DampingRatioNoBouncy else 0.58f,
+                    stiffness = if (isTv) Spring.StiffnessMedium else 620f,
+                ),
+            )
+        }
+    }
     return this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        val s = scale.value
+        scaleX = s
+        scaleY = s
     }
 }
 

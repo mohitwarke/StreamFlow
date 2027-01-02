@@ -8,6 +8,7 @@ import com.streamflow.app.integrations.scrapers.ScraperHttp
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.URLEncoder
+import java.time.LocalDate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
@@ -110,6 +111,59 @@ data class TmdbContentDetails(
 )
 
 /**
+ * Homepage/browse curation strength. Search lookups stay unfiltered so users can always find
+ * a specific title by name; curated shelves aggressively drop low-signal catalogue noise.
+ */
+internal enum class TmdbCuration {
+    NONE,
+    BROWSE,
+    HOME,
+}
+
+private val JunkCurationGenreIds = setOf(10763, 10764, 10766, 10767, 10770) // News, Reality, Soap, Talk, TV Movie
+
+internal fun passesTmdbCuration(
+    curation: TmdbCuration,
+    contentType: ContentType,
+    genreIds: Collection<Int>,
+    voteCount: Int,
+    voteAverage: Double,
+    originalLanguage: String?,
+    hasPoster: Boolean,
+    isAdult: Boolean = false,
+): Boolean {
+    if (curation == TmdbCuration.NONE) return true
+    if (isAdult || !hasPoster) return false
+    if (genreIds.any { it in JunkCurationGenreIds }) return false
+    val isTv = contentType == ContentType.SERIES || contentType == ContentType.EPISODE
+    val minVotes: Int
+    val minRating: Double
+    when (curation) {
+        TmdbCuration.HOME -> {
+            minVotes = if (isTv) 25 else 30
+            minRating = if (isTv) 5.8 else 5.4
+        }
+        TmdbCuration.BROWSE -> {
+            minVotes = 15
+            minRating = 4.8
+        }
+        TmdbCuration.NONE -> return true
+    }
+    val isNonEnglish = !originalLanguage.isNullOrBlank() &&
+        !originalLanguage.equals("en", ignoreCase = true)
+    val effectiveMinVotes = when {
+        curation == TmdbCuration.HOME && isNonEnglish -> 50
+        curation == TmdbCuration.BROWSE && isNonEnglish -> 25
+        else -> minVotes
+    }
+    val effectiveMinRating = when {
+        curation == TmdbCuration.HOME && isNonEnglish -> 5.8
+        else -> minRating
+    }
+    return voteCount >= effectiveMinVotes && voteAverage >= effectiveMinRating
+}
+
+/**
  * Lightweight TMDB v3 metadata client using OkHttp (shared connection pool, cancellable async calls) + org.json.
  * Supports both TMDB v3 API keys and v4 Bearer Read Access Tokens.
  * Uses w500 posters, w780 stills and w1280 backdrops: sharp on 1080p TVs without upscaling blur,
@@ -123,7 +177,14 @@ object TmdbCatalogClient {
     private const val HERO_POSTER_BASE = "https://image.tmdb.org/t/p/w780"
     private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280"
     private const val LOGO_BASE = "https://image.tmdb.org/t/p/w500"
+    private const val METAHUB_LOGO_BASE = "https://images.metahub.space/logo/medium"
     private const val STILL_BASE = "https://image.tmdb.org/t/p/w780"
+
+    /** Public Metahub CDN logo fallback (free PNGs covering movies, TV series, and anime). */
+    fun metahubLogoUrl(imdbId: String?): String? {
+        val normalized = ImdbIdParser.normalize(imdbId) ?: return null
+        return "$METAHUB_LOGO_BASE/$normalized/img"
+    }
     private const val MAX_ITEMS_PER_ROW = 20
     private const val JSON_CACHE_MAX_ENTRIES = 64
     private const val JSON_CACHE_TTL_MS = 2 * 60_000L
@@ -186,7 +247,13 @@ object TmdbCatalogClient {
         if (tmdbId <= 0) return
         val key = artworkCacheKey(tmdbId, contentType)
         if (detailsArtworkCache.size >= ARTWORK_CACHE_MAX_ENTRIES && !detailsArtworkCache.containsKey(key)) {
-            detailsArtworkCache.clear()
+            val iterator = detailsArtworkCache.keys.iterator()
+            repeat((detailsArtworkCache.size - ARTWORK_CACHE_MAX_ENTRIES + 1).coerceAtLeast(1)) {
+                if (iterator.hasNext()) {
+                    iterator.next()
+                    iterator.remove()
+                }
+            }
         }
         detailsArtworkCache[key] = artwork
         artworkCacheListener?.invoke(exportArtworkCacheJson())
@@ -202,10 +269,20 @@ object TmdbCatalogClient {
         contentType: ContentType,
         fallbackPosterUrl: String? = null,
         fallbackBackdropUrl: String? = null,
+        fallbackImdbId: String? = null,
     ): TmdbDetailsArtwork? {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty() || tmdbId <= 0) return null
-        getCachedDetailsArtwork(tmdbId, contentType)?.let { return it }
+        getCachedDetailsArtwork(tmdbId, contentType)?.let { cached ->
+            if (!cached.logoUrl.isNullOrBlank()) return cached
+            val metaLogo = metahubLogoUrl(fallbackImdbId)
+            if (metaLogo != null) {
+                val enriched = cached.copy(logoUrl = metaLogo)
+                putArtworkCache(tmdbId, contentType, enriched)
+                return enriched
+            }
+            return cached
+        }
         val typeSegment = if (contentType == ContentType.SERIES || contentType == ContentType.EPISODE) "tv" else "movie"
         val (json, _) = getJson(
             "$API_BASE/$typeSegment/$tmdbId/images?include_image_language=en,null",
@@ -217,6 +294,7 @@ object TmdbCatalogClient {
                 rawJson = raw,
                 fallbackPosterPath = fallbackPosterUrl?.substringAfterLast("/")?.takeIf { it.isNotBlank() }?.let { "/$it" },
                 fallbackBackdropPath = fallbackBackdropUrl?.substringAfterLast("/")?.takeIf { it.isNotBlank() }?.let { "/$it" },
+                fallbackImdbId = fallbackImdbId,
             )
         } ?: return null
         putArtworkCache(tmdbId, contentType, artwork)
@@ -227,9 +305,10 @@ object TmdbCatalogClient {
         rawJson: String,
         fallbackPosterPath: String? = null,
         fallbackBackdropPath: String? = null,
+        fallbackImdbId: String? = null,
     ): TmdbDetailsArtwork? {
         val images = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
-        return parseImagesObject(images, fallbackPosterPath, fallbackBackdropPath)
+        return parseImagesObject(images, fallbackPosterPath, fallbackBackdropPath, fallbackImdbId)
     }
 
     private val jsonClient: OkHttpClient by lazy {
@@ -355,47 +434,119 @@ object TmdbCatalogClient {
         10768 to "War & Politics",
     )
 
-    suspend fun fetchDiscoverRows(apiKey: String): TmdbFetchResult = coroutineScope {
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isEmpty()) return@coroutineScope TmdbFetchResult(emptyList())
-
-        val endpoints = listOf(
-            // Core trending & multi-page Movies
+    /**
+     * Curated Discover endpoints. Quality filters are applied server-side where TMDB supports
+     * them so low-signal titles never consume the 20-result page window before client curation.
+     */
+    internal fun buildDiscoverEndpoints(
+        today: LocalDate = LocalDate.now(),
+    ): List<Triple<String, String, ContentType?>> {
+        val todayStr = today.toString()
+        val recentStart = today.minusMonths(9).toString()
+        val movieBase = "$API_BASE/discover/movie?language=en-US&include_adult=false"
+        val tvBase = "$API_BASE/discover/tv?language=en-US&include_adult=false"
+        val movieQuality = "&vote_count.gte=60&vote_average.gte=5.6&without_genres=10770&with_runtime.gte=60"
+        val tvQuality = "&vote_count.gte=40&vote_average.gte=6.0&without_genres=10763,10764,10766,10767"
+        return listOf(
+            // Core trending & current movies
             Triple("$API_BASE/trending/all/day?language=en-US&page=1", "Trending Today", null),
+            Triple("$API_BASE/trending/movie/week?language=en-US&page=1", "Trending Movies This Week", ContentType.MOVIE),
             Triple("$API_BASE/trending/tv/day?language=en-US&page=1", "Trending TV Shows", ContentType.SERIES),
             Triple("$API_BASE/movie/now_playing?language=en-US&page=1", "Now Playing", ContentType.MOVIE),
+            Triple(
+                "$movieBase&sort_by=popularity.desc&primary_release_date.gte=$recentStart&primary_release_date.lte=$todayStr&vote_count.gte=20&vote_average.gte=5.5&without_genres=10770&page=1",
+                "New Releases",
+                ContentType.MOVIE,
+            ),
             Triple("$API_BASE/movie/popular?language=en-US&page=1", "Popular Movies", ContentType.MOVIE),
             Triple("$API_BASE/movie/popular?language=en-US&page=2", "Popular Movies", ContentType.MOVIE),
+            Triple(
+                "$movieBase&sort_by=revenue.desc&vote_count.gte=500&vote_average.gte=6.0&without_genres=10770&with_runtime.gte=60&page=1",
+                "Box Office Hits",
+                ContentType.MOVIE,
+            ),
             Triple("$API_BASE/movie/top_rated?language=en-US&page=1", "Top Rated Movies", ContentType.MOVIE),
             Triple("$API_BASE/movie/top_rated?language=en-US&page=2", "Top Rated Movies", ContentType.MOVIE),
+            Triple(
+                "$movieBase&sort_by=vote_average.desc&vote_count.gte=1000&vote_average.gte=7.5&without_genres=10770&with_runtime.gte=60&page=1",
+                "Critically Acclaimed",
+                ContentType.MOVIE,
+            ),
+            Triple(
+                "$movieBase&sort_by=vote_average.desc&vote_count.gte=250&vote_average.gte=7.2&popularity.lte=30&primary_release_date.lte=$todayStr&without_genres=10770&with_runtime.gte=60&page=1",
+                "Hidden Gems",
+                ContentType.MOVIE,
+            ),
+            Triple(
+                "$movieBase&sort_by=popularity.desc&with_genres=16&vote_count.gte=100&vote_average.gte=6.0&with_runtime.gte=60&page=1",
+                "Animated Movies",
+                ContentType.MOVIE,
+            ),
+            Triple(
+                "$movieBase&sort_by=popularity.desc&with_genres=16&with_original_language=ja&vote_count.gte=50&vote_average.gte=6.5&with_runtime.gte=60&page=1",
+                "Anime Movies",
+                ContentType.MOVIE,
+            ),
+            Triple(
+                "$movieBase&sort_by=popularity.desc&primary_release_date.lte=1999-12-31&vote_count.gte=500&vote_average.gte=6.5&without_genres=10770&with_runtime.gte=70&page=1",
+                "Classic Movies",
+                ContentType.MOVIE,
+            ),
             // Core multi-page TV Series
             Triple("$API_BASE/tv/popular?language=en-US&page=1", "Popular TV Shows", ContentType.SERIES),
             Triple("$API_BASE/tv/popular?language=en-US&page=2", "Popular TV Shows", ContentType.SERIES),
             Triple("$API_BASE/tv/top_rated?language=en-US&page=1", "Top Rated TV Shows", ContentType.SERIES),
             Triple("$API_BASE/tv/top_rated?language=en-US&page=2", "Top Rated TV Shows", ContentType.SERIES),
+            Triple(
+                "$tvBase&sort_by=popularity.desc&first_air_date.gte=$recentStart&first_air_date.lte=$todayStr&vote_count.gte=20&vote_average.gte=5.8&without_genres=10763,10764,10766,10767&page=1",
+                "New TV Shows",
+                ContentType.SERIES,
+            ),
             // Movie genres
-            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=28&page=1", "Action & Adventure", ContentType.MOVIE),
-            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=878&page=1", "Sci-Fi & Fantasy", ContentType.MOVIE),
-            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=53&page=1", "Thriller & Mystery", ContentType.MOVIE),
-            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=80&page=1", "Crime Movies", ContentType.MOVIE),
-            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=18&page=1", "Drama Movies", ContentType.MOVIE),
-            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=35&page=1", "Comedy", ContentType.MOVIE),
-            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=27&page=1", "Horror Movies", ContentType.MOVIE),
-            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=10749&page=1", "Romance", ContentType.MOVIE),
-            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=10751&page=1", "Family Movies", ContentType.MOVIE),
-            Triple("$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=99&page=1", "Documentaries", ContentType.MOVIE),
+            Triple("$movieBase&sort_by=popularity.desc&with_genres=28$movieQuality&page=1", "Action & Adventure", ContentType.MOVIE),
+            Triple("$movieBase&sort_by=popularity.desc&with_genres=878$movieQuality&page=1", "Sci-Fi & Fantasy", ContentType.MOVIE),
+            Triple("$movieBase&sort_by=popularity.desc&with_genres=53$movieQuality&page=1", "Thriller & Mystery", ContentType.MOVIE),
+            Triple("$movieBase&sort_by=popularity.desc&with_genres=80$movieQuality&page=1", "Crime Movies", ContentType.MOVIE),
+            Triple("$movieBase&sort_by=popularity.desc&with_genres=18$movieQuality&page=1", "Drama Movies", ContentType.MOVIE),
+            Triple("$movieBase&sort_by=popularity.desc&with_genres=35$movieQuality&page=1", "Comedy", ContentType.MOVIE),
+            Triple("$movieBase&sort_by=popularity.desc&with_genres=27$movieQuality&page=1", "Horror Movies", ContentType.MOVIE),
+            Triple("$movieBase&sort_by=popularity.desc&with_genres=10749$movieQuality&page=1", "Romance", ContentType.MOVIE),
+            Triple("$movieBase&sort_by=popularity.desc&with_genres=10751$movieQuality&page=1", "Family Movies", ContentType.MOVIE),
+            Triple("$movieBase&sort_by=popularity.desc&with_genres=99$movieQuality&page=1", "Documentaries", ContentType.MOVIE),
             // TV Series genres
-            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=10759&page=1", "Action & Adventure TV", ContentType.SERIES),
-            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=10765&page=1", "Sci-Fi & Fantasy TV", ContentType.SERIES),
-            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=18&page=1", "Drama Series", ContentType.SERIES),
-            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=80&page=1", "Crime & Mystery TV", ContentType.SERIES),
-            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=35&page=1", "Comedy Series", ContentType.SERIES),
-            Triple("$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=16&page=1", "Anime & Animation", ContentType.SERIES),
+            Triple("$tvBase&sort_by=popularity.desc&with_genres=10759$tvQuality&page=1", "Action & Adventure TV", ContentType.SERIES),
+            Triple("$tvBase&sort_by=popularity.desc&with_genres=10765$tvQuality&page=1", "Sci-Fi & Fantasy TV", ContentType.SERIES),
+            Triple("$tvBase&sort_by=popularity.desc&with_genres=18$tvQuality&page=1", "Drama Series", ContentType.SERIES),
+            Triple("$tvBase&sort_by=popularity.desc&with_genres=80$tvQuality&page=1", "Crime & Mystery TV", ContentType.SERIES),
+            Triple("$tvBase&sort_by=popularity.desc&with_genres=35$tvQuality&page=1", "Comedy Series", ContentType.SERIES),
+            Triple("$tvBase&sort_by=popularity.desc&with_genres=16$tvQuality&page=1", "Anime & Animation", ContentType.SERIES),
+            // Major OTT platforms & global streaming hubs
+            Triple("$tvBase&sort_by=popularity.desc&with_watch_providers=8&watch_region=US&with_watch_monetization_types=flatrate$tvQuality&page=1", "On Netflix", ContentType.SERIES),
+            Triple("$movieBase&sort_by=popularity.desc&with_watch_providers=8&watch_region=US&with_watch_monetization_types=flatrate$movieQuality&page=1", "On Netflix", ContentType.MOVIE),
+            Triple("$tvBase&sort_by=popularity.desc&with_watch_providers=9&watch_region=US&with_watch_monetization_types=flatrate$tvQuality&page=1", "On Prime Video", ContentType.SERIES),
+            Triple("$movieBase&sort_by=popularity.desc&with_watch_providers=9&watch_region=US&with_watch_monetization_types=flatrate$movieQuality&page=1", "On Prime Video", ContentType.MOVIE),
+            Triple("$tvBase&sort_by=popularity.desc&with_watch_providers=350&watch_region=US&with_watch_monetization_types=flatrate$tvQuality&page=1", "On Apple TV+", ContentType.SERIES),
+            Triple("$movieBase&sort_by=popularity.desc&with_watch_providers=337&watch_region=US&with_watch_monetization_types=flatrate$movieQuality&page=1", "On Disney+", ContentType.MOVIE),
+            Triple("$tvBase&sort_by=popularity.desc&with_watch_providers=337&watch_region=US&with_watch_monetization_types=flatrate$tvQuality&page=1", "On Disney+", ContentType.SERIES),
+            Triple("$tvBase&sort_by=popularity.desc&with_watch_providers=1899&watch_region=US&with_watch_monetization_types=flatrate$tvQuality&page=1", "On Max", ContentType.SERIES),
+            Triple("$movieBase&sort_by=popularity.desc&with_watch_providers=1899&watch_region=US&with_watch_monetization_types=flatrate$movieQuality&page=1", "On Max", ContentType.MOVIE),
+            Triple("$tvBase&sort_by=popularity.desc&with_watch_providers=15&watch_region=US&with_watch_monetization_types=flatrate$tvQuality&page=1", "On Hulu", ContentType.SERIES),
+            Triple("$tvBase&sort_by=popularity.desc&with_watch_providers=283&watch_region=US&with_watch_monetization_types=flatrate&with_genres=16&vote_count.gte=30&vote_average.gte=6.2&page=1", "On Crunchyroll", ContentType.SERIES),
+            Triple("$tvBase&sort_by=popularity.desc&with_genres=16&with_original_language=ja&vote_count.gte=40&vote_average.gte=6.2&without_genres=10763,10764,10766,10767&page=1", "Anime Series", ContentType.SERIES),
+            Triple("$tvBase&sort_by=popularity.desc&with_original_language=ko&vote_count.gte=40&vote_average.gte=6.2&without_genres=10763,10764,10766,10767&page=1", "Korean Dramas", ContentType.SERIES),
+            Triple("$movieBase&sort_by=popularity.desc&with_original_language=hi&vote_count.gte=40&vote_average.gte=5.8&without_genres=10770&with_runtime.gte=70&page=1", "Bollywood & Hindi", ContentType.MOVIE),
         )
+    }
+
+    suspend fun fetchDiscoverRows(apiKey: String): TmdbFetchResult = coroutineScope {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return@coroutineScope TmdbFetchResult(emptyList())
+
+        val endpoints = buildDiscoverEndpoints()
 
         // Probe the first row first so a 401/DNS failure returns fast without stalling on many timeouts.
         val (firstUrl, firstCat, firstType) = endpoints.first()
-        val firstResp = fetchEndpoint(firstUrl, cleanKey, firstCat, firstType)
+        val firstResp = fetchEndpoint(firstUrl, cleanKey, firstCat, firstType, TmdbCuration.HOME)
         if (firstResp.items.isEmpty() && firstResp.errorMessage != null) {
             return@coroutineScope TmdbFetchResult(emptyList(), firstResp.errorMessage)
         }
@@ -405,7 +556,7 @@ object TmdbCatalogClient {
         val rest = endpoints.drop(1).map { (endpoint, category, forcedType) ->
             async {
                 semaphore.withPermit {
-                    fetchEndpoint(endpoint, cleanKey, category, forcedType)
+                    fetchEndpoint(endpoint, cleanKey, category, forcedType, TmdbCuration.HOME)
                 }
             }
         }.awaitAll()
@@ -460,7 +611,7 @@ object TmdbCatalogClient {
             if (movieGenre != null) {
                 add(
                     Triple(
-                        "$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&with_genres=$movieGenre$extraQuery&page=$safePage",
+                        "$API_BASE/discover/movie?language=en-US&sort_by=popularity.desc&include_adult=false&vote_count.gte=20&vote_average.gte=5.0&with_genres=$movieGenre$extraQuery&page=$safePage",
                         categoryName,
                         ContentType.MOVIE,
                     ),
@@ -469,7 +620,7 @@ object TmdbCatalogClient {
             if (tvGenre != null) {
                 add(
                     Triple(
-                        "$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&with_genres=$tvGenre$extraQuery&page=$safePage",
+                        "$API_BASE/discover/tv?language=en-US&sort_by=popularity.desc&include_adult=false&vote_count.gte=20&vote_average.gte=5.0&with_genres=$tvGenre$extraQuery&page=$safePage",
                         categoryName,
                         ContentType.SERIES,
                     ),
@@ -478,7 +629,7 @@ object TmdbCatalogClient {
         }
 
         val results = requests.map { (url, cat, type) ->
-            async { fetchEndpointWithPagination(url, cleanKey, cat, type, safePage) }
+            async { fetchEndpointWithPagination(url, cleanKey, cat, type, safePage, TmdbCuration.BROWSE) }
         }.awaitAll()
 
         val allItems = results.flatMap { it.items }.distinctBy { stableContentKey(it) }
@@ -592,6 +743,7 @@ object TmdbCatalogClient {
                     apiKey = cleanKey,
                     category = category,
                     forcedType = forcedType,
+                    curation = TmdbCuration.BROWSE,
                 )
             }
         }.awaitAll()
@@ -612,7 +764,9 @@ object TmdbCatalogClient {
         suspend fun load(path: String): List<StreamContent> {
             val (raw, _) = getJson("$API_BASE/$typeSegment/$tmdbId/$path?language=en-US&page=1", cleanKey)
             val json = raw ?: return emptyList()
-            return parseOffMain { parseResultsJson(json, "You May Also Like", forcedType) }
+            return parseOffMain {
+                parseResultsJson(json, "You May Also Like", forcedType, TmdbCuration.BROWSE)
+            }
         }
 
         val recommendations = load("recommendations")
@@ -630,7 +784,7 @@ object TmdbCatalogClient {
     ): String? {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) return null
-        val typeSegment = if (contentType == ContentType.SERIES) "tv" else "movie"
+        val typeSegment = if (contentType == ContentType.SERIES || contentType == ContentType.EPISODE) "tv" else "movie"
         val (json, _) = getJson("$API_BASE/$typeSegment/$tmdbId/videos?language=en-US", cleanKey)
         val raw = json ?: return null
         return parseOffMain { parseYoutubeTrailerUrl(raw) }
@@ -640,13 +794,14 @@ object TmdbCatalogClient {
         rawJson: String,
         category: String,
         forcedType: ContentType?,
+        curation: TmdbCuration = TmdbCuration.NONE,
     ): List<StreamContent> {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
         val array = root.optJSONArray("results") ?: return emptyList()
 
         val items = mutableListOf<StreamContent>()
-        val count = minOf(array.length(), MAX_ITEMS_PER_ROW)
-        for (i in 0 until count) {
+        for (i in 0 until array.length()) {
+            if (items.size >= MAX_ITEMS_PER_ROW) break
             val obj = array.optJSONObject(i) ?: continue
             val mediaType = obj.optString("media_type", "")
             if (forcedType == null && mediaType == "person") continue
@@ -667,7 +822,24 @@ object TmdbCatalogClient {
             val overview = obj.optString("overview").takeIf { it.isNotBlank() }
             val dateStr = obj.optString("release_date").ifBlank { obj.optString("first_air_date") }
             val year = dateStr.take(4).toIntOrNull()
-            val voteAvg = obj.optDouble("vote_average", 0.0).takeIf { it > 0.0 }
+            val rawVoteAvg = obj.optDouble("vote_average", 0.0).coerceAtLeast(0.0)
+            val rawGenreIds = parseRawGenreIds(obj)
+            val originalLanguage = obj.optString("original_language")
+                .takeIf { it.isNotBlank() && it != "null" }
+            if (!passesTmdbCuration(
+                    curation = curation,
+                    contentType = resolvedType,
+                    genreIds = rawGenreIds,
+                    voteCount = obj.optInt("vote_count", 0).coerceAtLeast(0),
+                    voteAverage = rawVoteAvg,
+                    originalLanguage = originalLanguage,
+                    hasPoster = posterPath != null,
+                    isAdult = obj.optBoolean("adult", false),
+                )
+            ) {
+                continue
+            }
+            val voteAvg = rawVoteAvg.takeIf { it > 0.0 }
             val genres = parseGenreIds(obj)
 
             items.add(
@@ -863,7 +1035,7 @@ object TmdbCatalogClient {
         val genres = parseGenres(root)
         val (cast, directors) = parseCredits(root, isTv = false)
         val trailerUrl = root.optJSONObject("videos")?.let { parseYoutubeTrailerUrl(it.toString()) }
-        val artwork = parseDetailsArtwork(root, posterPath, backdropPath)
+        val artwork = parseDetailsArtwork(root, posterPath, backdropPath, imdbId)
         putArtworkCache(idNum, ContentType.MOVIE, artwork)
 
         return TmdbContentDetails(
@@ -923,7 +1095,7 @@ object TmdbCatalogClient {
         val genres = parseGenres(root)
         val (cast, creators) = parseCredits(root, isTv = true)
         val trailerUrl = root.optJSONObject("videos")?.let { parseYoutubeTrailerUrl(it.toString()) }
-        val artwork = parseDetailsArtwork(root, posterPath, backdropPath)
+        val artwork = parseDetailsArtwork(root, posterPath, backdropPath, imdbId)
         putArtworkCache(idNum, ContentType.SERIES, artwork)
 
         val seasons = mutableListOf<TmdbSeasonSummary>()
@@ -983,16 +1155,19 @@ object TmdbCatalogClient {
         root: JSONObject,
         fallbackPosterPath: String?,
         fallbackBackdropPath: String?,
+        fallbackImdbId: String? = null,
     ): TmdbDetailsArtwork = parseImagesObject(
         images = root.optJSONObject("images"),
         fallbackPosterPath = fallbackPosterPath,
         fallbackBackdropPath = fallbackBackdropPath,
+        fallbackImdbId = fallbackImdbId,
     )
 
     private fun parseImagesObject(
         images: JSONObject?,
         fallbackPosterPath: String?,
         fallbackBackdropPath: String?,
+        fallbackImdbId: String? = null,
     ): TmdbDetailsArtwork {
         val bestPosterPath = pickBestImagePath(
             images?.optJSONArray("posters"),
@@ -1015,10 +1190,12 @@ object TmdbCatalogClient {
             maxAspect = Double.MAX_VALUE,
             allowOtherLanguages = false,
         )
+        val resolvedLogoUrl = bestLogoPath?.let { "$LOGO_BASE$it" }
+            ?: metahubLogoUrl(fallbackImdbId)
         return TmdbDetailsArtwork(
             heroPosterUrl = bestPosterPath?.let { "$HERO_POSTER_BASE$it" },
             heroBackdropUrl = bestBackdropPath?.let { "$BACKDROP_BASE$it" },
-            logoUrl = bestLogoPath?.let { "$LOGO_BASE$it" },
+            logoUrl = resolvedLogoUrl,
         )
     }
 
@@ -1123,17 +1300,18 @@ object TmdbCatalogClient {
         )
     }
 
-    private fun parseGenreIds(obj: JSONObject): List<String> {
+    private fun parseRawGenreIds(obj: JSONObject): List<Int> {
         val arr = obj.optJSONArray("genre_ids") ?: return emptyList()
         return buildList {
             for (i in 0 until arr.length()) {
                 val id = arr.optInt(i, -1)
-                genreNamesById[id]?.let { name ->
-                    if (name !in this) add(name)
-                }
+                if (id > 0 && id !in this) add(id)
             }
         }
     }
+
+    private fun parseGenreIds(obj: JSONObject): List<String> =
+        parseRawGenreIds(obj).mapNotNull { genreNamesById[it] }.distinct()
 
     private fun parseGenres(root: JSONObject): List<String> {
         val arr = root.optJSONArray("genres") ?: return emptyList()
@@ -1200,10 +1378,11 @@ object TmdbCatalogClient {
         apiKey: String,
         category: String,
         forcedType: ContentType?,
+        curation: TmdbCuration = TmdbCuration.NONE,
     ): TmdbFetchResult {
         val (json, error) = getJson(baseUrl, apiKey)
         if (json == null) return TmdbFetchResult(emptyList(), error)
-        val items = parseOffMain { parseResultsJson(json, category, forcedType) }
+        val items = parseOffMain { parseResultsJson(json, category, forcedType, curation) }
         return TmdbFetchResult(items, null)
     }
 
@@ -1213,6 +1392,7 @@ object TmdbCatalogClient {
         category: String,
         forcedType: ContentType?,
         requestedPage: Int,
+        curation: TmdbCuration = TmdbCuration.NONE,
     ): TmdbFetchResult {
         val (json, error) = getJson(baseUrl, apiKey)
         if (json == null) return TmdbFetchResult(emptyList(), error, page = requestedPage, totalPages = requestedPage)
@@ -1220,7 +1400,7 @@ object TmdbCatalogClient {
             val pages = runCatching { JSONObject(json).optInt("total_pages", requestedPage) }
                 .getOrDefault(requestedPage)
                 .coerceIn(1, 500)
-            parseResultsJson(json, category, forcedType) to pages
+            parseResultsJson(json, category, forcedType, curation) to pages
         }
         return TmdbFetchResult(
             items = items,

@@ -52,18 +52,32 @@ class NativeScrapers(
             if (scraper.id == TORRENTIO_SCRAPER_ID && !debridReady) return@filter false
             if (enabledIds == null) scraper.id !in LAST_RESORT_IDS else scraper.id in enabledIds
         }
-        val requestStarted = AtomicBoolean(false)
-        val requestDeferred = CompletableDeferred<ScrapeRequest?>()
+        val requestAttempt = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<ScrapeRequest?>?>(null)
         suspend fun sharedRequest(): ScrapeRequest? {
-            if (requestStarted.compareAndSet(false, true)) {
-                var resolved: ScrapeRequest? = null
-                try {
-                    resolved = withTimeoutOrNull(4_000L) { requestProvider() }
-                } finally {
-                    requestDeferred.complete(resolved)
+            while (true) {
+                val existing = requestAttempt.get()
+                if (existing != null) {
+                    return try {
+                        existing.await()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        if (existing.isCancelled) continue else throw e
+                    }
+                }
+                val created = CompletableDeferred<ScrapeRequest?>()
+                if (!requestAttempt.compareAndSet(null, created)) continue
+                return try {
+                    val resolved = withTimeoutOrNull(4_000L) { requestProvider() }
+                    created.complete(resolved)
+                    resolved
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    requestAttempt.compareAndSet(created, null)
+                    created.cancel(e)
+                    throw e
+                } catch (_: Throwable) {
+                    created.complete(null)
+                    null
                 }
             }
-            return requestDeferred.await()
         }
 
         return eligible.map { scraper ->
@@ -374,7 +388,7 @@ class NativeScrapers(
         private val QUALITY_4K = Regex("2160p|4k|uhd", RegexOption.IGNORE_CASE)
 
         /**
-         * Priority order: CNCVerse > HdHub > VidRock > MovieBox > HDhub4u > 4KHDHub >
+         * Priority order: CNCVerse > HdHub > VidRock > Vidy > MovieBox > HDhub4u > 4KHDHub >
          * VegaMovies > Hindmoviez > MoviesDrive > Punkflix > PurStream > 111477 > MoveNerds >
          * 4Movies > LMScript > DesiFlix > VidLink > KickAssAnime > MegaPlay > AnimeSalt > AniZone > AniKage >
          * Internet Archive.
@@ -387,6 +401,7 @@ class NativeScrapers(
             CncVerseScraper(http),
             HdHubScraper(http),
             VidRockScraper(http),
+            VidyScraper(http),
             MovieBoxScraper(http),
             // NetMirrorScraper(http), // Disabled: CDN serves "too much traffic" placeholder video.
             Hdhub4uScraper(http),
@@ -457,7 +472,7 @@ class NativeScrapers(
                     url = subUrl,
                     label = sub.label?.trim()?.takeIf { it.isNotEmpty() } ?: lang?.uppercase() ?: "Subtitle",
                     language = lang,
-                    mimeType = subtitleMimeType(subUrl),
+                    mimeType = subtitleMimeType(subUrl, sub.mimeType),
                 )
             }
 
@@ -521,7 +536,17 @@ class NativeScrapers(
             }
         }
 
-        private fun subtitleMimeType(url: String): String =
-            com.streamflow.app.player.SubtitleMimeType.infer(url)
+        private fun subtitleMimeType(url: String, declared: String? = null): String {
+            val hint = declared?.trim()?.takeIf { it.isNotEmpty() }
+            val inferred = com.streamflow.app.player.SubtitleMimeType.infer(url, hint)
+            // A declared VTT/ASS/SSA type wins over the SRT default for extensionless URLs.
+            if (inferred == com.streamflow.app.player.SubtitleMimeType.APPLICATION_SUBRIP &&
+                hint != null &&
+                hint != com.streamflow.app.player.SubtitleMimeType.APPLICATION_SUBRIP
+            ) {
+                return hint
+            }
+            return inferred
+        }
     }
 }

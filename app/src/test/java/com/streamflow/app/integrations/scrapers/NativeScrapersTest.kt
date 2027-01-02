@@ -23,13 +23,14 @@ class NativeScrapersTest {
     fun registryContainsExpectedPriorityOrder() {
         val providers = NativeScrapers.defaultProviders(ScraperHttp.shared)
         val ids = providers.map { it.id }
-        assertEquals(24, ids.size)
+        assertEquals(25, ids.size)
         assertEquals(ids.distinct().size, ids.size)
         assertEquals("streamflow-cncverse", ids.first())
         assertEquals("streamflow-hdhub", ids[1])
         assertEquals("streamflow-vidrock", ids[2])
-        assertEquals("streamflow-moviebox", ids[3])
-        assertEquals("streamflow-hdhub4u", ids[4])
+        assertEquals("streamflow-vidy", ids[3])
+        assertEquals("streamflow-moviebox", ids[4])
+        assertEquals("streamflow-hdhub4u", ids[5])
         assertTrue("streamflow-netmirror" !in ids)
         assertEquals("streamflow-vidlink", ids[ids.size - 8])
         assertEquals("streamflow-kickassanime", ids[ids.size - 7])
@@ -44,7 +45,7 @@ class NativeScrapersTest {
     fun providerInfosExposeTierAnimeAndAvailabilityMetadata() {
         val scrapers = NativeScrapers()
         val infos = scrapers.providerInfos()
-        assertEquals(24, infos.size)
+        assertEquals(25, infos.size)
 
         val cnc = infos.first { it.id == "streamflow-cncverse" }
         assertTrue(cnc.isPriority)
@@ -57,6 +58,11 @@ class NativeScrapersTest {
         assertEquals("VidRock", vidrock.name)
         assertTrue(vidrock.isAvailable)
         assertTrue(!vidrock.isAnimeOnly)
+
+        val vidy = infos.first { it.id == "streamflow-vidy" }
+        assertEquals("Vidy", vidy.name)
+        assertTrue(vidy.isAvailable)
+        assertTrue(!vidy.isAnimeOnly)
 
         assertTrue(infos.none { it.id == "streamflow-netmirror" })
 

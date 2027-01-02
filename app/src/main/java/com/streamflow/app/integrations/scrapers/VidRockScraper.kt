@@ -52,7 +52,10 @@ class VidRockScraper(
         val api = http.fetch("$base$path", PLAYBACK_HEADERS, timeoutMs = 8_000, maxBytes = 1024 * 1024) ?: return emptyList()
         if (!api.ok) return emptyList()
         val json = runCatching { JSONObject(api.text) }.getOrNull() ?: return emptyList()
-        if (!json.isNull("error")) return emptyList()
+        val errorVal = json.opt("error")
+        if (errorVal != null && errorVal != JSONObject.NULL && errorVal != false && errorVal.toString().isNotBlank()) {
+            return emptyList()
+        }
 
         val lanes = ArrayList<Lane>()
         val keys = json.keys()
@@ -80,13 +83,17 @@ class VidRockScraper(
         }
 
         val resolved = parallelUntil(lanes, timeoutMs = 5_000L, maxConcurrency = 4) { lane ->
-            val response = http.fetch(lane.url, PLAYBACK_HEADERS, timeoutMs = 4_000L, maxBytes = 512 * 1024)
-                ?: return@parallelUntil null
+            val declaredMp4 = lane.type == "mp4" || lane.url.substringBefore('?').endsWith(".mp4", ignoreCase = true)
+            val probeHeaders = if (declaredMp4) PLAYBACK_HEADERS + ("Range" to "bytes=0-127") else PLAYBACK_HEADERS
+            val response = http.fetch(
+                lane.url,
+                probeHeaders,
+                timeoutMs = 4_000L,
+                maxBytes = if (declaredMp4) 1024 else 512 * 1024,
+            ) ?: return@parallelUntil null
             if (!response.ok) return@parallelUntil null
             val isHls = response.text.contains("#EXTM3U")
-            val declaredType = lane.type.orEmpty()
-            val looksMp4 = declaredType == "mp4" ||
-                lane.url.substringBefore('?').endsWith(".mp4", ignoreCase = true) ||
+            val looksMp4 = declaredMp4 ||
                 response.header("content-type").startsWith("video/", ignoreCase = true)
             if (!isHls && !looksMp4) return@parallelUntil null
 

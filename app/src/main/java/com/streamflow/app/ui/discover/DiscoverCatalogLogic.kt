@@ -27,12 +27,32 @@ internal fun discoverTopBarFilters(isTv: Boolean): List<DiscoverFilter> =
 
 internal val DiscoverShelfOrder: List<String> = listOf(
     "Trending Today",
+    "Trending Movies This Week",
     "Trending TV Shows",
     "Now Playing",
+    "New Releases",
+    "Latest Movies",
     "Popular Movies",
+    "Box Office Hits",
     "Top Rated Movies",
+    "IMDb Top Rated",
+    "Critically Acclaimed",
+    "Hidden Gems",
+    "Recently Added",
     "Popular TV Shows",
+    "On Netflix",
+    "On Prime Video",
+    "On Apple TV+",
+    "On Disney+",
+    "On Max",
+    "On Hulu",
+    "On Crunchyroll",
+    "Anime Series",
+    "Korean Dramas",
+    "Bollywood & Hindi",
     "Top Rated TV Shows",
+    "Latest TV Shows",
+    "New TV Shows",
     "Action & Adventure",
     "Sci-Fi & Fantasy",
     "Thriller & Mystery",
@@ -43,6 +63,9 @@ internal val DiscoverShelfOrder: List<String> = listOf(
     "Romance",
     "Family Movies",
     "Documentaries",
+    "Animated Movies",
+    "Anime Movies",
+    "Classic Movies",
     "Action & Adventure TV",
     "Sci-Fi & Fantasy TV",
     "Drama Series",
@@ -50,6 +73,35 @@ internal val DiscoverShelfOrder: List<String> = listOf(
     "Comedy Series",
     "Anime & Animation",
 )
+
+// Shelves preferred for the full-bleed Hero so it showcases current/popular titles instead of
+// whatever happens to have the highest rating in an obscure genre row.
+private val HeroPreferredShelves = listOf(
+    "Trending Today",
+    "Trending Movies This Week",
+    "Trending TV Shows",
+    "Now Playing",
+    "New Releases",
+    "Popular Movies",
+    "Box Office Hits",
+    "Popular TV Shows",
+    "Top Rated Movies",
+    "Top Rated TV Shows",
+)
+
+private val HomeHiddenShelfNames = setOf("Adaptive Test Streams", "Open Cinema", "Latest Episodes")
+// Dedicated OTT platform shelves deduplicate only within themselves so flagship hits stay visible
+// on their platform row even when they also appear in Trending Today or Popular.
+private val OttPlatformShelfNames = setOf(
+    "On Netflix",
+    "On Prime Video",
+    "On Apple TV+",
+    "On Disney+",
+    "On Max",
+    "On Hulu",
+    "On Crunchyroll",
+)
+private const val MIN_HOME_SHELF_ITEMS = 4
 
 // Canonical genres shown as home category chips, ordered by popularity/discovery priority.
 private val CanonicalHomeGenres = listOf(
@@ -257,6 +309,106 @@ internal fun buildDiscoverGroupedCategories(
                 }.thenBy { it.first },
             )
     }
+}
+
+/**
+ * Homepage-only shelf curation: drops episode/special rows, posterless cards, titles already
+ * shown in a higher-priority shelf, and shelves left with too few titles to feel intentional.
+ * Falls back to the raw shelves when nothing survives (e.g. no TMDB key / posterless sources).
+ */
+internal fun curateDiscoverHomeShelves(
+    grouped: List<Pair<String, List<StreamContent>>>,
+): List<Pair<String, List<StreamContent>>> {
+    val seenKeys = HashSet<String>()
+    val curated = ArrayList<Pair<String, List<StreamContent>>>(grouped.size)
+    for ((title, items) in grouped) {
+        if (title in HomeHiddenShelfNames) continue
+        val isOttShelf = title in OttPlatformShelfNames
+        val shelfKeys = HashSet<String>()
+        val unique = items.filter { item ->
+            if (item.contentType == ContentType.EPISODE) return@filter false
+            if (item.posterUrl.isNullOrBlank()) return@filter false
+            val key = TmdbCatalogClient.stableContentKey(item)
+            val alreadySeenGlobally = !isOttShelf && key in seenKeys
+            !alreadySeenGlobally && shelfKeys.add(key)
+        }
+        if (unique.size >= MIN_HOME_SHELF_ITEMS) {
+            if (!isOttShelf) seenKeys.addAll(shelfKeys)
+            curated.add(title to unique)
+        }
+    }
+    if (curated.isNotEmpty()) return curated
+    return grouped.filter { it.first != "Adaptive Test Streams" && it.first != "Open Cinema" }
+}
+
+/**
+ * Selects Hero slides: personalized picks first, then current/popular shelves (max 2 per shelf),
+ * then a rating fallback. Avoids rating-only selection surfacing obscure high-rated titles.
+ */
+internal fun selectDiscoverHeroItems(
+    catalog: List<StreamContent>,
+    recommended: List<StreamContent>,
+    limit: Int = 6,
+    minRating: Double = 6.0,
+): List<StreamContent> {
+    if (limit <= 0) return emptyList()
+    val selected = LinkedHashMap<String, StreamContent>()
+    fun consider(item: StreamContent): Boolean {
+        if (selected.size >= limit) return false
+        if (item.contentType == ContentType.EPISODE || item.contentType == ContentType.LIVE_CHANNEL) return false
+        if (item.backdropUrl.isNullOrBlank()) return false
+        val rating = item.rating
+        if (rating != null && rating < minRating) return false
+        val key = TmdbCatalogClient.stableContentKey(item)
+        if (key in selected) return false
+        selected[key] = item
+        return true
+    }
+
+    var recommendedAccepted = 0
+    for (item in recommended) {
+        if (consider(item)) {
+            recommendedAccepted++
+            if (recommendedAccepted >= 2) break
+        }
+    }
+
+    if (selected.size < limit) {
+        val byCategory = catalog.groupBy { it.category }
+        // First pass keeps the Hero varied (max 2 slides per current/popular shelf).
+        for (shelf in HeroPreferredShelves) {
+            var acceptedFromShelf = 0
+            for (item in byCategory[shelf].orEmpty()) {
+                if (consider(item)) {
+                    acceptedFromShelf++
+                    if (acceptedFromShelf >= 2) break
+                }
+            }
+            if (selected.size >= limit) break
+        }
+        // Second pass backfills from those same shelves before touching rating-only fallbacks.
+        if (selected.size < limit) {
+            for (shelf in HeroPreferredShelves) {
+                for (item in byCategory[shelf].orEmpty()) {
+                    consider(item)
+                    if (selected.size >= limit) break
+                }
+                if (selected.size >= limit) break
+            }
+        }
+    }
+
+    if (selected.size < limit) {
+        val pool = (recommended + catalog)
+            .asSequence()
+            .filter { !it.backdropUrl.isNullOrBlank() }
+            .sortedByDescending { it.rating ?: 0.0 }
+        for (item in pool) {
+            consider(item)
+            if (selected.size >= limit) break
+        }
+    }
+    return selected.values.toList()
 }
 
 internal fun formatMinutesSeconds(ms: Long): String {

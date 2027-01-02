@@ -87,6 +87,9 @@ import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -168,8 +171,9 @@ fun NativeDiscoverScreen(
     val genreFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     var wasOverlayCovered by remember { mutableStateOf(false) }
 
+    val latestIsOverlayCovered by androidx.compose.runtime.rememberUpdatedState(isOverlayCovered)
     fun recordFocus(key: String) {
-        if (!isOverlayCovered && !focusMemory.isRestoring) {
+        if (!latestIsOverlayCovered && !focusMemory.isRestoring) {
             focusMemory.key = key
         }
     }
@@ -573,12 +577,18 @@ fun NativeDiscoverScreen(
         )
     }
 
-    val groupedCategories = remember(filteredItems, selectedCategoryName, searchQuery) {
-        buildDiscoverGroupedCategories(
+    val groupedCategories = remember(filteredItems, selectedFilter, selectedCategoryName, searchQuery) {
+        val grouped = buildDiscoverGroupedCategories(
             filteredItems = filteredItems,
             selectedCategoryName = selectedCategoryName,
             searchQuery = searchQuery,
         )
+        // Never hide user-saved Watchlist items behind the home shelf minimum-size threshold.
+        if (selectedFilter != DiscoverFilter.WATCHLIST && selectedCategoryName == null && searchQuery.isBlank()) {
+            curateDiscoverHomeShelves(grouped)
+        } else {
+            grouped
+        }
     }
 
     LaunchedEffect(availableGenres, selectedCategoryName) {
@@ -631,18 +641,83 @@ fun NativeDiscoverScreen(
         if (selectedFilter != DiscoverFilter.ALL || searchQuery.isNotBlank() || selectedCategoryName != null) {
             emptyList()
         } else {
-            (recommendations.items + catalog)
-                .asSequence()
-                .filter { !it.backdropUrl.isNullOrBlank() }
-                .sortedByDescending { it.rating ?: 0.0 }
-                .distinctBy { TmdbCatalogClient.stableContentKey(it) }
-                .take(6)
-                .toList()
+            selectDiscoverHeroItems(catalog = catalog, recommended = recommendations.items)
         }
     }
     val shelfStartPad = if (isTv) 66.dp else 16.dp
     val shelfEndPad = if (isTv) 20.dp else 16.dp
     val showFullBleedHero = heroItems.isNotEmpty() && !showSkeleton
+    val appContext = LocalContext.current
+    var dwellPrefetchItem by remember { mutableStateOf<StreamContent?>(null) }
+
+    // TV focus-dwell prefetch (220 ms): cancelled immediately when D-pad moves past a card,
+    // so only the title the user pauses on warms its clean textless hero + official logo PNG.
+    LaunchedEffect(dwellPrefetchItem, onLoadHeroArtwork, isOnline, isOverlayCovered) {
+        val target = dwellPrefetchItem ?: return@LaunchedEffect
+        if (!isTv || !isOnline || isOverlayCovered || onLoadHeroArtwork == null) return@LaunchedEffect
+        delay(220L)
+        val artwork = TmdbCatalogClient.getCachedDetailsArtwork(target) ?: try {
+            onLoadHeroArtwork(target)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (artwork != null) {
+            prefetchOfficialTitleLogo(
+                appContext,
+                artwork.logoUrl ?: TmdbCatalogClient.metahubLogoUrl(target.imdbId),
+            )
+            prefetchDetailsHeroImage(
+                context = appContext,
+                imageUrl = artwork.heroBackdropUrl,
+                isTv = true,
+                memoryCache = true,
+            )
+        }
+    }
+
+    // Quietly pre-warm the first 6 visible non-Hero titles after initial render (2-at-a-time,
+    // hero image disk-only to protect 2 GB TV RAM) so first-time opens show clean art + logo right away.
+    LaunchedEffect(groupedCategories, onLoadHeroArtwork, isOnline, isOverlayCovered) {
+        if (!isOnline || isOverlayCovered || onLoadHeroArtwork == null) return@LaunchedEffect
+        val heroKeys = heroItems.mapTo(mutableSetOf()) { TmdbCatalogClient.stableContentKey(it) }
+        val candidates = groupedCategories.asSequence()
+            .flatMap { it.second.asSequence() }
+            .filter { it.tmdbId != null && TmdbCatalogClient.stableContentKey(it) !in heroKeys }
+            .distinctBy { TmdbCatalogClient.stableContentKey(it) }
+            .take(6)
+            .toList()
+        if (candidates.isEmpty()) return@LaunchedEffect
+        delay(150L)
+        candidates.chunked(2).forEach { pair ->
+            coroutineScope {
+                pair.map { item ->
+                    async {
+                        val artwork = TmdbCatalogClient.getCachedDetailsArtwork(item) ?: try {
+                            onLoadHeroArtwork(item)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (artwork != null) {
+                            prefetchOfficialTitleLogo(
+                                appContext,
+                                artwork.logoUrl ?: TmdbCatalogClient.metahubLogoUrl(item.imdbId),
+                            )
+                            prefetchDetailsHeroImage(
+                                context = appContext,
+                                imageUrl = if (isTv) artwork.heroBackdropUrl else artwork.heroPosterUrl,
+                                isTv = isTv,
+                                memoryCache = false,
+                            )
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+    }
 
     // Prune stale focus requesters so long sessions across searches/refreshes stay memory-bounded.
     LaunchedEffect(groupedCategories, watchlist, continueWatching, selectedCategoryName) {
@@ -1237,7 +1312,7 @@ fun NativeDiscoverScreen(
                             val cardKey = "grid-$activeCat-${content.id}"
                             val cardReq = remember(cardKey, rowIdx, colIdx, isTv) {
                                 if (rowIdx == 0 && colIdx == 0 && isTv) {
-                                    initialFocusRequester
+                                    initialFocusRequester.also { cardFocusRequesters[cardKey] = it }
                                 } else {
                                     cardFocusRequesters.getOrPut(cardKey) { FocusRequester() }
                                 }
@@ -1250,7 +1325,12 @@ fun NativeDiscoverScreen(
                                 rankNumber = null,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .onFocusChanged { if (it.hasFocus) recordFocus(cardKey) }
+                                    .onFocusChanged {
+                                        if (it.hasFocus) {
+                                            recordFocus(cardKey)
+                                            if (isTv) dwellPrefetchItem = content
+                                        }
+                                    }
                                     .focusRequester(cardReq),
                                 onClick = {
                                     captureOpenKey(cardKey)

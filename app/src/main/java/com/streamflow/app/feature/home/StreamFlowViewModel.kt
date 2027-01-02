@@ -469,6 +469,33 @@ class StreamFlowViewModel(
         return repo.fetchHeroArtwork(currentTmdbApiKey(), content)
     }
 
+    suspend fun fetchOnlineSubtitles(
+        content: StreamContent,
+        season: Int? = null,
+        episode: Int? = null,
+        streamTitleHint: String? = null,
+    ): List<com.streamflow.app.integrations.subtitles.OnlineSubtitle> {
+        val apiKey = currentTmdbApiKey().trim()
+        val imdbId = content.imdbId?.takeIf { it.isNotBlank() }
+            ?: if (apiKey.isNotEmpty() && content.tmdbId != null && content.tmdbId > 0) {
+                com.streamflow.app.integrations.providers.TmdbCatalogClient
+                    .fetchExternalIds(apiKey, content.tmdbId, content.contentType)
+                    ?.imdbId
+            } else {
+                null
+            }
+        if (imdbId.isNullOrBlank()) return emptyList()
+        val preferredLang = uiState.value.preferences.preferredSubtitleLanguage.languageCode
+        return com.streamflow.app.integrations.subtitles.OpenSubtitlesClient.shared.fetchSubtitles(
+            imdbId = imdbId,
+            contentType = content.contentType,
+            season = season,
+            episode = episode,
+            preferredLanguageCode = preferredLang,
+            streamTitleHint = streamTitleHint,
+        )
+    }
+
     suspend fun fetchSeasonEpisodes(tmdbId: Int, seasonNumber: Int): List<TmdbEpisodeDetails> {
         val repo = nativeCatalogRepository ?: return emptyList()
         return repo.fetchSeasonEpisodes(currentTmdbApiKey(), tmdbId, seasonNumber)
@@ -545,11 +572,10 @@ class StreamFlowViewModel(
                         .onFailure { failedCount++ }
                 }
             }
-            probeScrapers(force = true)
             statusMessage.value = when {
-                repos.isEmpty() -> "Sources refreshed · probing providers…"
-                failedCount == 0 -> "Refreshed catalog & $refreshedCount plugin repo(s) · probing providers…"
-                else -> "Refreshed $refreshedCount repo(s), $failedCount failed · probing providers…"
+                repos.isEmpty() -> "Sources refreshed"
+                failedCount == 0 -> "Refreshed catalog & $refreshedCount plugin repo(s)"
+                else -> "Refreshed $refreshedCount repo(s), $failedCount failed"
             }
         }
     }
@@ -969,9 +995,9 @@ class StreamFlowViewModel(
                 val reordered = listOf(candidate) + ordered.filterNot { it.url == candidate.url }
                 return result to reordered
             }
-            // Evict cached resolution so a stale/dead signed link is not served again on retry.
-            nativeCatalogRepository?.evictResolutionCacheFor(content, season ?: 1, episode ?: 1)
         }
+        // Only evict cached resolution after every candidate in the queue fails.
+        nativeCatalogRepository?.evictResolutionCacheFor(content, season ?: 1, episode ?: 1)
         val fallback = resolveDirectPlayback(content, season, episode)
         return fallback to ordered
     }
@@ -1478,7 +1504,13 @@ class StreamFlowViewModel(
     /** Exports user data (no API keys or secrets) as versioned JSON. */
     suspend fun exportBackupJson(): Result<String> {
         val repo = backupRepository ?: return Result.failure(IllegalStateException("Backup is unavailable."))
-        return runCatching { repo.exportBackup() }
+        return try {
+            withContext(Dispatchers.IO) { Result.success(repo.exportBackup()) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     fun importBackupJson(raw: String) {

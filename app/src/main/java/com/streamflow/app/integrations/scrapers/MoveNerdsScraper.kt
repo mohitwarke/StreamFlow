@@ -63,7 +63,7 @@ class MoveNerdsScraper(private val http: ScraperHttp) : NativeScraper {
                 s.str("providerName") ?: "HLS", headers)
         }
         // Servers that no longer answer are dropped before they reach the player.
-        val alive = parallelUntil<Src, Src>(found, 4_000L) { src ->
+        val alive = parallelUntil<Src, Src>(found, timeoutMs = 4_000L, overallTimeoutMs = 9_000L) { src ->
             val r = http.fetch(src.url, src.headers, timeoutMs = 4_000, maxBytes = 64 * 1024)
             if (r != null && r.ok && r.text.contains("#EXTM3U")) src else null
         }

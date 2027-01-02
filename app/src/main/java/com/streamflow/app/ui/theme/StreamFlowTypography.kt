@@ -42,71 +42,77 @@ object StreamFlowType {
         lineHeightStyle = trimBoth,
     )
 
-    val screenTitle = TextStyle(
-        fontFamily = family,
-        fontWeight = FontWeight.Bold,
-        fontSize = 34.sp,
-        lineHeight = 38.sp,
-        letterSpacing = (-1.0).sp,
-        color = StreamFlowColors.OnBackground,
-        platformStyle = noPadding,
-        lineHeightStyle = trimBoth,
-    )
+    val screenTitle: TextStyle
+        get() = TextStyle(
+            fontFamily = family,
+            fontWeight = FontWeight.Bold,
+            fontSize = 34.sp,
+            lineHeight = 38.sp,
+            letterSpacing = (-1.0).sp,
+            color = StreamFlowColors.OnBackground,
+            platformStyle = noPadding,
+            lineHeightStyle = trimBoth,
+        )
 
-    val screenTitleMobile = TextStyle(
-        fontFamily = family,
-        fontWeight = FontWeight.Bold,
-        fontSize = 28.sp,
-        lineHeight = 32.sp,
-        letterSpacing = (-0.7).sp,
-        color = StreamFlowColors.OnBackground,
-        platformStyle = noPadding,
-        lineHeightStyle = trimBoth,
-    )
+    val screenTitleMobile: TextStyle
+        get() = TextStyle(
+            fontFamily = family,
+            fontWeight = FontWeight.Bold,
+            fontSize = 28.sp,
+            lineHeight = 32.sp,
+            letterSpacing = (-0.7).sp,
+            color = StreamFlowColors.OnBackground,
+            platformStyle = noPadding,
+            lineHeightStyle = trimBoth,
+        )
 
-    val sectionTitle = TextStyle(
-        fontFamily = family,
-        fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.55).sp,
-        color = StreamFlowColors.OnBackground,
-        platformStyle = noPadding,
-        lineHeightStyle = trimBoth,
-    )
+    val sectionTitle: TextStyle
+        get() = TextStyle(
+            fontFamily = family,
+            fontWeight = FontWeight.Bold,
+            fontSize = 24.sp,
+            lineHeight = 28.sp,
+            letterSpacing = (-0.55).sp,
+            color = StreamFlowColors.OnBackground,
+            platformStyle = noPadding,
+            lineHeightStyle = trimBoth,
+        )
 
-    val sectionTitleMobile = TextStyle(
-        fontFamily = family,
-        fontWeight = FontWeight.Bold,
-        fontSize = 19.sp,
-        lineHeight = 23.sp,
-        letterSpacing = (-0.35).sp,
-        color = StreamFlowColors.OnBackground,
-        platformStyle = noPadding,
-        lineHeightStyle = trimBoth,
-    )
+    val sectionTitleMobile: TextStyle
+        get() = TextStyle(
+            fontFamily = family,
+            fontWeight = FontWeight.Bold,
+            fontSize = 19.sp,
+            lineHeight = 23.sp,
+            letterSpacing = (-0.35).sp,
+            color = StreamFlowColors.OnBackground,
+            platformStyle = noPadding,
+            lineHeightStyle = trimBoth,
+        )
 
-    val cardTitle = TextStyle(
-        fontFamily = family,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 17.sp,
-        letterSpacing = (-0.15).sp,
-        color = StreamFlowColors.OnBackground,
-        platformStyle = noPadding,
-        lineHeightStyle = trimBoth,
-    )
+    val cardTitle: TextStyle
+        get() = TextStyle(
+            fontFamily = family,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            lineHeight = 17.sp,
+            letterSpacing = (-0.15).sp,
+            color = StreamFlowColors.OnBackground,
+            platformStyle = noPadding,
+            lineHeightStyle = trimBoth,
+        )
 
-    val meta = TextStyle(
-        fontFamily = family,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 15.sp,
-        letterSpacing = 0.sp,
-        color = StreamFlowColors.Muted,
-        platformStyle = noPadding,
-        lineHeightStyle = trimBoth,
-    )
+    val meta: TextStyle
+        get() = TextStyle(
+            fontFamily = family,
+            fontWeight = FontWeight.Medium,
+            fontSize = 12.sp,
+            lineHeight = 15.sp,
+            letterSpacing = 0.sp,
+            color = StreamFlowColors.Muted,
+            platformStyle = noPadding,
+            lineHeightStyle = trimBoth,
+        )
 
     val button = TextStyle(
         fontFamily = family,
@@ -118,14 +124,15 @@ object StreamFlowType {
         lineHeightStyle = trimBoth,
     )
 
-    val body = TextStyle(
-        fontFamily = family,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 19.sp,
-        letterSpacing = 0.sp,
-        color = StreamFlowColors.OnSurface,
-        platformStyle = noPadding,
-        lineHeightStyle = trimBoth,
-    )
+    val body: TextStyle
+        get() = TextStyle(
+            fontFamily = family,
+            fontWeight = FontWeight.Normal,
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
+            letterSpacing = 0.sp,
+            color = StreamFlowColors.OnSurface,
+            platformStyle = noPadding,
+            lineHeightStyle = trimBoth,
+        )
 }

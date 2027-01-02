@@ -12,14 +12,23 @@ See `AGENTS.md` and `Plan.md` for repository-wide conventions and status.
   - CineJoy is a private encrypted backend; only suitable as an optional Website bookmark.
   - CineLite has a real API, but playback requires a Cloudflare Turnstile clearance and its
     embed reuses providers StreamFlow already covers.
-- **First candidate: the Vidy / Movy / Racz shared backend.** Treat the three frontends as one
-  backend. Verify it first as a Go/No-Go gate.
-- **Backups:** VidRift, CineSrc, and VidFast — only after playback + Android WebView/device +
-  dedupe checks pass.
+- **Decision — GO native for the Vidy / Movy / Racz shared backend.** Treat the three frontends
+  as one backend (`streamflow-vidy`, display name `Vidy`). The direct API, local payload decrypt,
+  HLS/MP4 playback path, headers, subtitles, and anime path passed the Phase 1 probe gate (see
+  probe log below). Implementation followed in `VidyScraper.kt`; the phone-emulator Sources Hub
+  probe (`Healthy · 13 links`) and actual Media3 playback passed on 2027-01-02, with the 48–72 h
+  stability recheck and TV/Hisense pass still pending before release.
+- **Backups:** VidRift, CineSrc, and VidFast are deferred unless Vidy device playback fails or a
+  gap remains.
 - **Do not add a new player engine.** StreamFlow already has Media3 + the WebView player +
   external-player handoff + native-to-web auto-fallback. If "fallback player" means another
   web embed, only add a verified, non-duplicate embed (not CineLite/CineJoy).
-- **No source-expansion code has been implemented yet.** Only this plan file was added.
+- **Source-expansion code implemented:** `VidyScraper.kt` (`streamflow-vidy`, one provider, curated
+  movie/TV lanes + Vidy's Anikoto anime path) is registered in `NativeScrapers.defaultProviders`.
+  No backups or CineJoy/CineLite are being added. Phone-emulator probe/playback passed on
+  2027-01-02; the 48–72 h stability recheck and TV/Hisense pass remain release gates, while
+  desktop JVM live API access to `/seed` and `/{lane}/sources` is still Cloudflare-WAF blocked
+  (see the probe log below).
 
 ## Baseline (as of 2027-01-02)
 
@@ -81,16 +90,45 @@ in Library/Websites only, if the user explicitly wants it.
   friction (bad on TV remote), a third-party proxy, and duplicates MegaPlay/VidNest/Stremio
   sources. Park unless the user explicitly wants a manual bookmark embed.
 
-### Vidy / Movy / Racz — top candidate (needs verification)
+### Vidy / Movy / Racz — GO native (approved for implementation)
 
-- Treat `vidy.st`, Movy, and Racz frontends as one backend to avoid duplicate entries.
+- Treat `vidy.st`, Movy, and Racz frontends as one backend (`streamflow-vidy`, display name
+  `Vidy`) to avoid duplicate entries.
 - Headless Chrome test on `https://www.vidy.st/movie/550`:
   - reached `readyState=4`, `currentTime` ~8 s, **1920×1080**, duration ~8348 s.
-- Observed network hosts:
-  - API: `api.wecollege.net` (`/miami/sources` observed), `db.wecollege.net`.
-  - Media hosts: `moon.goldenkite.top`, `ultramoss.top`.
-- **Next:** determine whether this is a clean direct API usable from native Kotlin, or only a
-  JS/token-protected player. Full steps are in Phase 1 below.
+- **Flow:** `GET https://api.wecollege.net/seed?mediaId={tmdbId}` returns
+  `{"seed":"...","ttlMs":30000}`. Then each lane is
+  `GET https://api.wecollege.net/{lane}/sources?title=...&mediaType=movie|tv&year=...&tmdbId=...&imdbId=...&seasonId=...&episodeId=...&seed=...`.
+  The API requires browser-like `User-Agent` + `Referer: https://www.vidy.st/` (and accepts
+  `Origin: https://www.vidy.st` + JSON `Accept`); requests without those get Cloudflare 403.
+  Payloads are a local client-side stream cipher (`mvm1` + `fmix32`/FNV/LCG keystream, base64url)
+  — no external decrypt service, JS execution, login, DRM, or CAPTCHA bypass.
+- **Curated movie/TV lanes for the native provider:** `miami` (master playlist, 4K/1080p/720p/480p
+  + 24 sidecar VTT subtitles), `chicago`, `detroit`, `reno` (skip broken subtitle list),
+  `seattle` (skip broken subtitle list), `phoenix`, `portland`, `munich` (German), `berlin`
+  (direct MP4 when present; `title not found on kinoger` is a normal miss), `paris` (multi-audio
+  with HLS-embedded fr/en audio + VTT subtitle renditions), and `mumbai` (multi-audio + VTT).
+  Skipped lanes: `nashville` (DASH WebM), `austin`/`delhi` (IP-bound HLS plus HTTP 200
+  `text/html` masters), `vegas` (slow/mixed Streamtape MP4), `cancun` (empty/500).
+- **Anime path (included in the same Vidy provider, not a duplicate provider):**
+  `GET https://anime.vidy.st/api/search?keyword=...&page=1` →
+  `GET https://api.wecollege.net/anikoto/sources-id?providerId={slug}&episodeId={n}&dub=false`.
+  The response has `mediaSources.sources` (10 HLS entries for Jujutsu Kaisen S1E1: Vidstream-2,
+  HD-2, VidPlay at 1080p/720p/480p for SUB/DUB) and VTT subtitles on `mbph.warmsquare.top`.
+  Anime media/subtitles are protected by the same `Referer: https://www.vidy.st/`; the subtitle
+  URL is extensionless, so Vidy must declare `text/vtt` explicitly.
+- **Headers/subtitles:** `Referer: https://www.vidy.st/` (plus Chrome UA) is sufficient for
+  selected-lane manifests/variants/segments and subtitles; missing `Referer` returns 403 on the
+  selected `warmsquare.top`/`goldenkite.top` hosts and on `mbph` subtitles. Media3's
+  same-origin-family routing sees `sun*.warmsquare.top` and `mbph.warmsquare.top` as the same
+  root (`warmsquare.top`) and sends video headers to subtitles. Paris subtitles are HLS-embedded
+  `.vtt` renditions. Miami subtitles are same-host VTT and require `Referer`.
+- **Dedupe:** grep of the app for `warmsquare`, `goldenkite`, `ultramoss`, `finepulfe`,
+  `luixa456`, `morrisonisaac`, `playhq`, `ourmovie`, `wecollege`, `sun1.*`, and `sun2.*` found
+  no matches outside docs; no current native/embed host overlap. Vidy's anime path overlaps
+  Anikoto's source backend, but Anikoto is not implemented in StreamFlow yet, so this is a new
+  provider rather than a duplicate wrapper; do not add a separate Anikoto provider later without
+  checking overlap.
 
 ### CineSrc — partial candidate
 
@@ -219,16 +257,20 @@ Start here before editing app code.
 
 | Check | Result | Notes |
 |---|---|---|
-| Movie 550 playback screenshot/state | pending | headless Chrome: readyState=4, 1920×1080, ~8348 s |
-| Second movie | pending | |
-| TV S01E01 | pending | |
-| API direct (no JS) | pending | `api.wecollege.net/miami/sources`, `db.wecollege.net` |
-| HLS master/audio/subtitles | pending | hosts `moon.goldenkite.top`, `ultramoss.top` |
-| Segment fetch / MIME / disguised extensions | pending | check Content-Type vs bytes (TS/fMP4), `.png`/`.jpg`/extensionless segments |
-| Header enforcement on master/variant/segment | pending | exact Referer/Origin/UA; Media3 parity |
-| Dedupe vs existing providers | pending | |
-| Repeat probe / token expiry | pending | |
-| Android WebView/device | pending | |
+| Movie 550 (Fight Club) playback | PASS | Headless Chrome `readyState=4`, 1920×1080, ~8348 s; Miami 4 variants + master, Berlin direct MP4 1080p/720p/360p (HEAD 200 `video/mp4`, Range 206, ftyp bytes). |
+| Second movie (Dune: Part Two, 693134) | PASS | 11 curated lanes returned in 3113 ms parallel; Miami master 4K 3840×2160, Chicago/Detroit/Reno/Seattle/Phoenix/Portland/Munich/Paris/Mumbai HLS; Berlin 500 `title not found on kinoger`. |
+| TV S01E01 (Breaking Bad, 1396) | PASS | 11 curated lanes returned in 388 ms parallel; Miami 4K master; Chicago/Detroit/Reno/Seattle/Phoenix/Portland/Munich/Paris/Mumbai HLS; Seattle segments returned 400 upstream (lane remains lower fallback). |
+| Second TV (Game of Thrones S01E01, 1399) | PASS | 1789 ms parallel: Miami/Chicago/Detroit/Reno/Seattle/Phoenix/Portland/Paris/Mumbai returned sources; Munich 500, Berlin miss. |
+| Anime (Jujutsu Kaisen S01E01, 95479) | PASS | Vidy search → Anikoto `sources-id` 200: 10 HLS sources (Vidstream-2/HD-2 1080p masters; VidPlay 1080p/720p/480p SUB/DUB media playlists) + 10 VTT subtitles; One Piece S1E1 also 10 sources + 1 subtitle; Frieren search distinguishes Season 1, Season 2, and mini anime. |
+| API direct (no JS) | PASS | Seed + lane requests direct over HTTP; local payload decrypt verified against live movie/TV responses. UA+Referer required for seed/API; no DB endpoint needed. |
+| HLS master/audio/subtitles | PASS | Miami master 4K + 24 VTT on `moon.goldenkite.top`; Paris master 720p `fr`/`en` audio + 2–4 HLS subtitle renditions on `free.finepulfe.xyz`; Mumbai master 1080p 7 audio languages (`hi/en/ta/te/kn/bn/mr`) + 1 VTT on `sun1`/`mbph`; anime masters 1080p on `sun1`/`sun2`. |
+| Segment fetch / MIME / disguised extensions | PASS | Moon/Lightcobra fMP4 (`video/mp4` `ftyp`/`moof`, Range 206); Chicago/Portland/Munich TS (`video/mp2t` or wrong `image/jpeg`, bytes `0x47` sync, Range 206); Detroit fMP4 (`styp` bytes despite `image/jpeg`, Range 200); Phoenix/Reno TS; Seattle Dune TS (`application/octet-stream`, Range 206) while Breaking Bad segments 400; Mumbai TS despite `text/html`/`application/javascript`; Paris TS Range 206; Berlin MP4 `ftyp`. No disguised `.png` segments. |
+| Header enforcement on master/variant/segment | PASS | Referer-only succeeds on moon/sun selected hosts and mbph subtitles; no Referer returns 403. Paris segments/subs work with or without Referer. Media3 same-root routing covers `warmsquare.top` and `goldenkite.top` video→subtitle. |
+| Subtitles | PASS with exclusions | Miami 24 VTT (ref 200, no ref 403); Mumbai 1 VTT (ref 200, body VTT despite `image/jpeg`/`text/html` Content-Type); Paris 2–4 HLS VTT renditions; anime 10 VTT via `mbph` (ref 200, no ref 403, extensionless URL → explicit `text/vtt`). Reno/Seattle subtitle lists excluded (Reno Cloudflare 451, Seattle playhq HTTP 400). |
+| Dedupe vs existing providers | PASS | No host/backend overlap found in app source; Vidy anime backend is the future Anikoto path, not currently shipped. |
+| Repeat probe / token expiry | PASS with follow-up | Repeated live probes returned fresh tokens across movie/TV/anime. Seed TTL 30 s; Miami playlist token timestamp issue+~6 h; segment `expires` issue+~3 h (inferred from timestamps, not waited out). 48–72 h stability recheck remains pending. |
+| Android WebView/device | PASS (phone emulator, 2027-01-02) | Android 14 phone emulator (`emulator-5554`) with the actual app build: Sources Hub auto-probe for Vidy on Dune: Part Two (693134) reported **Healthy · 13 links · 9.5 s**; Details Sources for Dune: Part Three showed Vidy 1080p HLS/MP4 lanes (Detroit/Phoenix/Reno/Berlin, with `CC (1)` where present) alongside VidRock/MoveNerds/CNCVerse; selecting Vidy Detroit played real video frames in Media3 ExoPlayer. Live source resolution also auto-switched a VidRock playback session to a better Vidy 1080p source (`Better source found`). One earlier probe on the previous build returned `Vidy seed HTTP 403 · 3.2s` (transient WAF/rate-limit response); the subsequent on-device probe and details resolution succeeded without any evasion. TV/Hisense pass remains pending (TV AVD has no outbound data). |
+| JVM implementation live probe (2027-01-02) | PARTIAL | Running the actual Kotlin `VidyScraper` on desktop JVM: anime path (`anime.vidy.st/api/search` → `api.wecollege.net/anikoto/sources-id` → `sun*.warmsquare.top` masters + `mbph` VTT) returned 10 HLS sources for Jujutsu Kaisen S01E01 (1080p SUB/DUB, 10 subtitles) in 2.5 s. However, `GET /seed` and `/{lane}/sources` return Cloudflare `{"error":"forbidden"}` HTTP 403 to desktop OkHttp and curl while Node's HTTP client receives 200 on the same paths with identical browser headers. OkHttp gets 403 on both HTTP/1.1 and HTTP/2, so this looks like a desktop TLS/network WAF response; no TLS-fingerprint or WAF circumvention was attempted. The phone-emulator gate above subsequently passed for movie/TV lanes. |
 
 ## Phase 2 — Validate backup candidates
 
@@ -297,7 +339,16 @@ Do one provider at a time; keep changes focused and test alongside code.
 
 ## Open Decisions / Notes for Next AI
 
-- Do not edit files under `integrations/` until Phase 1 Go/No-Go is recorded.
+- **Phase 1 decision recorded: GO native for Vidy.** `streamflow-vidy` is implemented with curated
+  movie/TV lanes + Vidy anime path and local `mvm1` decrypt verified against an independent JS
+  vector. The phone-emulator gate passed on 2027-01-02 (Sources Hub probe `Healthy · 13 links ·
+  9.5 s` for Dune: Part Two; Vidy 1080p HLS playback rendered real video in Media3 for Dune: Part
+  Three). Desktop JVM still gets Cloudflare 403 on `/seed`/`/{lane}/sources`, and one early
+  emulator probe also hit a transient `seed HTTP 403` before later passes succeeded — do not
+  attempt TLS/WAF evasion. Remaining release gates: 48–72 h stability recheck and a TV/Hisense
+  pass when network-capable hardware is available. If the 403 becomes persistent on Android,
+  mark movie/TV lanes NO-GO from this network and decide between anime-only Vidy or Phase 2
+  backups.
 - Keep research probe artifacts out of the repo; clean temporary Chrome processes/profiles.
 - For headless Chrome/CDP probes, use a local Chrome install with a temporary profile and avoid
   committing machine-specific install paths.
@@ -313,9 +364,14 @@ Do one provider at a time; keep changes focused and test alongside code.
 
 ## Handoff Checklist
 
-- [ ] Read `AGENTS.md`, `Plan.md`, and this file.
-- [ ] Confirm no newer source-expansion changes exist in the working tree.
-- [ ] Complete Phase 1 Vidy probe log with evidence and a GO/NO-GO outcome.
-- [ ] If GO, implement only that provider with tests, then run verification commands.
-- [ ] If NO-GO, move to Phase 2 backups and record the table updates here.
+- [x] Read `AGENTS.md`, `Plan.md`, and this file.
+- [x] Confirm no newer source-expansion changes exist in the working tree.
+- [x] Complete Phase 1 Vidy probe log with evidence and a GO/NO-GO outcome (GO native).
+- [x] Implement `VidyScraper.kt` + `VidyScraperTest.kt` (5 tests incl. independent JS cipher vector,
+      local movie/TV/anime HTTP fixtures, error diagnostics); full `testDebugUnitTest` (280 tests /
+      60 suites at that time; latest full run after the other working-tree features is **283 tests /
+      61 suites, 0 failures**), `lintDebug` (0 errors / 33 warnings + 1 hint), `assembleDebug` pass.
+- [x] Device smoke on phone emulator: Sources Hub probe `Vidy Healthy · 13 links · 9.5 s`, Details Sources resolved Vidy 1080p lanes, Vidy 1080p HLS played real video in Media3, and live source resolution auto-switched to Vidy
+      (`Better source found`). 48–72 h live recheck and TV/Hisense device pass remain pending before release.
+- [ ] If Vidy fails device verification (or 403 becomes persistent on Android), move to Phase 2 backups and record the table updates here.
 - [ ] Keep probe traffic respectful; never bypass CAPTCHA/DRM/login.

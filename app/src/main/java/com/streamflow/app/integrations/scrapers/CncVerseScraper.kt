@@ -66,8 +66,12 @@ class CncVerseScraper(private val http: ScraperHttp) : NativeScraper {
             }
 
             val headers = mutableMapOf<String, String>()
-            s.optJSONObject("proxyHeaders")?.optJSONObject("request")?.let { ph ->
-                ph.keys().forEach { key -> headers[key] = ph.str(key).orEmpty() }
+            val proxyReq = s.optJSONObject("behaviorHints")
+                ?.optJSONObject("proxyHeaders")
+                ?.optJSONObject("request")
+                ?: s.optJSONObject("proxyHeaders")?.optJSONObject("request")
+            proxyReq?.let { ph ->
+                ph.keys().forEach { key -> ph.str(key)?.takeIf { it.isNotBlank() }?.let { headers[key] = it } }
             }
 
             results.add(
@@ -79,7 +83,7 @@ class CncVerseScraper(private val http: ScraperHttp) : NativeScraper {
                     quality = quality,
                     size = size,
                     provider = "CNCVerse",
-                    type = if (url.endsWith(".m3u8", true)) "hls" else "direct",
+                    type = if (url.substringBefore('?').endsWith(".m3u8", true)) "hls" else "direct",
                     headers = headers.ifEmpty { null },
                     subtitles = subtitles
                 )

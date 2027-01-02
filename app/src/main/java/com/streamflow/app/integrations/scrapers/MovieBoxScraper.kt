@@ -1,6 +1,7 @@
 // Adapted from upstream GPLv3 native scrapers (see THIRD_PARTY_NOTICES.md). Plain HTTP/JSON/HTML parsing only.
 package com.streamflow.app.integrations.scrapers
 import android.util.Base64
+import com.streamflow.app.integrations.providers.BoundedTtlCache
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -51,7 +52,7 @@ class MovieBoxScraper(private val http: ScraperHttp) : NativeScraper {
     @Volatile private var cachedToken: String? = null
     private val tokenLock = Mutex()
     @Volatile private var lastGoodHost: String? = null
-    private val resultCache = ConcurrentHashMap<String, Pair<Long, List<ScraperResult>>>()
+    private val resultCache = BoundedTtlCache<String, List<ScraperResult>>(maxEntries = 64, ttlMs = 600_000L)
 
     // ---- signing -------------------------------------------------------------------------------
 
@@ -218,7 +219,7 @@ class MovieBoxScraper(private val http: ScraperHttp) : NativeScraper {
                     val resource = policy.optJSONArray("Statement")?.optJSONObject(0)?.str("Resource")
                     if (resource != null && resource.startsWith("http")) {
                         val star = resource.lastIndexOf('*')
-                        val base = resource.substring(0, if (star < 0) resource.length - 1 else star)
+                        val base = if (star < 0) resource else resource.substring(0, star)
                         return (if (base.endsWith("/")) base else "$base/") + "index.mpd"
                     }
                 }
@@ -396,7 +397,9 @@ class MovieBoxScraper(private val http: ScraperHttp) : NativeScraper {
         if (!Regex("^\\d+$").matches(req.tmdbId)) return emptyList()
         val type = if (req.isMovie) "movie" else "tv"
         val cacheKey = "$type:${req.tmdbId}:${req.season}:${req.episode}"
-        resultCache[cacheKey]?.let { if (System.currentTimeMillis() - it.first < 600_000) return it.second }
+        if (!req.bypassCache) {
+            resultCache.get(cacheKey)?.let { return it }
+        }
 
         val brief = coroutineScope {
             // warm the (mutex-guarded) token while TMDB resolves
@@ -490,13 +493,33 @@ class MovieBoxScraper(private val http: ScraperHttp) : NativeScraper {
             }
         }
 
-        val shared = synchronized(captions) { captions.toList() }.map { ScraperSubtitle(it.url, it.url, it.label, "MovieBox", null, true) }
+        val shared = synchronized(captions) { captions.toList() }
+            .distinctBy { it.url }
+            .map {
+                ScraperSubtitle(
+                    id = it.url,
+                    url = it.url,
+                    lang = ScraperLanguage.subtitleLanguageCode(it.label) ?: it.label,
+                    addonName = "MovieBox",
+                    isStreamProvided = true,
+                    label = it.label,
+                )
+            }
         val seenKeys = HashSet<String>()
         val out = filtered
             .filter { seenKeys.add(it.url + "|" + it.quality + "|" + it.language) }
             .map { st ->
                 val own = (synchronized(capByUrl) { capByUrl[st.url + "|" + st.streamId] } ?: emptyList())
-                    .map { ScraperSubtitle(it.url, it.url, it.label, "MovieBox", null, true) }
+                    .map {
+                        ScraperSubtitle(
+                            id = it.url,
+                            url = it.url,
+                            lang = ScraperLanguage.subtitleLanguageCode(it.label) ?: it.label,
+                            addonName = "MovieBox",
+                            isStreamProvided = true,
+                            label = it.label,
+                        )
+                    }
                 ScraperResult(
                     name = "${st.quality} · ${st.format.uppercase()}",
                     title = "MovieBox · ${st.quality} · ${st.language}",
@@ -509,7 +532,7 @@ class MovieBoxScraper(private val http: ScraperHttp) : NativeScraper {
                     subtitles = if (own.isNotEmpty()) own else shared
                 )
             }
-        if (out.isNotEmpty()) resultCache[cacheKey] = System.currentTimeMillis() to out
+        if (out.isNotEmpty()) resultCache.put(cacheKey, out)
         return out
     }
 

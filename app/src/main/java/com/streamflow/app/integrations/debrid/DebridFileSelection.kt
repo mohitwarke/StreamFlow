@@ -14,7 +14,9 @@ private fun String.normalizedPath(): String = trim().replace('\\', '/').removePr
 private fun DebridFile.normalizedPath(): String = path.normalizedPath()
 
 internal fun DebridFile.isPlayableVideo(): Boolean {
-    val lower = normalizedPath().substringAfterLast('.').lowercase()
+    val fileName = normalizedPath().substringAfterLast('/')
+    if (!fileName.contains('.')) return false
+    val lower = fileName.substringAfterLast('.').lowercase()
     return ".$lower" in VIDEO_EXTENSIONS
 }
 

@@ -75,28 +75,43 @@ class TraktManager(
             if (now - last < SCROBBLE_THROTTLE_MS) return
         }
         lastScrobbleByKey[key] = now
-        runCatching { client.scrobble(request, session.accessToken, session.clientId) }
+        try {
+            client.scrobble(request, session.accessToken, session.clientId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
     }
 
+    private val refreshMutex = kotlinx.coroutines.sync.Mutex()
+
     private suspend fun freshSession(): PreferencesDataStore.TraktStoredSession? {
-        val session = preferencesRepository.readTraktSession() ?: return null
-        if (session.expiresAtMillis > clock() + TOKEN_REFRESH_WINDOW_MS) return session
-        val refreshed = client.refreshAccessToken(
-            refreshToken = session.refreshToken,
-            clientId = session.clientId,
-            clientSecret = session.clientSecret,
-        ) ?: return session
-        preferencesRepository.saveTraktSession(
-            accessToken = refreshed.accessToken,
-            refreshToken = refreshed.refreshToken,
-            expiresAtMillis = refreshed.expiresAtMillis,
-            username = session.username,
-        )
-        return session.copy(
-            accessToken = refreshed.accessToken,
-            refreshToken = refreshed.refreshToken,
-            expiresAtMillis = refreshed.expiresAtMillis,
-        )
+        val initial = preferencesRepository.readTraktSession() ?: return null
+        if (initial.expiresAtMillis > clock() + TOKEN_REFRESH_WINDOW_MS) return initial
+        return refreshMutex.lock().let {
+            try {
+                val session = preferencesRepository.readTraktSession() ?: return@let null
+                if (session.expiresAtMillis > clock() + TOKEN_REFRESH_WINDOW_MS) return@let session
+                val refreshed = client.refreshAccessToken(
+                    refreshToken = session.refreshToken,
+                    clientId = session.clientId,
+                    clientSecret = session.clientSecret,
+                ) ?: return@let session
+                preferencesRepository.saveTraktSession(
+                    accessToken = refreshed.accessToken,
+                    refreshToken = refreshed.refreshToken,
+                    expiresAtMillis = refreshed.expiresAtMillis,
+                    username = session.username,
+                )
+                session.copy(
+                    accessToken = refreshed.accessToken,
+                    refreshToken = refreshed.refreshToken,
+                    expiresAtMillis = refreshed.expiresAtMillis,
+                )
+            } finally {
+                refreshMutex.unlock()
+            }
+        }
     }
 
     private companion object {

@@ -439,6 +439,7 @@ class SourceResolver(
             language = primary.language ?: secondary.language,
             size = primary.size ?: secondary.size,
             subtitleTracks = mergedSubs,
+            subtitleCount = maxOf(primary.subtitleCount, secondary.subtitleCount),
             extraHeaders = mergedHeaders,
             hasMultiAudio = primary.hasMultiAudio || secondary.hasMultiAudio,
         )

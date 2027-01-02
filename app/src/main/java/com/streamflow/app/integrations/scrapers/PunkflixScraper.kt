@@ -53,6 +53,7 @@ class PunkflixScraper(private val http: ScraperHttp) : NativeScraper {
                 if (l.isNotBlank() && !l.equals("und", true)) langs += l
             }
         }
+        val orderedSubtitles = parsePunkflixSubtitles(data.optJSONArray("subtitles"))
         return listOf(
             ScraperResult(
                 name = "Punkflix · HLS · $quality",
@@ -62,16 +63,72 @@ class PunkflixScraper(private val http: ScraperHttp) : NativeScraper {
                 language = if (langs.isEmpty()) "English" else langs.joinToString(", "),
                 provider = "Punkflix",
                 type = "hls",
-                headers = HEADERS
+                headers = HEADERS,
+                subtitles = orderedSubtitles,
+                subtitleCount = orderedSubtitles.size,
             )
         )
     }
 
-    private companion object {
+    companion object {
         val HEADERS = mapOf(
             "Referer" to "https://player.cinezo.live/",
             "Origin" to "https://player.cinezo.live",
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36"
         )
+
+        internal fun parsePunkflixSubtitles(subsArray: org.json.JSONArray?): List<ScraperSubtitle> {
+            if (subsArray == null) return emptyList()
+            val subtitles = ArrayList<ScraperSubtitle>()
+            val seenSubUrls = HashSet<String>()
+            for (i in 0 until subsArray.length()) {
+                val sub = subsArray.optJSONObject(i) ?: continue
+                val subUrl = sub.str("url")?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) } ?: continue
+                if (!seenSubUrls.add(subUrl)) continue
+                val rawLang = sub.str("language")?.trim().orEmpty()
+                val rawTitle = sub.str("title")?.trim().orEmpty()
+                val langCode = ScraperLanguage.subtitleLanguageCode(rawLang)
+                    ?: ScraperLanguage.subtitleLanguageCode(rawTitle)
+                    ?: rawLang.ifBlank { "und" }
+                val isForced = rawTitle.contains("forced", ignoreCase = true)
+                val isSdh = rawTitle.contains("sdh", ignoreCase = true) || rawTitle.contains("cc", ignoreCase = true)
+                val baseLangName = when (langCode.lowercase()) {
+                    "en", "eng" -> "English"
+                    "hi", "hin" -> "Hindi"
+                    "es", "spa" -> "Spanish"
+                    "fr", "fra", "fre" -> "French"
+                    "de", "deu", "ger" -> "German"
+                    "ar", "ara" -> "Arabic"
+                    else -> rawLang.ifBlank { rawTitle }.ifBlank { "Subtitle" }
+                }
+                val label = when {
+                    isForced -> "$baseLangName (Forced)"
+                    isSdh -> "$baseLangName (SDH)"
+                    else -> baseLangName
+                }
+                val mime = com.streamflow.app.player.SubtitleMimeType.infer(subUrl, null)
+                subtitles += ScraperSubtitle(
+                    id = "punkflix-sub-$i-${subUrl.hashCode()}",
+                    url = subUrl,
+                    lang = langCode,
+                    addonName = "Punkflix",
+                    isStreamProvided = true,
+                    headers = HEADERS,
+                    label = label,
+                    mimeType = mime,
+                )
+            }
+            // Order full tracks before SDH and Forced so auto-selection never picks a 1-line forced track.
+            return subtitles.sortedWith(
+                compareBy<ScraperSubtitle> {
+                    val l = it.label.orEmpty()
+                    when {
+                        l.contains("Forced", ignoreCase = true) -> 2
+                        l.contains("SDH", ignoreCase = true) -> 1
+                        else -> 0
+                    }
+                },
+            )
+        }
     }
 }

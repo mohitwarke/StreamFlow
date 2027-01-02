@@ -15,10 +15,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -88,6 +91,8 @@ import com.streamflow.app.ui.components.calculateMobileDetailsHeroHeightDp
 import com.streamflow.app.ui.components.heroStretchHeight
 import com.streamflow.app.ui.components.heroStretchZoom
 import com.streamflow.app.ui.components.rememberHeroStretchState
+import com.streamflow.app.ui.components.rememberSkeletonStyle
+import com.streamflow.app.ui.components.skeletonFill
 import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
@@ -339,10 +344,18 @@ fun NativeContentDetailsScreen(
     val cachedArtwork = remember(effectiveContent.tmdbId, effectiveContent.contentType) {
         TmdbCatalogClient.getCachedDetailsArtwork(effectiveContent)
     }
-    val heroImageUrl = if (isTv) {
-        richDetails?.heroBackdropUrl ?: cachedArtwork?.heroBackdropUrl ?: placeholderHeroUrl
+    val preferredHeroUrl = if (isTv) {
+        richDetails?.heroBackdropUrl ?: cachedArtwork?.heroBackdropUrl
     } else {
-        richDetails?.heroPosterUrl ?: cachedArtwork?.heroPosterUrl ?: placeholderHeroUrl
+        richDetails?.heroPosterUrl ?: cachedArtwork?.heroPosterUrl
+    }
+    // Single clean reveal: on uncached online first opens (e.g. after Clear Data), avoid decoding
+    // and flashing the text-baked default card poster just to swap it ~400 ms later.
+    val isWaitingForCleanArtwork = preferredHeroUrl == null && !detailsLoaded && isOnline
+    val heroImageUrl = when {
+        preferredHeroUrl != null -> preferredHeroUrl
+        isWaitingForCleanArtwork -> null
+        else -> placeholderHeroUrl
     }
     val logoUrl = (richDetails?.logoUrl ?: cachedArtwork?.logoUrl)?.takeIf { it.isNotBlank() }
     val configuration = LocalConfiguration.current
@@ -373,10 +386,10 @@ fun NativeContentDetailsScreen(
     val relatedPosterWidthPx = with(heroDensity) { relatedPosterWidth.roundToPx() }
     val relatedPosterHeightPx = with(heroDensity) { (relatedPosterWidth * 1.5f).roundToPx() }
     val relatedRows = remember(relatedItems, relatedCols) { relatedItems.chunked(relatedCols) }
-    val heroImageRequest = remember(heroImageUrl, placeholderHeroUrl, context, heroWidthPx, heroHeightPx, transitionsEnabled, isTv) {
+    val heroImageRequest = remember(heroImageUrl, context, heroWidthPx, heroHeightPx, transitionsEnabled, isTv) {
         heroImageUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            val crossfadeMs = if (transitionsEnabled && placeholderHeroUrl != null && url != placeholderHeroUrl) {
-                if (isTv) 160 else 220
+            val crossfadeMs = if (transitionsEnabled) {
+                if (isTv) 160 else 200
             } else {
                 0
             }
@@ -384,7 +397,7 @@ fun NativeContentDetailsScreen(
                 .data(url)
                 .memoryCacheKey(url)
                 .diskCacheKey(url)
-                .placeholderMemoryCacheKey(placeholderHeroUrl ?: url)
+                .placeholderMemoryCacheKey(url)
                 .size(heroWidthPx, heroHeightPx)
                 .allowHardware(true)
                 .crossfade(crossfadeMs)
@@ -587,10 +600,10 @@ fun NativeContentDetailsScreen(
     val scrollOffsetPx = {
         if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset else mobileHeroHeightPx.toInt()
     }
-    val headerCollapseAlpha by remember(isTv, mobileHeroHeightPx) {
+    val headerCollapsed by remember(isTv, mobileHeroHeightPx) {
         derivedStateOf {
-            if (isTv) 0f
-            else ((scrollOffsetPx() - mobileHeroHeightPx * 0.45f) / (mobileHeroHeightPx * 0.25f)).coerceIn(0f, 1f)
+            if (isTv) false
+            else scrollOffsetPx() > mobileHeroHeightPx * 0.45f
         }
     }
     Box(modifier = modifier.fillMaxSize()) {
@@ -601,7 +614,7 @@ fun NativeContentDetailsScreen(
             .fillMaxSize()
             .then(if (!isTv) Modifier.nestedScroll(heroStretchState.nestedScrollConnection) else Modifier)
             .background(StreamFlowColors.Background),
-        contentPadding = PaddingValues(bottom = if (isTv) 48.dp else 32.dp),
+        contentPadding = PaddingValues(bottom = if (isTv) 48.dp else 32.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
     ) {
         item(key = "details-hero", contentType = "details-hero") {
         // Edge-to-edge cinematic hero:
@@ -653,6 +666,13 @@ fun NativeContentDetailsScreen(
                             },
                         ),
                 )
+            } else if (isWaitingForCleanArtwork) {
+                val skeletonStyle = rememberSkeletonStyle()
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .skeletonFill(style = skeletonStyle, cornerRadius = 0.dp),
+                )
             } else {
                 Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
                     Icon(
@@ -669,22 +689,22 @@ fun NativeContentDetailsScreen(
                 if (isTv) {
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0f to Color.Black.copy(alpha = 0.36f),
-                            0.32f to Color.Transparent,
-                            0.54f to detailsBgColor.copy(alpha = 0.48f),
-                            0.78f to detailsBgColor.copy(alpha = 0.86f),
+                            0f to Color.Black.copy(alpha = 0.40f),
+                            0.30f to Color.Transparent,
+                            0.50f to detailsBgColor.copy(alpha = 0.56f),
+                            0.74f to detailsBgColor.copy(alpha = 0.90f),
                             1f to detailsBgColor,
                         ),
                     )
                 } else {
-                    // Slightly firmer lower gradient on mobile so white Play + secondary row stay crisp over full-thumb art.
+                    // Firmer lower gradient on mobile so eyebrow, logo/title, meta, and actions stay crisp over any poster.
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0f to Color.Black.copy(alpha = 0.34f),
-                            0.30f to Color.Transparent,
-                            0.48f to detailsBgColor.copy(alpha = 0.42f),
-                            0.70f to detailsBgColor.copy(alpha = 0.86f),
-                            0.86f to detailsBgColor.copy(alpha = 0.96f),
+                            0f to Color.Black.copy(alpha = 0.36f),
+                            0.28f to Color.Transparent,
+                            0.44f to detailsBgColor.copy(alpha = 0.48f),
+                            0.66f to detailsBgColor.copy(alpha = 0.88f),
+                            0.84f to detailsBgColor.copy(alpha = 0.97f),
                             1f to detailsBgColor,
                         ),
                     )
@@ -717,6 +737,12 @@ fun NativeContentDetailsScreen(
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .statusBarsPadding()
+                    .animateContentSize(
+                        animationSpec = tween(
+                            durationMillis = if (transitionsEnabled) 160 else 0,
+                            easing = AppleTvEaseOut,
+                        ),
+                    )
                     .padding(
                         start = if (isTv) 40.dp else 16.dp,
                         end = if (isTv) 40.dp else 16.dp,
@@ -730,7 +756,7 @@ fun NativeContentDetailsScreen(
                 if (typeLabel.isNotBlank()) {
                     Text(
                         text = typeLabel,
-                        color = Color.White.copy(alpha = 0.76f),
+                        color = Color.White.copy(alpha = 0.80f),
                         fontSize = if (isTv) 12.sp else 11.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.8.sp,
@@ -739,9 +765,10 @@ fun NativeContentDetailsScreen(
                 OfficialTitleLogo(
                     title = effectiveContent.title,
                     logoUrl = logoUrl,
+                    fallbackLogoUrl = TmdbCatalogClient.metahubLogoUrl(effectiveImdbId),
                     fallbackStyle = if (isTv) StreamFlowType.heroTitle else StreamFlowType.heroTitleMobile,
-                    maxLogoWidth = if (isTv) 440.dp else 300.dp,
-                    maxLogoHeight = if (isTv) 92.dp else 80.dp,
+                    maxLogoWidth = if (isTv) 400.dp else 280.dp,
+                    maxLogoHeight = if (isTv) 84.dp else 72.dp,
                     maxFallbackWidth = if (isTv) 780.dp else 520.dp,
                 )
                 val metaText = remember(effectiveContent) {
@@ -873,8 +900,8 @@ fun NativeContentDetailsScreen(
                         )
                     }
                 } else {
-                    // Mobile two-row layout: Play alone at its natural 46.dp pill size on top,
-                    // with Sources (40.dp compact pill) + Watchlist / Trailer / Info (40.dp circles) below.
+                    // Mobile two-row layout: Play (weight 1f, 46.dp pill) alongside Watchlist/Trailer/Info
+                    // (40.dp circles) on row 1, keeping Sources (40.dp compact pill) in its exact spot on row 2.
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -882,34 +909,24 @@ fun NativeContentDetailsScreen(
                         horizontalAlignment = Alignment.Start,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        UniversalActionButton(
-                            label = primaryPlayButton.label,
-                            badge = primaryPlayButton.qualityBadge,
-                            status = primaryPlayButton.status,
-                            icon = Icons.Filled.PlayArrow,
-                            isPrimary = true,
-                            isLoading = primaryPlayButton.showSpinner,
-                            onClick = primaryPlayAction,
-                            modifier = Modifier
-                                .heightIn(min = 46.dp)
-                                .focusRequester(primaryFocusRequester),
-                        )
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             UniversalActionButton(
-                                label = sourcesLabel,
-                                icon = Icons.AutoMirrored.Filled.List,
-                                isHighlighted = isSourcesDrawerOpen,
-                                compact = true,
-                                onClick = {
-                                    hasOpenedSourcesDrawer = true
-                                    isSourcesDrawerOpen = true
-                                },
+                                label = primaryPlayButton.label,
+                                badge = primaryPlayButton.qualityBadge,
+                                status = primaryPlayButton.status,
+                                cycleBadgeWithStatus = true,
+                                icon = Icons.Filled.PlayArrow,
+                                isPrimary = true,
+                                isLoading = primaryPlayButton.showSpinner,
+                                onClick = primaryPlayAction,
                                 modifier = Modifier
-                                    .heightIn(min = 40.dp)
-                                    .focusRequester(sourcesButtonFocusRequester),
+                                    .weight(1f)
+                                    .heightIn(min = 46.dp)
+                                    .focusRequester(primaryFocusRequester),
                             )
                             UniversalIconButton(
                                 icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
@@ -940,6 +957,19 @@ fun NativeContentDetailsScreen(
                                 modifier = Modifier.focusRequester(infoButtonFocusRequester),
                             )
                         }
+                        UniversalActionButton(
+                            label = sourcesLabel,
+                            icon = Icons.AutoMirrored.Filled.List,
+                            isHighlighted = isSourcesDrawerOpen,
+                            compact = true,
+                            onClick = {
+                                hasOpenedSourcesDrawer = true
+                                isSourcesDrawerOpen = true
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .focusRequester(sourcesButtonFocusRequester),
+                        )
                     }
                 }
             }
@@ -985,6 +1015,10 @@ fun NativeContentDetailsScreen(
                             episodeFocusRequesters.getOrPut(epNum) { FocusRequester() }
                         },
                         onSelectSeason = { seasonNum ->
+                            if (seasonNum != selectedSeason) {
+                                streamUpdate = SourceResolutionUpdate(isSearching = true)
+                                waitCapReached = false
+                            }
                             selectedSeason = seasonNum
                             selectedEpisode = 1
                             pendingAutoPlayEpisode = null
@@ -996,6 +1030,10 @@ fun NativeContentDetailsScreen(
                                 if (epNum == selectedEpisode && !streamUpdate.isSearching && streamUpdate.candidates.isNotEmpty()) {
                                     launchCandidates(streamUpdate.candidates, null)
                                 } else {
+                                    if (epNum != selectedEpisode) {
+                                        streamUpdate = SourceResolutionUpdate(isSearching = true)
+                                        waitCapReached = false
+                                    }
                                     selectedEpisode = epNum
                                     pendingAutoPlayEpisode = epNum
                                 }
@@ -1004,13 +1042,20 @@ fun NativeContentDetailsScreen(
                         onStepSeason = { delta ->
                             val next = (selectedSeason + delta).coerceAtLeast(1)
                             if (next != selectedSeason) {
+                                streamUpdate = SourceResolutionUpdate(isSearching = true)
+                                waitCapReached = false
                                 selectedSeason = next
                                 selectedEpisode = 1
                                 pendingAutoPlayEpisode = null
                             }
                         },
                         onStepEpisode = { delta ->
-                            selectedEpisode = (selectedEpisode + delta).coerceAtLeast(1)
+                            val next = (selectedEpisode + delta).coerceAtLeast(1)
+                            if (next != selectedEpisode) {
+                                streamUpdate = SourceResolutionUpdate(isSearching = true)
+                                waitCapReached = false
+                            }
+                            selectedEpisode = next
                             pendingAutoPlayEpisode = null
                         },
                         onBrowseSources = primaryPlayAction,
@@ -1083,13 +1128,21 @@ fun NativeContentDetailsScreen(
     }
     }
 
-    if (!isTv && headerCollapseAlpha > 0.01f) {
+    if (!isTv && headerCollapsed) {
         // Sticky floating top bar fades in smoothly once the mobile hero scrolls past midpoint.
+        // Alpha is computed inside graphicsLayer so scroll frames never recompose Details.
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .graphicsLayer { alpha = headerCollapseAlpha }
+                .graphicsLayer {
+                    val offsetPx = if (listState.firstVisibleItemIndex == 0) {
+                        listState.firstVisibleItemScrollOffset.toFloat()
+                    } else {
+                        mobileHeroHeightPx
+                    }
+                    alpha = ((offsetPx - mobileHeroHeightPx * 0.45f) / (mobileHeroHeightPx * 0.25f)).coerceIn(0f, 1f)
+                }
                 .background(StreamFlowColors.Background.copy(alpha = 0.92f))
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp),

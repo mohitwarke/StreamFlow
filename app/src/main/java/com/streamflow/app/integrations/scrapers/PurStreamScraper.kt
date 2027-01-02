@@ -55,7 +55,7 @@ class PurStreamScraper(private val http: ScraperHttp) : NativeScraper {
         // A wrong year is only tolerated when the year is unknown on one side.
         val pickYear = pick.str("release_date").orEmpty().take(4)
         if (req.isMovie && brief.year.isNotEmpty() && pickYear.isNotEmpty() && pickYear != brief.year) return emptyList()
-        val pid = pick.opt("id")?.toString() ?: return emptyList()
+        val pid = pick.str("id") ?: return emptyList()
 
         val url = if (req.isMovie) "$API/stream/$pid" else "$API/stream/$pid/episode?season=${req.season}&episode=${req.episode}"
         val data = http.json(url, HEADERS, timeoutMs = 6_000) ?: return emptyList()

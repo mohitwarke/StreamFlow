@@ -133,7 +133,7 @@ fun SearchScreen(
     var hasDoneInitialFocus by rememberSaveable { mutableStateOf(false) }
     val rowScope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val isImeVisible = if (isTv) WindowInsets.ime.getBottom(density) > 0 else false
 
     val selectedFilter = SearchTypeFilter.entries.find { it.name == selectedFilterName } ?: SearchTypeFilter.ALL
 

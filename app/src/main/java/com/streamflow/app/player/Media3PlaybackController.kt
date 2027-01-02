@@ -62,11 +62,17 @@ class Media3PlaybackController(
         "Auto (${preferences.defaultVideoQuality.label})"
     }
 
+    private val dynamicCrossOriginSubtitleUrls: MutableSet<String> =
+        java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val subtitleOffsetUs = java.util.concurrent.atomic.AtomicLong(0L)
+
     private val exoPlayer = Media3PlayerFactory.create(
         context = context,
         stream = stream,
         preferences = preferences,
         initialPositionMs = initialPositionMs,
+        dynamicCrossOriginSubtitleUrls = dynamicCrossOriginSubtitleUrls,
+        subtitleOffsetUs = subtitleOffsetUs,
     )
 
     private val _state = MutableStateFlow(
@@ -110,6 +116,10 @@ class Media3PlaybackController(
     private var released = false
     private var pendingSavedAudioLabel: String? = savedAudioTrackLabel
     private var pendingSavedSubtitleLabel: String? = savedSubtitleTrackLabel
+    // Newly loaded external/OpenSubtitles tracks require exact label matching so they never
+    // prematurely match an existing built-in "English" track before Media3 loads the file.
+    private var pendingExactSubtitleLabel: String? = null
+    private var appliedPreferredSubtitleFallback = false
     private val localSubtitles = mutableListOf<LocalSubtitleConfig>()
 
     private val listener = object : Player.Listener {
@@ -163,11 +173,13 @@ class Media3PlaybackController(
             player = exoPlayer
             useController = false
             keepScreenOn = true
+            isClickable = false
+            isFocusable = false
             subtitleView?.apply {
                 setStyle(buildCaptionStyle(preferences.subtitleStylePreset))
                 setApplyEmbeddedFontSizes(false)
                 setFractionalTextSize(preferences.subtitleTextScale.fractionalSize)
-                setBottomPaddingFraction(0.08f)
+                setBottomPaddingFraction(0.09f)
             }
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -179,18 +191,17 @@ class Media3PlaybackController(
         return view
     }
 
+    private var appliedAspectMode: NativeAspectMode? = null
+
     override fun updateView(view: View) {
         val target = view as? PlayerView ?: return
-        applyAspectToView(target)
-        target.subtitleView?.apply {
-            setStyle(buildCaptionStyle(preferences.subtitleStylePreset))
-            setApplyEmbeddedFontSizes(false)
-            setFractionalTextSize(preferences.subtitleTextScale.fractionalSize)
-            setBottomPaddingFraction(0.08f)
+        if (appliedAspectMode != aspectMode) {
+            applyAspectToView(target)
         }
     }
 
     private fun applyAspectToView(view: PlayerView) {
+        appliedAspectMode = aspectMode
         view.resizeMode = when (aspectMode) {
             NativeAspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
             NativeAspectMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -281,8 +292,18 @@ class Media3PlaybackController(
                     }
                 }
                 C.TRACK_TYPE_TEXT -> {
+                    val isPunkflixWithSidecar = stream.url.contains("punkflix.net", ignoreCase = true) &&
+                        stream.subtitleTracks.isNotEmpty()
                     for (i in 0 until group.length) {
                         val format = group.getTrackFormat(i)
+                        // Punkflix's in-manifest HLS subtitle playlists resolve to broken relative
+                        // 404 URLs while its JSON API provides working sidecar VTTs; skip the
+                        // broken manifest duplicates so only playable tracks appear and auto-select.
+                        val isBrokenPunkflixManifestSub = isPunkflixWithSidecar && (
+                            format.containerMimeType.equals("application/x-mpegURL", ignoreCase = true) ||
+                                format.id?.contains("subs:") == true
+                            )
+                        if (isBrokenPunkflixManifestSub) continue
                         trackInfos.add(
                             TrackFormatInfo(
                                 kind = TrackMediaKind.TEXT,
@@ -332,14 +353,24 @@ class Media3PlaybackController(
 
         // Apply one-shot saved per-series track preferences after the track list is discovered.
         pendingSavedAudioLabel?.let { wanted ->
-            pendingSavedAudioLabel = null
-            audios.firstOrNull { AudioTrackLabels.matchesPreference(wanted, it.label) }?.let { option ->
-                applyAudioSelection(option)
+            if (audios.isNotEmpty()) {
+                pendingSavedAudioLabel = null
+                audios.firstOrNull { AudioTrackLabels.matchesPreference(wanted, it.label) }?.let { option ->
+                    applyAudioSelection(option)
+                }
+            }
+        }
+        pendingExactSubtitleLabel?.let { wantedExact ->
+            val match = subtitles.drop(1).firstOrNull { it.label.equals(wantedExact, ignoreCase = true) }
+            if (match != null) {
+                pendingExactSubtitleLabel = null
+                applySubtitleSelection(match)
             }
         }
         pendingSavedSubtitleLabel?.let { wanted ->
-            pendingSavedSubtitleLabel = null
+            if (pendingExactSubtitleLabel != null) return@let
             if (wanted.equals("Off", ignoreCase = true)) {
+                pendingSavedSubtitleLabel = null
                 applySubtitleSelection(subtitles.first())
             } else {
                 val match = subtitles.firstOrNull { it.label.equals(wanted, ignoreCase = true) }
@@ -347,7 +378,50 @@ class Media3PlaybackController(
                         it.label.contains(wanted, ignoreCase = true) ||
                             wanted.contains(it.label, ignoreCase = true)
                     }
-                match?.let { option -> applySubtitleSelection(option) }
+                // Keep pendingSavedSubtitleLabel until the newly attached subtitle track actually appears
+                // (Media3 often emits an initial onTracksChanged wave before SingleSampleMediaSource finishes),
+                // except when Punkflix's broken manifest label was filtered out and working sidecar tracks exist.
+                if (match != null) {
+                    pendingSavedSubtitleLabel = null
+                    applySubtitleSelection(match)
+                } else if (stream.url.contains("punkflix.net", ignoreCase = true) &&
+                    stream.subtitleTracks.isNotEmpty() &&
+                    subtitles.size > 1
+                ) {
+                    pendingSavedSubtitleLabel = null
+                }
+            }
+        }
+        // If the user enabled a default subtitle language in Settings (not OFF) and Media3's own
+        // matcher hasn't selected anything yet (e.g. non-ISO label like "English - SDH"), pick it.
+        if (pendingExactSubtitleLabel == null &&
+            pendingSavedSubtitleLabel == null &&
+            !appliedPreferredSubtitleFallback &&
+            selectedSubtitleId == SUBTITLE_OFF_TRACK_ID &&
+            subtitles.size > 1
+        ) {
+            val wantedLang = preferences.preferredSubtitleLanguage
+            val wantedCode = wantedLang.languageCode
+            if (wantedCode != null) {
+                val candidatesForPref = subtitles.drop(1).filter { opt ->
+                    val label = opt.label
+                    label.equals(wantedLang.label, ignoreCase = true) ||
+                        label.contains(wantedLang.label, ignoreCase = true) ||
+                        label.equals(wantedCode, ignoreCase = true) ||
+                        com.streamflow.app.integrations.scrapers.ScraperLanguage.subtitleLanguageCode(label) == wantedCode
+                }
+                val match = candidatesForPref.minByOrNull { opt ->
+                    val l = opt.label
+                    when {
+                        l.contains("forced", ignoreCase = true) -> 2
+                        l.contains("sdh", ignoreCase = true) -> 1
+                        else -> 0
+                    }
+                }
+                if (match != null) {
+                    appliedPreferredSubtitleFallback = true
+                    applySubtitleSelection(match)
+                }
             }
         }
         publishTracks()
@@ -413,6 +487,7 @@ class Media3PlaybackController(
                 selectedVideoLabel = videoLabel,
                 selectedAudioLabel = audioLabel,
                 selectedSubtitleLabel = subtitleLabel,
+                subtitleOffsetMs = subtitleOffsetUs.get() / 1_000L,
                 compatibilityNotice = compatibilityNotice,
             )
         }
@@ -432,7 +507,14 @@ class Media3PlaybackController(
 
     override fun togglePlayPause() {
         if (released) return
-        if (exoPlayer.playWhenReady) pause() else play()
+        if (exoPlayer.playbackState == Player.STATE_ENDED) {
+            exoPlayer.seekTo(0L)
+            play()
+        } else if (exoPlayer.playWhenReady) {
+            pause()
+        } else {
+            play()
+        }
     }
 
     override fun seekTo(positionMs: Long) {
@@ -483,20 +565,65 @@ class Media3PlaybackController(
     override fun selectSubtitleTrack(trackId: String) {
         if (released) return
         val chosen = subtitleOptions.firstOrNull { it.id == trackId } ?: return
+        pendingSavedSubtitleLabel = null
+        pendingExactSubtitleLabel = null
+        appliedPreferredSubtitleFallback = true
         applySubtitleSelection(chosen)
         publishTracks()
     }
 
-    override fun addLocalSubtitle(uri: android.net.Uri, mimeType: String, label: String) {
+    override fun adjustSubtitleOffset(deltaMs: Long) {
         if (released) return
-        localSubtitles.removeAll { it.label == label }
-        localSubtitles.add(LocalSubtitleConfig(uri.toString(), mimeType, label))
+        val currentMs = subtitleOffsetUs.get() / 1_000L
+        val nextMs = (currentMs + deltaMs).coerceIn(-15_000L, 15_000L)
+        subtitleOffsetUs.set(nextMs * 1_000L)
+        _state.update { it.copy(subtitleOffsetMs = nextMs) }
+    }
+
+    override fun resetSubtitleOffset() {
+        if (released) return
+        subtitleOffsetUs.set(0L)
+        _state.update { it.copy(subtitleOffsetMs = 0L) }
+    }
+
+    override fun addLocalSubtitle(uri: android.net.Uri, mimeType: String, label: String) {
+        addExternalSubtitle(uri.toString(), mimeType, label, language = "und")
+    }
+
+    override fun addExternalSubtitle(url: String, mimeType: String, label: String, language: String?) {
+        if (released) return
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty()) return
+        // Ensure dynamic remote subtitles (e.g. OpenSubtitles) never receive foreign video CDN headers.
+        if (cleanUrl.startsWith("http", ignoreCase = true) &&
+            !SubtitleMimeType.isSameOriginFamily(stream.url, cleanUrl)
+        ) {
+            dynamicCrossOriginSubtitleUrls.add(Media3PlayerFactory.normalizeSubtitleUrlKey(cleanUrl))
+        }
+        val cleanLabel = label.trim().ifEmpty { "Online Subtitle" }
+        localSubtitles.removeAll { it.uri == cleanUrl || it.label == cleanLabel }
+        localSubtitles.add(LocalSubtitleConfig(cleanUrl, mimeType, cleanLabel, language))
         val wasPlaying = exoPlayer.playWhenReady
         val resumePosMs = currentPositionMs()
-        // Re-attach subtitle configurations and auto-select the newly loaded local track.
-        pendingSavedSubtitleLabel = label
+        // Reset sync offset when loading a fresh subtitle file and require exact match on load.
+        subtitleOffsetUs.set(0L)
+        pendingSavedSubtitleLabel = null
+        pendingExactSubtitleLabel = cleanLabel
+        appliedPreferredSubtitleFallback = true
+        _state.update {
+            it.copy(
+                errorMessage = null,
+                errorDecisionState = null,
+                isBuffering = true,
+                subtitleOffsetMs = 0L,
+            )
+        }
         exoPlayer.setMediaItem(
-            Media3PlayerFactory.buildMediaItem(stream, localSubtitles.toList()),
+            Media3PlayerFactory.buildMediaItem(
+                stream = stream,
+                localSubtitles = localSubtitles.toList(),
+                preferredSubtitleLanguageCode = preferences.preferredSubtitleLanguage.languageCode,
+            ),
             resumePosMs,
         )
         exoPlayer.prepare()

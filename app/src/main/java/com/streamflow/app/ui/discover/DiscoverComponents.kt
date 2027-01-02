@@ -5,6 +5,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
@@ -217,7 +219,16 @@ internal fun AppleTvHeroBanner(
                 }
             if (artwork != null) {
                 heroArtworkByKey[key] = artwork
-                prefetchOfficialTitleLogo(context, artwork.logoUrl)
+                prefetchOfficialTitleLogo(
+                    context,
+                    artwork.logoUrl ?: TmdbCatalogClient.metahubLogoUrl(candidate.imdbId),
+                )
+                prefetchDetailsHeroImage(
+                    context = context,
+                    imageUrl = if (isTv) artwork.heroBackdropUrl else artwork.heroPosterUrl,
+                    isTv = isTv,
+                    memoryCache = false,
+                )
             }
         }
         // Load active slide first for fastest visible swap, then fetch the remaining slides in parallel.
@@ -307,7 +318,21 @@ internal fun AppleTvHeroBanner(
         modifier = modifier
             .fillMaxWidth()
             .then(if (hasBottomContent) Modifier else Modifier.heightIn(min = heroHeight))
-            .background(bgColor),
+            .background(bgColor)
+            // Tap-the-banner affordance for phones only: on TV `clickable` adds a focusable
+            // container around the whole Hero, which would create a stray D-pad focus stop
+            // (TV already has explicit Play / Details controls).
+            .then(
+                if (isTv) {
+                    Modifier
+                } else {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onSelectDetails(uniqueItems[safeIndex]) },
+                    )
+                },
+            ),
     ) {
         HeroBackdropPager(
             pagerState = pagerState,
@@ -554,6 +579,7 @@ private fun HeroDetailsAndControlsOverlay(
         OfficialTitleLogo(
             title = item.title,
             logoUrl = logoUrl,
+            fallbackLogoUrl = TmdbCatalogClient.metahubLogoUrl(item.imdbId),
             fallbackStyle = if (isTv) StreamFlowType.heroTitle else StreamFlowType.heroTitleMobile,
             maxLogoWidth = if (isTv) 340.dp else 240.dp,
             maxLogoHeight = if (isTv) 76.dp else 62.dp,
@@ -1614,7 +1640,7 @@ private fun ContinueWatchingCard(
         modifier = modifier
             .width(cardWidth)
             .zIndex(if (isFocused) 1f else 0f)
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged { isFocused = it.hasFocus }
             .tvClickable(onClick = onResume),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
@@ -1748,6 +1774,7 @@ internal fun NativePosterCarousel(
     val rowScope = rememberCoroutineScope()
 
     fun requesterFor(idx: Int): FocusRequester {
+        if (idx == 0 && firstItemFocusRequester != null) return firstItemFocusRequester
         val cardKey = "$title-${uniqueItems[idx].id}"
         return focusRequesterForKey(cardKey)
     }

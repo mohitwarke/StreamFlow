@@ -63,8 +63,22 @@ object SubtitleMimeType {
         return runCatching { URI(trimmed).host?.lowercase()?.trimEnd('.') }.getOrNull()
     }
 
+    private val TWO_LABEL_PUBLIC_SUFFIXES = setOf(
+        "co.uk", "org.uk", "ac.uk", "gov.uk",
+        "com.au", "net.au", "org.au",
+        "co.nz", "co.jp", "ne.jp", "or.jp",
+        "co.in", "net.in", "org.in",
+        "com.br", "com.mx", "co.za", "com.tr",
+    )
+
     private fun rootDomain(host: String): String {
         val parts = host.split('.')
-        return if (parts.size >= 2) parts.takeLast(2).joinToString(".") else host
+        if (parts.size < 2) return host
+        val lastTwo = parts.takeLast(2).joinToString(".")
+        return if (lastTwo in TWO_LABEL_PUBLIC_SUFFIXES && parts.size >= 3) {
+            parts.takeLast(3).joinToString(".")
+        } else {
+            lastTwo
+        }
     }
 }

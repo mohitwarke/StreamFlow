@@ -72,7 +72,7 @@ fun AppUpdateDialog(
         runCatching { com.streamflow.app.core.common.AppUpdateNotifier.ensureNotificationPermission(context) }
     }
 
-    LaunchedEffect(downloadState) {
+    LaunchedEffect(downloadState::class) {
         runCatching { primaryFocus.requestFocus() }
     }
 

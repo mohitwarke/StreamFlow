@@ -171,11 +171,15 @@ fun WebsiteAvatarBadge(
     ) {
         MonogramText(monogram = monogram)
         if (!faviconUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
+            val context = LocalContext.current
+            val request = remember(faviconUrl, context) {
+                ImageRequest.Builder(context)
                     .data(faviconUrl)
                     .size(64)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

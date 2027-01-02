@@ -71,7 +71,7 @@ class PreferencesDataStore(
             val preferredAudio = PreferredAudioLanguage.entries.find { it.name == prefs[KEY_PREFERRED_AUDIO] }
                 ?: PreferredAudioLanguage.AUTO
             val preferredSubtitle = PreferredSubtitleLanguage.entries.find { it.name == prefs[KEY_PREFERRED_SUBTITLE] }
-                ?: PreferredSubtitleLanguage.OFF
+                ?: PreferredSubtitleLanguage.ENGLISH
             val subtitleScale = SubtitleTextScale.entries.find { it.name == prefs[KEY_SUBTITLE_SCALE] }
                 ?: SubtitleTextScale.MEDIUM
             val subtitleStyle = SubtitleStylePreset.entries.find { it.name == prefs[KEY_SUBTITLE_STYLE] }

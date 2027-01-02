@@ -32,24 +32,30 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
@@ -144,6 +150,7 @@ private enum class TrackDialogType {
     QUALITY_AND_SOURCES,
     AUDIO,
     SUBTITLES,
+    ONLINE_SUBTITLES,
     SPEED,
 }
 
@@ -228,6 +235,7 @@ fun NativeVideoPlayerScreen(
     isSearchingMoreSources: Boolean = false,
     liveSourceNotice: String? = null,
     onNextEpisode: (() -> Unit)? = null,
+    onLoadOnlineSubtitles: (suspend (streamTitleHint: String?) -> List<com.streamflow.app.integrations.subtitles.OnlineSubtitle>)? = null,
 ) {
     val context = LocalContext.current
     val formFactor = LocalDeviceFormFactor.current
@@ -235,15 +243,20 @@ fun NativeVideoPlayerScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     // Key on stream.url (NOT candidates) so newly discovered background sources never reset active playback.
-    var activeCandidateIndex by remember(stream.url) {
-        mutableIntStateOf(initialCandidateIndex.coerceIn(0, (candidates.size - 1).coerceAtLeast(0)))
+    // Track the active URL (not just index) so background re-sorting never switches playback to another stream.
+    var activeStreamUrl by remember(stream.url) {
+        mutableStateOf(candidates.getOrNull(initialCandidateIndex)?.url ?: stream.url)
+    }
+    val activeCandidateIndex = candidates.indexOfFirst { it.url == activeStreamUrl }.let { idx ->
+        if (idx >= 0) idx else initialCandidateIndex.coerceIn(0, (candidates.size - 1).coerceAtLeast(0))
     }
     val failedCandidateUrls = remember(stream.url) { mutableStateListOf<String>() }
     var resumePositionOverrideMs by remember(stream.url) {
         mutableLongStateOf(initialPositionMs.coerceAtLeast(0L))
     }
 
-    val activeCandidate = candidates.getOrNull(activeCandidateIndex)
+    val activeCandidate = candidates.firstOrNull { it.url == activeStreamUrl }
+        ?: candidates.getOrNull(activeCandidateIndex)
     val activeStream = remember(activeCandidate, stream) {
         if (activeCandidate == null) {
             stream
@@ -326,10 +339,18 @@ fun NativeVideoPlayerScreen(
     }
     var brightnessLevel by remember {
         mutableFloatStateOf(
-            activity?.window?.attributes?.screenBrightness?.takeIf { it in 0f..1f } ?: 0.55f,
+            activity?.window?.attributes?.screenBrightness?.takeIf { it in 0f..1f }
+                ?: runCatching {
+                    android.provider.Settings.System.getInt(
+                        context.contentResolver,
+                        android.provider.Settings.System.SCREEN_BRIGHTNESS,
+                    ) / 255f
+                }.getOrNull()?.coerceIn(0.05f, 1f)
+                ?: 0.55f,
         )
     }
     var volumeDragFraction by remember { mutableFloatStateOf(0f) }
+    val gestureState = remember { VerticalGestureOverlayState() }
 
     DisposableEffect(activeStream.url, lifecycleOwner) {
         val created: NativePlaybackController = Media3PlaybackController(
@@ -355,6 +376,7 @@ fun NativeVideoPlayerScreen(
             if (pos > 0L) resumePositionOverrideMs = pos
             currentOnProgressSaved(pos, dur)
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            if (controller === created) controller = null
             created.release()
         }
     }
@@ -427,7 +449,7 @@ fun NativeVideoPlayerScreen(
                 val currentPos = progress.positionMs
                 if (currentPos > 0L) resumePositionOverrideMs = currentPos
                 hudEvent = PlayerHudEvent.Message("Switching server: ${next.displaySourceName} (${nextIdx + 1}/${candidates.size})…")
-                activeCandidateIndex = nextIdx
+                activeStreamUrl = next.url
             } else if (
                 PlayerFallbackPolicy.shouldFallbackOnError(
                     autoFallbackAvailable = latestOnFallbackToWebPlayer != null,
@@ -476,23 +498,48 @@ fun NativeVideoPlayerScreen(
         }
     }
 
-    // Immersive fullscreen + keep screen awake while native player is active
-    DisposableEffect(activity) {
+    // Immersive fullscreen + keep screen awake while native player is active.
+    // Phones use BEHAVIOR_DEFAULT so swiping up the real navigation bar updates
+    // WindowInsets.navigationBars dynamically (controls slide up and back down with it).
+    DisposableEffect(activity, isTv) {
         val window = activity?.window
+        val initialBrightness = window?.attributes?.screenBrightness
         if (window != null) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-            insetsController.systemBarsBehavior =
+            insetsController.systemBarsBehavior = if (isTv) {
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            }
             insetsController.hide(WindowInsetsCompat.Type.systemBars())
         }
         onDispose {
             if (window != null) {
+                if (initialBrightness != null) {
+                    val attrs = window.attributes
+                    attrs.screenBrightness = initialBrightness
+                    window.attributes = attrs
+                }
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 WindowCompat.getInsetsController(window, window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
             }
         }
+    }
+
+    // Re-hide mobile system bars smoothly when controls auto-hide or are dismissed.
+    val isMobileNavBarVisible = if (isTv) {
+        false
+    } else {
+        WindowInsets.navigationBars.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+    }
+    LaunchedEffect(activity, isTv, controlsVisible, isMobileNavBarVisible) {
+        if (isTv || !isMobileNavBarVisible || controlsVisible) return@LaunchedEffect
+        val window = activity?.window ?: return@LaunchedEffect
+        delay(2_800L)
+        WindowCompat.getInsetsController(window, window.decorView)
+            .hide(WindowInsetsCompat.Type.systemBars())
     }
 
     // Periodically persist playback progress every 10s without triggering UI recomposition.
@@ -604,7 +651,7 @@ fun NativeVideoPlayerScreen(
         resumePositionOverrideMs = progress.positionMs.coerceAtLeast(0L)
         failedCandidateUrls.remove(candidates[nextIdx].url)
         hudEvent = PlayerHudEvent.Message("Switching to ${candidates[nextIdx].displaySourceName}…")
-        activeCandidateIndex = nextIdx
+        activeStreamUrl = candidates[nextIdx].url
         interactionNonce++
     }
 
@@ -663,31 +710,61 @@ fun NativeVideoPlayerScreen(
             .pointerInput(controlsLocked, isTv) {
                 if (isTv || controlsLocked) return@pointerInput
                 var isBrightnessSide = true
+                var lastAppliedVolume = -1
                 detectVerticalDragGestures(
                     onDragStart = { offset ->
                         isBrightnessSide = offset.x < size.width / 2f
-                        if (!isBrightnessSide && audioManager != null) {
+                        gestureState.isDragging = true
+                        if (isBrightnessSide) {
+                            val winBright = activity?.window?.attributes?.screenBrightness?.takeIf { it in 0f..1f }
+                            if (winBright != null) {
+                                brightnessLevel = winBright
+                            }
+                            gestureState.isBrightness = true
+                            gestureState.fraction = brightnessLevel
+                        } else if (audioManager != null) {
                             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                             val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                             volumeDragFraction = curVol.toFloat() / maxVol.toFloat()
+                            lastAppliedVolume = curVol
+                            gestureState.isBrightness = false
+                            gestureState.fraction = volumeDragFraction
                         }
+                        gestureState.visible = true
+                        gestureState.hideNonce++
                     },
-                    onVerticalDrag = { _, dragAmount ->
-                        val delta = -dragAmount / (size.height.toFloat().coerceAtLeast(1f) * 0.72f)
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        val delta = -dragAmount / (size.height.toFloat().coerceAtLeast(1f) * 0.65f)
                         if (isBrightnessSide) {
                             val win = activity?.window ?: return@detectVerticalDragGestures
                             brightnessLevel = (brightnessLevel + delta).coerceIn(0.05f, 1f)
                             val attrs = win.attributes
                             attrs.screenBrightness = brightnessLevel
                             win.attributes = attrs
-                            hudEvent = PlayerHudEvent.Message("Brightness ${(brightnessLevel * 100f).toInt()}%")
+                            gestureState.isBrightness = true
+                            gestureState.fraction = brightnessLevel
+                            gestureState.visible = true
                         } else if (audioManager != null) {
                             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                             volumeDragFraction = (volumeDragFraction + delta).coerceIn(0f, 1f)
-                            val targetVol = (volumeDragFraction * maxVol).toInt().coerceIn(0, maxVol)
-                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
-                            hudEvent = PlayerHudEvent.Message("Volume ${(volumeDragFraction * 100f).toInt()}%")
+                            val targetVol = kotlin.math.round(volumeDragFraction * maxVol).toInt().coerceIn(0, maxVol)
+                            if (targetVol != lastAppliedVolume) {
+                                lastAppliedVolume = targetVol
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                            }
+                            gestureState.isBrightness = false
+                            gestureState.fraction = volumeDragFraction
+                            gestureState.visible = true
                         }
+                    },
+                    onDragEnd = {
+                        gestureState.isDragging = false
+                        gestureState.hideNonce++
+                    },
+                    onDragCancel = {
+                        gestureState.isDragging = false
+                        gestureState.hideNonce++
                     },
                 )
             }
@@ -789,6 +866,20 @@ fun NativeVideoPlayerScreen(
             )
         }
 
+        if (!isTv) {
+            LaunchedEffect(gestureState.hideNonce, gestureState.isDragging) {
+                if (gestureState.isDragging || !gestureState.visible) return@LaunchedEffect
+                delay(650L)
+                gestureState.visible = false
+            }
+            VerticalGestureGauge(
+                state = gestureState,
+                modifier = Modifier
+                    .align(if (gestureState.isBrightness) Alignment.CenterEnd else Alignment.CenterStart)
+                    .padding(horizontal = 24.dp),
+            )
+        }
+
         AnimatedVisibility(
             visible = controlsVisible && errorMessage == null,
             enter = fadeIn(tween(180)),
@@ -799,7 +890,9 @@ fun NativeVideoPlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .safeDrawingPadding()
+                        .windowInsetsPadding(
+                            WindowInsets.navigationBars.union(WindowInsets.displayCutout),
+                        )
                         .padding(16.dp),
                 ) {
                     UniversalActionButton(
@@ -941,14 +1034,14 @@ fun NativeVideoPlayerScreen(
                     // Compact 2-zone bottom bar: (1) timeline + timestamps, (2) unified transport & track pills
                     val optionPills = remember(
                         selectedQualityLabel,
-                        candidates.size,
+                        candidates,
                         selectedAudioLabel,
                         playbackState.audioTracks.size,
                         selectedSubtitleLabel,
                         playbackState.subtitleTracks.size,
                         playbackSpeed,
                         liveSourceNotice,
-                        onNextEpisode != null,
+                        onNextEpisode,
                     ) {
                         buildList {
                             val qualityBadge = if (candidates.size > 1) {
@@ -1026,13 +1119,30 @@ fun NativeVideoPlayerScreen(
                         }
                     }
 
+                    // Follow the mobile 3-button / gesture nav bar dynamically: slides UP when
+                    // the user reveals it and slides smoothly BACK DOWN when it hides.
+                    val navBarBottomDp = if (isTv) {
+                        0.dp
+                    } else {
+                        val insets = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
+                        with(androidx.compose.ui.platform.LocalDensity.current) {
+                            insets.getBottom(this).toDp()
+                        }
+                    }
+                    val animatedBottomInset by androidx.compose.animation.core.animateDpAsState(
+                        targetValue = navBarBottomDp,
+                        animationSpec = tween(durationMillis = 180, easing = AppleTvEaseOut),
+                        label = "playerNavBarBottomInset",
+                    )
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(PlayerBottomScrim)
                             .windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
                             )
+                            .padding(bottom = animatedBottomInset)
                             .padding(
                                 horizontal = if (isTv) 36.dp else 18.dp,
                                 vertical = if (isTv) 16.dp else 12.dp,
@@ -1399,12 +1509,24 @@ fun NativeVideoPlayerScreen(
                 )
             }
             val availableSubCount = (options.size - 1).coerceAtLeast(0)
+            val hasActiveSubtitle = options.drop(1).any { it.selected }
+            val subtitleOffsetMs = playbackState.subtitleOffsetMs
+            val defaultOffHint = if (
+                preferences.preferredSubtitleLanguage.languageCode == null &&
+                availableSubCount > 0 &&
+                !hasActiveSubtitle
+            ) {
+                "Default subtitles are Off in Settings — pick a track below or set a default language."
+            } else {
+                null
+            }
             TrackPickerDialog(
                 title = if (availableSubCount > 0) {
                     "Captions / Subtitles ($availableSubCount available)"
                 } else {
                     "Captions / Subtitles"
                 },
+                hintText = defaultOffHint,
                 items = options,
                 onSelect = { chosen ->
                     controller?.selectSubtitleTrack(chosen.id)
@@ -1412,12 +1534,63 @@ fun NativeVideoPlayerScreen(
                     activeTrackDialog = null
                     interactionNonce++
                 },
+                subtitleOffsetMs = if (hasActiveSubtitle) subtitleOffsetMs else null,
+                onAdjustSubtitleOffset = if (hasActiveSubtitle) {
+                    { deltaMs ->
+                        controller?.adjustSubtitleOffset(deltaMs)
+                        interactionNonce++
+                    }
+                } else {
+                    null
+                },
+                onResetSubtitleOffset = if (hasActiveSubtitle) {
+                    {
+                        controller?.resetSubtitleOffset()
+                        interactionNonce++
+                    }
+                } else {
+                    null
+                },
+                footerActionLabel = if (onLoadOnlineSubtitles != null) "Load from OpenSubtitles\u2026" else null,
+                footerActionSubtitle = if (onLoadOnlineSubtitles != null) {
+                    "Ranked by FPS & release match to reduce drift"
+                } else {
+                    null
+                },
+                onFooterAction = if (onLoadOnlineSubtitles != null) {
+                    { activeTrackDialog = TrackDialogType.ONLINE_SUBTITLES }
+                } else {
+                    null
+                },
                 onPickLocalFile = {
                     activeTrackDialog = null
                     runCatching { localSubtitleLauncher.launch(arrayOf("*/*")) }
                         .onFailure { hudEvent = PlayerHudEvent.Message("No file picker available on this device") }
                 },
                 onDismiss = { activeTrackDialog = null },
+            )
+        }
+        TrackDialogType.ONLINE_SUBTITLES -> {
+            val streamHint = remember(activeCandidate, title) {
+                activeCandidate?.let {
+                    listOfNotNull(it.title, it.qualityLabel, it.formatLabel).joinToString(" ")
+                } ?: title
+            }
+            OnlineSubtitlePickerDialog(
+                onLoad = { onLoadOnlineSubtitles?.invoke(streamHint) ?: emptyList() },
+                onSelect = { sub ->
+                    controller?.addExternalSubtitle(
+                        url = sub.url,
+                        mimeType = sub.mimeType,
+                        label = sub.displayLabel,
+                        language = sub.languageCode,
+                    )
+                    currentOnTrackPreferenceChanged(null, sub.displayLabel)
+                    hudEvent = PlayerHudEvent.Message("Loaded subtitle: ${sub.languageLabel}")
+                    activeTrackDialog = null
+                    interactionNonce++
+                },
+                onDismiss = { activeTrackDialog = TrackDialogType.SUBTITLES },
             )
         }
         TrackDialogType.SPEED -> {
@@ -1914,6 +2087,10 @@ private fun TrackPickerDialog(
     items: List<PlayerTrackItem>,
     onSelect: (PlayerTrackItem) -> Unit,
     onDismiss: () -> Unit,
+    hintText: String? = null,
+    subtitleOffsetMs: Long? = null,
+    onAdjustSubtitleOffset: ((Long) -> Unit)? = null,
+    onResetSubtitleOffset: (() -> Unit)? = null,
     onPickLocalFile: (() -> Unit)? = null,
     footerActionLabel: String? = null,
     footerActionSubtitle: String? = null,
@@ -1946,6 +2123,65 @@ private fun TrackPickerDialog(
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
             )
+            if (!hintText.isNullOrBlank()) {
+                Text(
+                    text = hintText,
+                    color = Color.White.copy(alpha = 0.68f),
+                    fontSize = 12.sp,
+                )
+            }
+            if (subtitleOffsetMs != null && onAdjustSubtitleOffset != null) {
+                val formattedOffset = formatSubtitleOffset(subtitleOffsetMs)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Subtitle Sync",
+                            color = Color.White.copy(alpha = 0.88f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = formattedOffset,
+                            color = if (subtitleOffsetMs == 0L) Color.White.copy(alpha = 0.62f) else Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SubtitleSyncButton(
+                            label = "-0.5s",
+                            onClick = { onAdjustSubtitleOffset(-500L) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SubtitleSyncButton(
+                            label = "Reset",
+                            onClick = { onResetSubtitleOffset?.invoke() },
+                            enabled = subtitleOffsetMs != 0L,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SubtitleSyncButton(
+                            label = "+0.5s",
+                            onClick = { onAdjustSubtitleOffset(500L) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
             items.forEachIndexed { index, item ->
                 UniversalDialogRow(
                     title = item.label,
@@ -1975,6 +2211,299 @@ private fun TrackPickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun OnlineSubtitlePickerDialog(
+    onLoad: suspend () -> List<com.streamflow.app.integrations.subtitles.OnlineSubtitle>,
+    onSelect: (com.streamflow.app.integrations.subtitles.OnlineSubtitle) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var reloadNonce by remember { mutableIntStateOf(0) }
+    var isLoading by remember { mutableStateOf(true) }
+    var subtitles by remember {
+        mutableStateOf<List<com.streamflow.app.integrations.subtitles.OnlineSubtitle>>(emptyList())
+    }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    val retryFocus = remember { FocusRequester() }
+    val firstSubFocus = remember { FocusRequester() }
+
+    LaunchedEffect(reloadNonce) {
+        isLoading = true
+        errorMessage = null
+        try {
+            subtitles = onLoad()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            errorMessage = "Could not reach OpenSubtitles right now."
+            subtitles = emptyList()
+        } finally {
+            isLoading = false
+        }
+    }
+
+    val panelShape = RoundedCornerShape(22.dp)
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 300.dp, max = 440.dp)
+                .padding(horizontal = 16.dp)
+                .clip(panelShape)
+                .background(Color(0xFF18181E).copy(alpha = 0.97f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), panelShape)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "OpenSubtitles",
+                color = Color.White,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            when {
+                isLoading -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Searching subtitles\u2026",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                subtitles.isEmpty() -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = errorMessage ?: "No online subtitles found for this title.",
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 13.sp,
+                        )
+                        UniversalDialogRow(
+                            title = "Retry",
+                            subtitle = "Search OpenSubtitles again",
+                            isSelected = false,
+                            onClick = { reloadNonce++ },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(retryFocus),
+                        )
+                        LaunchedEffect(Unit) {
+                            runCatching { retryFocus.requestFocus() }
+                        }
+                    }
+                }
+                else -> {
+                    val availableLanguages = remember(subtitles) {
+                        listOf("All") + subtitles.map { it.languageLabel }.distinct()
+                    }
+                    var selectedLang by remember(subtitles) { mutableStateOf("All") }
+                    val filteredSubs = remember(subtitles, selectedLang) {
+                        if (selectedLang == "All") subtitles else subtitles.filter { it.languageLabel == selectedLang }
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (availableLanguages.size > 2) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                availableLanguages.forEach { lang ->
+                                    val active = lang == selectedLang
+                                    var chipFocused by remember { mutableStateOf(false) }
+                                    Box(
+                                        modifier = Modifier
+                                            .onFocusChanged { chipFocused = it.isFocused }
+                                            .tvFocusEffect(
+                                                focused = chipFocused,
+                                                cornerRadius = 50.dp,
+                                                focusedScale = 1.05f,
+                                                ringWidth = 1.5.dp,
+                                            )
+                                            .clip(RoundedCornerShape(50))
+                                            .background(
+                                                when {
+                                                    active -> Color.White
+                                                    chipFocused -> Color.White.copy(alpha = 0.24f)
+                                                    else -> Color.White.copy(alpha = 0.12f)
+                                                },
+                                            )
+                                            .tvClickable(onClick = { selectedLang = lang })
+                                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = lang,
+                                            color = if (active) Color.Black else Color.White.copy(alpha = 0.9f),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 300.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            filteredSubs.forEachIndexed { idx, sub ->
+                                UniversalDialogRow(
+                                    title = sub.languageLabel,
+                                    subtitle = sub.detailLine ?: sub.releaseLabel ?: sub.fileName,
+                                    isSelected = false,
+                                    onClick = { onSelect(sub) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(if (idx == 0) Modifier.focusRequester(firstSubFocus) else Modifier),
+                                )
+                            }
+                        }
+                        LaunchedEffect(subtitles) {
+                            runCatching { firstSubFocus.requestFocus() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatSubtitleOffset(offsetMs: Long): String {
+    if (offsetMs == 0L) return "0.0s"
+    val seconds = offsetMs / 1000.0
+    val sign = if (offsetMs > 0L) "+" else ""
+    return "$sign${"%.1f".format(java.util.Locale.US, seconds)}s"
+}
+
+@Composable
+private fun SubtitleSyncButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier = modifier
+            .onFocusChanged { focused = it.isFocused }
+            .tvFocusEffect(
+                focused = focused && enabled,
+                cornerRadius = 10.dp,
+                focusedScale = 1.04f,
+                ringWidth = 1.5.dp,
+            )
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                when {
+                    !enabled -> Color.White.copy(alpha = 0.05f)
+                    focused -> Color.White
+                    else -> Color.White.copy(alpha = 0.14f)
+                },
+            )
+            .then(if (enabled) Modifier.tvClickable(onClick = onClick) else Modifier)
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = when {
+                !enabled -> Color.White.copy(alpha = 0.35f)
+                focused -> Color.Black
+                else -> Color.White
+            },
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Stable
+private class VerticalGestureOverlayState {
+    var visible by mutableStateOf(false)
+    var isDragging by mutableStateOf(false)
+    var isBrightness by mutableStateOf(true)
+    var fraction by mutableFloatStateOf(0f)
+    var hideNonce by mutableIntStateOf(0)
+}
+
+@Composable
+private fun VerticalGestureGauge(
+    state: VerticalGestureOverlayState,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = state.visible,
+        enter = fadeIn(tween(110)),
+        exit = fadeOut(tween(180)),
+        modifier = modifier,
+    ) {
+        val percent = kotlin.math.round(state.fraction.coerceIn(0f, 1f) * 100f).toInt()
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color.Black.copy(alpha = 0.76f))
+                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = if (state.isBrightness) Icons.Filled.Brightness6 else Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = if (state.isBrightness) "Brightness" else "Volume",
+                tint = Color.White,
+                modifier = Modifier.size(20.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .width(5.dp)
+                    .height(104.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(state.fraction.coerceIn(0f, 1f))
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White),
+                )
+            }
+            Text(
+                text = "$percent%",
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
         }
     }
 }

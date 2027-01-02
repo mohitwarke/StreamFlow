@@ -25,7 +25,7 @@ object AddonJsonParser {
         var trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return null
         if (trimmed.startsWith("stremio://", ignoreCase = true)) {
-            trimmed = "https://" + trimmed.removePrefix("stremio://").removePrefix("STREMIO://")
+            trimmed = "https://" + trimmed.substring("stremio://".length)
         }
         if (!BrowserPolicy.isNavigationAllowed(trimmed)) return null
         return if (trimmed.endsWith("/manifest.json", ignoreCase = true) || trimmed.contains("/manifest.json?", ignoreCase = true)) {
@@ -38,7 +38,7 @@ object AddonJsonParser {
     fun extractBaseUrl(manifestUrl: String): String {
         val noQuery = manifestUrl.substringBefore('?')
         return if (noQuery.endsWith("/manifest.json", ignoreCase = true)) {
-            noQuery.substringBeforeLast("/manifest.json")
+            noQuery.substring(0, noQuery.length - "/manifest.json".length)
         } else {
             noQuery.trimEnd('/')
         }

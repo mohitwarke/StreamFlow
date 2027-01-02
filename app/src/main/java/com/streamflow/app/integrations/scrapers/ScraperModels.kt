@@ -43,6 +43,8 @@ data class ScraperSubtitle(
     val isStreamProvided: Boolean = false,
     val headers: Map<String, String>? = null,
     val label: String? = null,
+    /** Explicit MIME (e.g. `text/vtt`) for extensionless subtitle URLs that would default to SRT. */
+    val mimeType: String? = null,
 )
 
 data class ScraperResult(

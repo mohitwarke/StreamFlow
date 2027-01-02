@@ -114,7 +114,7 @@ class VidLinkScraper(
         if (playlist != null && seen.add(playlist)) {
             val headers = vidlinkPlaybackHeaders(null, stream)
             val master = http.fetch(playlist, headers, timeoutMs = 3_000L, maxBytes = 512 * 1024)
-            val masterDead = master != null && master.code in 400..499
+            val masterDead = master != null && master.code in 400..499 && master.code != 429
             if (!masterDead) {
                 val summary = if (master?.ok == true && master.text.contains("#EXTM3U")) {
                     parseHlsMaster(master.text)

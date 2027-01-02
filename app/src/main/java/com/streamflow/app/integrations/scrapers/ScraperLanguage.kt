@@ -52,31 +52,71 @@ object ScraperLanguage {
     )
 
     private val SUBTITLE_NAME_TO_CODE = mapOf(
-        "english" to "en", "spanish" to "es", "french" to "fr", "german" to "de",
-        "italian" to "it", "portuguese" to "pt", "portuguese (br)" to "pt", "russian" to "ru",
-        "japanese" to "ja", "korean" to "ko", "chinese" to "zh", "hindi" to "hi",
-        "arabic" to "ar", "vietnamese" to "vi", "indonesian" to "id", "filipino" to "tl",
-        "tagalog" to "tl", "turkish" to "tr", "polish" to "pl", "dutch" to "nl",
-        "swedish" to "sv", "thai" to "th", "greek" to "el", "hebrew" to "he",
-        "romanian" to "ro", "hungarian" to "hu", "czech" to "cs", "ukrainian" to "uk",
-        "danish" to "da", "finnish" to "fi", "norwegian" to "no", "bulgarian" to "bg",
-        "croatian" to "hr", "serbian" to "sr", "slovak" to "sk", "slovenian" to "sl",
-        "catalan" to "ca", "malay" to "ms", "tamil" to "ta", "telugu" to "te",
-        "bengali" to "bn", "malayalam" to "ml", "kannada" to "kn", "marathi" to "mr",
-        "gujarati" to "gu", "punjabi" to "pa", "urdu" to "ur", "persian" to "fa",
-        "farsi" to "fa", "swahili" to "sw", "afrikaans" to "af", "lithuanian" to "lt",
-        "latvian" to "lv", "estonian" to "et",
+        "english" to "en", "eng" to "en",
+        "spanish" to "es", "spa" to "es",
+        "french" to "fr", "fra" to "fr", "fre" to "fr",
+        "german" to "de", "deu" to "de", "ger" to "de",
+        "italian" to "it", "ita" to "it",
+        "portuguese" to "pt", "portuguese (br)" to "pt", "por" to "pt", "pob" to "pt",
+        "russian" to "ru", "rus" to "ru",
+        "japanese" to "ja", "jpn" to "ja",
+        "korean" to "ko", "kor" to "ko",
+        "chinese" to "zh", "zho" to "zh", "chi" to "zh",
+        "hindi" to "hi", "hin" to "hi",
+        "arabic" to "ar", "ara" to "ar",
+        "vietnamese" to "vi", "vie" to "vi",
+        "indonesian" to "id", "ind" to "id",
+        "filipino" to "tl", "tagalog" to "tl", "tgl" to "tl",
+        "turkish" to "tr", "tur" to "tr",
+        "polish" to "pl", "pol" to "pl",
+        "dutch" to "nl", "nld" to "nl", "dut" to "nl",
+        "swedish" to "sv", "swe" to "sv",
+        "thai" to "th", "tha" to "th",
+        "greek" to "el", "ell" to "el", "gre" to "el",
+        "hebrew" to "he", "heb" to "he",
+        "romanian" to "ro", "ron" to "ro", "rum" to "ro",
+        "hungarian" to "hu", "hun" to "hu",
+        "czech" to "cs", "ces" to "cs", "cze" to "cs",
+        "ukrainian" to "uk", "ukr" to "uk",
+        "danish" to "da", "dan" to "da",
+        "finnish" to "fi", "fin" to "fi",
+        "norwegian" to "no", "nor" to "no",
+        "bulgarian" to "bg", "bul" to "bg",
+        "croatian" to "hr", "hrv" to "hr",
+        "serbian" to "sr", "srp" to "sr",
+        "slovak" to "sk", "slk" to "sk", "slo" to "sk",
+        "slovenian" to "sl", "slv" to "sl",
+        "catalan" to "ca", "cat" to "ca",
+        "malay" to "ms", "msa" to "ms", "may" to "ms",
+        "tamil" to "ta", "tam" to "ta",
+        "telugu" to "te", "tel" to "te",
+        "bengali" to "bn", "ben" to "bn",
+        "malayalam" to "ml", "mal" to "ml",
+        "kannada" to "kn", "kan" to "kn",
+        "marathi" to "mr", "mar" to "mr",
+        "gujarati" to "gu", "guj" to "gu",
+        "punjabi" to "pa", "pan" to "pa",
+        "urdu" to "ur", "urd" to "ur",
+        "persian" to "fa", "farsi" to "fa", "fas" to "fa", "per" to "fa",
+        "swahili" to "sw", "swa" to "sw",
+        "afrikaans" to "af", "afr" to "af",
+        "lithuanian" to "lt", "lit" to "lt",
+        "latvian" to "lv", "lav" to "lv",
+        "estonian" to "et", "est" to "et",
     )
     private val SUBTITLE_CODE_RX = Regex("^[a-z]{2,3}(?:[-_][a-z]{2,4})?$")
 
-    /** Maps a caption label (full language name or ISO code) to a short ISO-639 code. */
+    /** Maps a caption label (full language name or ISO-639-1/2 code) to a short ISO-639-1 code. */
     fun subtitleLanguageCode(raw: String?): String? {
         val key = raw?.trim()?.lowercase(Locale.US)?.replace('_', '-') ?: return null
         if (key.isEmpty()) return null
         SUBTITLE_NAME_TO_CODE[key]?.let { return it }
-        val base = key.substringBefore('(').substringBefore('[').trim()
+        val base = key.substringBefore('(').substringBefore('[').substringBefore('-').trim()
         SUBTITLE_NAME_TO_CODE[base]?.let { return it }
-        if (SUBTITLE_CODE_RX.matches(key)) return key.substringBefore('-')
+        if (SUBTITLE_CODE_RX.matches(key)) {
+            val prefix = key.substringBefore('-')
+            return SUBTITLE_NAME_TO_CODE[prefix] ?: prefix
+        }
         return null
     }
 

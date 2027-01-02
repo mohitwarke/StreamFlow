@@ -57,8 +57,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -85,7 +83,6 @@ import com.streamflow.app.player.NativeVideoPlayerScreen
 import com.streamflow.app.ui.components.AppUpdateDialog
 import com.streamflow.app.ui.components.AppUpdateEffects
 import com.streamflow.app.ui.components.JellyTabBarMotion
-import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
 import com.streamflow.app.ui.search.SearchScreen
@@ -153,7 +150,6 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     val scope = rememberCoroutineScope()
 
     var activeBrowserRequest by remember { mutableStateOf<BrowserLaunchRequest?>(null) }
-    var activeTrailerRequest by remember { mutableStateOf<com.streamflow.app.ui.discover.TrailerLaunchRequest?>(null) }
     val nativeContentStack = remember { mutableStateListOf<StreamContent>() }
     val selectedNativeContent = nativeContentStack.lastOrNull()
     var activeDirectPlayback by remember { mutableStateOf<DirectPlaybackLaunch?>(null) }
@@ -187,8 +183,8 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     }
 
     val currentBrowser = activeBrowserRequest
-    val hasAnyOverlay = selectedNativeContent != null || currentBrowser != null || activeDirectPlayback != null || activeTrailerRequest != null
-    val isDetailsCovered = currentBrowser != null || activeDirectPlayback != null || activeTrailerRequest != null
+    val hasAnyOverlay = selectedNativeContent != null || currentBrowser != null || activeDirectPlayback != null
+    val isDetailsCovered = currentBrowser != null || activeDirectPlayback != null
     val density = LocalDensity.current
     var floatingTabBarInsetDp by remember { mutableStateOf(88.dp) }
     val transitionsEnabled = remember(context, preferences.screenTransitions) {
@@ -198,11 +194,18 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     val isResolvingMoreSources by viewModel.isResolvingMoreSources.collectAsStateWithLifecycle()
     val liveBetterSourceNotice by viewModel.liveBetterSourceNotice.collectAsStateWithLifecycle()
 
-    val onSelectDiscoverContent: (StreamContent) -> Unit = remember {
+    val onSelectDiscoverContent: (StreamContent) -> Unit = remember(context) {
         { item ->
+            val cachedArt = com.streamflow.app.integrations.providers.TmdbCatalogClient.getCachedDetailsArtwork(item)
             com.streamflow.app.ui.discover.prefetchOfficialTitleLogo(
                 context,
-                com.streamflow.app.integrations.providers.TmdbCatalogClient.getCachedDetailsArtwork(item)?.logoUrl,
+                cachedArt?.logoUrl ?: com.streamflow.app.integrations.providers.TmdbCatalogClient.metahubLogoUrl(item.imdbId),
+            )
+            com.streamflow.app.ui.discover.prefetchDetailsHeroImage(
+                context = context,
+                imageUrl = cachedArt?.heroPosterUrl,
+                isTv = false,
+                memoryCache = true,
             )
             nativeContentStack.add(item)
         }
@@ -488,7 +491,17 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
 
         selectedNativeContent?.let { content ->
             val isSaved = watchlist.any { it.id == content.id }
-            Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+            ) {
                 NativeContentDetailsScreen(
                     content = content,
                     isInWatchlist = isSaved,
@@ -582,19 +595,11 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                         scope.launch {
                             try {
                                 val trailerUrl = viewModel.fetchTrailerUrl(content)
-                                val videoId = com.streamflow.app.ui.discover.extractYoutubeVideoId(trailerUrl)
-                                if (trailerUrl != null && videoId != null) {
-                                    activeTrailerRequest = com.streamflow.app.ui.discover.TrailerLaunchRequest(
-                                        title = content.title,
-                                        youtubeUrl = trailerUrl,
-                                        videoId = videoId,
-                                    )
-                                } else if (trailerUrl != null) {
-                                    activeBrowserRequest = BrowserLaunchRequest(
-                                        websiteId = null,
-                                        title = "${content.title} — Trailer",
-                                        url = trailerUrl,
-                                    )
+                                if (trailerUrl != null) {
+                                    val opened = com.streamflow.app.ui.discover.openTrailerInYoutubeApp(context, trailerUrl)
+                                    if (!opened) {
+                                        viewModel.postStatusMessage("No app found to open trailer for ${content.title}")
+                                    }
                                 } else {
                                     viewModel.postStatusMessage("No official trailer found for ${content.title}")
                                 }
@@ -648,19 +653,21 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
             }
         }
 
-        activeTrailerRequest?.let { trailer ->
-            com.streamflow.app.ui.discover.TrailerPlayerDialog(
-                request = trailer,
-                isTv = false,
-                onDismiss = { activeTrailerRequest = null },
-            )
-        }
-
         if (currentBrowser != null) {
             val linkedWebsite = currentBrowser.websiteId?.let { id ->
                 websites.find { it.id == id }
             }
-            Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+            ) {
                 BrowserScreen(
                     request = currentBrowser,
                     preferences = preferences,
@@ -716,7 +723,17 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
             val isSeriesEpisode = (launch.content.contentType == com.streamflow.app.integrations.core.ContentType.SERIES ||
                 launch.content.contentType == com.streamflow.app.integrations.core.ContentType.EPISODE) &&
                 launch.seasonNumber != null && launch.episodeNumber != null
-            Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+            ) {
                 NativeVideoPlayerScreen(
                     title = launch.displayTitle,
                     stream = launch.stream,
@@ -726,6 +743,14 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                     initialCandidateIndex = launch.initialCandidateIndex,
                     isSearchingMoreSources = isResolvingMoreSources,
                     liveSourceNotice = liveBetterSourceNotice,
+                    onLoadOnlineSubtitles = { streamTitleHint ->
+                        viewModel.fetchOnlineSubtitles(
+                            content = launch.content,
+                            season = launch.seasonNumber,
+                            episode = launch.episodeNumber,
+                            streamTitleHint = streamTitleHint,
+                        )
+                    },
                     onNextEpisode = if (isSeriesEpisode) {
                         {
                             scope.launch {
@@ -907,13 +932,27 @@ private fun MobileFloatingTabBar(
     hasUpdateAvailable: Boolean = false,
 ) {
     val destinations = StreamFlowDestination.mobileTabItems
-    val barShape = RoundedCornerShape(30.dp)
+    val barShape = remember { RoundedCornerShape(30.dp) }
+    val pillShape = remember { RoundedCornerShape(24.dp) }
+    val barBgBrush = remember {
+        Brush.verticalGradient(
+            listOf(
+                Color(0xFF16161C).copy(alpha = 0.94f),
+                Color(0xFF0A0A0D).copy(alpha = 0.97f),
+            ),
+        )
+    }
+    val barBorderColor = remember { Color.White.copy(alpha = 0.14f) }
+    val pillBgColor = remember { Color.White.copy(alpha = 0.18f) }
+    val pillBorderColor = remember { Color.White.copy(alpha = 0.16f) }
     val selectedIndex = destinations.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
     val haptics = LocalHapticFeedback.current
     val transitionsEnabled = LocalScreenTransitionsEnabled.current
     val jelly = remember(destinations.size) { JellyTabBarMotion(selectedIndex, destinations.size) }
+    val barScope = rememberCoroutineScope()
     val latestOnSelect by androidx.compose.runtime.rememberUpdatedState(onSelect)
     val latestSelectedIndex by androidx.compose.runtime.rememberUpdatedState(selectedIndex)
+    val pendingNavJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
 
     LaunchedEffect(selectedIndex, transitionsEnabled) {
         jelly.selectTab(selectedIndex, animate = transitionsEnabled)
@@ -930,26 +969,12 @@ private fun MobileFloatingTabBar(
         }
     }
 
-    val frame = jelly.frame
-
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = frame.trackScale
-                scaleY = frame.trackScale
-                translationY = frame.trackOffsetY
-            }
             .clip(barShape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color(0xFF16161C).copy(alpha = 0.94f),
-                        Color(0xFF0A0A0D).copy(alpha = 0.97f),
-                    ),
-                ),
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.14f), barShape)
+            .background(barBgBrush)
+            .border(1.dp, barBorderColor, barShape)
             .padding(horizontal = 6.dp, vertical = 6.dp)
             .onSizeChanged { size ->
                 jelly.updateLayout(size.width.toFloat(), size.height.toFloat(), destinations.size)
@@ -985,8 +1010,16 @@ private fun MobileFloatingTabBar(
                             val target = destinations[chosen]
                             if (chosen != latestSelectedIndex) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                // Defer NavHost route swap by 1 frame so the bubbly pill begins gliding
+                                // smoothly on GPU before the destination screen composes/measures.
+                                pendingNavJob[0]?.cancel()
+                                pendingNavJob[0] = barScope.launch {
+                                    withFrameNanos { }
+                                    latestOnSelect(target)
+                                }
+                            } else {
+                                latestOnSelect(target)
                             }
-                            latestOnSelect(target)
                         }
                     }
                 }
@@ -995,7 +1028,7 @@ private fun MobileFloatingTabBar(
         val count = destinations.size.coerceAtLeast(1)
         val gap = 2.dp
         val pillWidth = ((maxWidth - gap * (count - 1)) / count).coerceAtLeast(0.dp)
-        // Physics-driven elastic Jelly pill behind the active tab (GPU-only graphicsLayer).
+        // Bubbly elastic pill behind the active tab; reads jelly.frame ONLY inside graphicsLayer (zero recomposition per frame).
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1006,15 +1039,16 @@ private fun MobileFloatingTabBar(
                     .width(pillWidth)
                     .fillMaxHeight()
                     .graphicsLayer {
+                        val f = jelly.frame
                         val stepPx = (pillWidth + gap).toPx()
-                        translationX = stepPx * frame.position
-                        scaleX = frame.pillScaleX
-                        scaleY = frame.pillScaleY
+                        translationX = stepPx * f.position
+                        scaleX = f.pillScaleX
+                        scaleY = f.pillScaleY
                         transformOrigin = TransformOrigin(0.5f, 0.5f)
                     }
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color.White.copy(alpha = 0.18f))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp)),
+                    .clip(pillShape)
+                    .background(pillBgColor)
+                    .border(1.dp, pillBorderColor, pillShape),
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1022,10 +1056,10 @@ private fun MobileFloatingTabBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 destinations.forEachIndexed { idx, destination ->
+                    val isSelected = idx == selectedIndex
                     MobileTabBarItem(
                         destination = destination,
-                        selected = currentRoute == destination.route,
-                        iconScale = if (idx == selectedIndex) frame.activeIconScale else 1f,
+                        selected = isSelected,
                         showBadgeDot = hasUpdateAvailable && destination == StreamFlowDestination.SETTINGS,
                         modifier = Modifier.weight(1f),
                     )
@@ -1040,7 +1074,6 @@ private fun MobileTabBarItem(
     destination: StreamFlowDestination,
     selected: Boolean,
     modifier: Modifier = Modifier,
-    iconScale: Float = 1f,
     showBadgeDot: Boolean = false,
 ) {
     val contentColor by animateColorAsState(
@@ -1056,12 +1089,7 @@ private fun MobileTabBarItem(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Box(
-            modifier = Modifier
-                .size(22.dp)
-                .graphicsLayer {
-                    scaleX = iconScale
-                    scaleY = iconScale
-                },
+            modifier = Modifier.size(22.dp),
         ) {
             Icon(
                 imageVector = destination.icon(),

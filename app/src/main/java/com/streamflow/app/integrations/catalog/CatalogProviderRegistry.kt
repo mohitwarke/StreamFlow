@@ -17,7 +17,13 @@ class CatalogProviderRegistry(
         val collected = mutableListOf<StreamContent>()
         for (provider in providers) {
             for (feed in feeds) {
-                val result = runCatching { provider.fetchFeed(feed, page) }.getOrNull()
+                val result = try {
+                    provider.fetchFeed(feed, page)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
                 if (result != null && result.items.isNotEmpty()) {
                     collected.addAll(result.items)
                 }

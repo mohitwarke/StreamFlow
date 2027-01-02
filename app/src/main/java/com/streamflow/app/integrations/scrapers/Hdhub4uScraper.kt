@@ -26,7 +26,11 @@ class Hdhub4uScraper(private val http: ScraperHttp) : NativeScraper {
         val bases = domains.candidates("hdhub4u", "https://new19.hdhub4u.cl").take(2)
         for (base in bases) {
             val permalink = search(brief, req, base) ?: continue
-            val postUrl = if (permalink.startsWith("/")) base + permalink else base + "/" + permalink.substringAfter("://").substringAfter('/')
+            val postUrl = when {
+                permalink.startsWith("http://", ignoreCase = true) || permalink.startsWith("https://", ignoreCase = true) -> permalink
+                permalink.startsWith("/") -> base + permalink
+                else -> "$base/${permalink.trimStart('/')}"
+            }
             val html = http.fetch(postUrl, mapOf("User-Agent" to ScraperHttp.SAFARI_UA), timeoutMs = 8_000, maxBytes = 3 * 1024 * 1024)
                 ?.takeIf { it.ok }?.text ?: run { domains.markDead(base); continue }
 

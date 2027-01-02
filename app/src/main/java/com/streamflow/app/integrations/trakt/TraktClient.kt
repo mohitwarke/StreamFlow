@@ -92,7 +92,7 @@ object TraktPayloads {
                         put("ids", JSONObject().put("tmdb", tmdbId))
                     },
                 )
-            } else if (content.contentType == ContentType.MOVIE || content.contentType == ContentType.SERIES) {
+            } else if (content.contentType == ContentType.MOVIE) {
                 put("movie", JSONObject().put("ids", JSONObject().put("tmdb", tmdbId)))
             } else {
                 return null
@@ -111,7 +111,7 @@ object TraktPayloads {
 }
 
 class TraktClient(
-    private val http: ScraperHttp = ScraperHttp(),
+    private val http: ScraperHttp = ScraperHttp.shared,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     suspend fun requestDeviceCode(clientId: String): Result<TraktDeviceCode> {

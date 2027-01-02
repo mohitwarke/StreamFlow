@@ -99,11 +99,11 @@ class KickAssAnimeScraper(
         }
         if (streams.isEmpty()) return emptyList()
 
-        val resolvedStreams = parallelUntil(streams, timeoutMs = 8_000L, maxConcurrency = 4) { server ->
+        val resolvedStreams = parallelUntil(streams, timeoutMs = 8_000L, maxConcurrency = 4, overallTimeoutMs = 10_000L) { server ->
             val playerManifest = resolvePlayerManifest(server.src)
             if (playerManifest != null) server.copy(url = playerManifest) else server
         }
-        val resolved = parallelUntil(resolvedStreams, timeoutMs = 6_000L, maxConcurrency = 4) { server ->
+        val resolved = parallelUntil(resolvedStreams, timeoutMs = 6_000L, maxConcurrency = 4, overallTimeoutMs = 8_000L) { server ->
             val master = http.fetch(server.url, PLAYBACK_HEADERS, timeoutMs = 5_000L, maxBytes = 512 * 1024)
             if (master == null) return@parallelUntil null
             if (!master.ok) {

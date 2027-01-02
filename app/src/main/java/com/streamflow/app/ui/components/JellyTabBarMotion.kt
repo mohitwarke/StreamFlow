@@ -52,12 +52,9 @@ internal data class JellyTabFrame(
 
 @Stable
 internal class JellyTabBarMotion(initialIndex: Int, private var tabCount: Int) {
-    private val position = JellyTabSpring(initialIndex.coerceAtLeast(0).toDouble(), stiffness = 560.0, dampingRatio = 0.80)
-    private val pillStretchX = JellyTabSpring(1.0, stiffness = 340.0, dampingRatio = 0.70)
-    private val pillSquishY = JellyTabSpring(1.0, stiffness = 360.0, dampingRatio = 0.76)
-    private val trackPress = JellyTabSpring(1.0, stiffness = 360.0, dampingRatio = 0.82)
-    private val trackLiftY = JellyTabSpring(0.0, stiffness = 320.0, dampingRatio = 0.80)
-    private val iconBounce = JellyTabSpring(1.0, stiffness = 380.0, dampingRatio = 0.62)
+    private val position = JellyTabSpring(initialIndex.coerceAtLeast(0).toDouble(), stiffness = 460.0, dampingRatio = 0.74)
+    private val pillStretchX = JellyTabSpring(1.0, stiffness = 320.0, dampingRatio = 0.68)
+    private val pillSquishY = JellyTabSpring(1.0, stiffness = 340.0, dampingRatio = 0.74)
 
     private var target: Double = position.value
     private var dragging: Boolean = false
@@ -93,21 +90,21 @@ internal class JellyTabBarMotion(initialIndex: Int, private var tabCount: Int) {
             position.snapTo(clamped)
             pillStretchX.snapTo(1.0)
             pillSquishY.snapTo(1.0)
-            trackPress.snapTo(1.0)
-            trackLiftY.snapTo(0.0)
-            iconBounce.snapTo(1.0)
             releasePending = false
             isRunning = false
             publish()
             return
         }
+        // Avoid firing a double squash impulse when currentRoute updates immediately after finishDrag().
+        if (abs(clamped - target) < 0.01 && (isRunning || position.isAtRest(clamped))) {
+            return
+        }
         val dist = abs(clamped - position.value)
         target = clamped
         if (dist > 0.05) {
-            // Subtle squash-and-stretch impulse proportional to jump distance.
-            pillStretchX.velocity += (dist.coerceAtMost(2.5)) * 1.4
-            pillSquishY.velocity -= (dist.coerceAtMost(2.5)) * 0.65
-            iconBounce.snapTo(0.84)
+            // Smooth bubbly squash-and-stretch impulse on the pill only (no tab icon popup).
+            pillStretchX.velocity += (dist.coerceAtMost(2.5)) * 1.5
+            pillSquishY.velocity -= (dist.coerceAtMost(2.5)) * 0.70
         }
         releasePending = true
         isRunning = true
@@ -134,7 +131,6 @@ internal class JellyTabBarMotion(initialIndex: Int, private var tabCount: Int) {
         movedPx = max(movedPx, max(abs(dx), abs(dy)))
         val raw = dragStartTarget + dx / tabWidthPx
         target = rubberBand(raw, 0.0, maxIndex.toDouble(), factor = 0.22)
-        trackLiftY.snapTo(rubberBand(dy * 0.16, -8.0, 8.0, factor = 0.25))
         return floor(raw + 0.5).toInt().coerceIn(0, maxIndex)
     }
 
@@ -148,7 +144,6 @@ internal class JellyTabBarMotion(initialIndex: Int, private var tabCount: Int) {
         dragging = false
         target = chosen.toDouble()
         releasePending = true
-        iconBounce.snapTo(0.86)
         isRunning = true
         return chosen
     }
@@ -164,15 +159,10 @@ internal class JellyTabBarMotion(initialIndex: Int, private var tabCount: Int) {
         val dt = dtSeconds.coerceIn(0.0, 0.048)
         position.advance(target, dt)
         val speed = (abs(position.velocity) / max(1, maxIndex)).coerceIn(0.0, 4.0)
-        val desiredStretchX = if (dragging) 1.09 + speed * 0.06 else 1.0 + speed * 0.10
-        val desiredSquishY = if (dragging) 0.94 - speed * 0.02 else 1.0 - speed * 0.04
+        val desiredStretchX = if (dragging) 1.09 + speed * 0.06 else 1.0 + speed * 0.11
+        val desiredSquishY = if (dragging) 0.94 - speed * 0.02 else 1.0 - speed * 0.05
         pillStretchX.advance(desiredStretchX.coerceIn(1.0, 1.24), dt)
         pillSquishY.advance(desiredSquishY.coerceIn(0.88, 1.0), dt)
-        trackPress.advance(if (dragging) 1.022 else 1.0, dt)
-        if (!dragging) {
-            trackLiftY.advance(0.0, dt)
-        }
-        iconBounce.advance(1.0, dt)
         if (releasePending && abs(position.value - target) < 0.04) {
             releasePending = false
         }
@@ -180,10 +170,7 @@ internal class JellyTabBarMotion(initialIndex: Int, private var tabCount: Int) {
         isRunning = dragging || releasePending ||
             !position.isAtRest(target) ||
             !pillStretchX.isAtRest(1.0) ||
-            !pillSquishY.isAtRest(1.0) ||
-            !trackPress.isAtRest(1.0) ||
-            !trackLiftY.isAtRest(0.0) ||
-            !iconBounce.isAtRest(1.0)
+            !pillSquishY.isAtRest(1.0)
     }
 
     private fun indexAt(x: Double): Int =
@@ -200,9 +187,9 @@ internal class JellyTabBarMotion(initialIndex: Int, private var tabCount: Int) {
             position = position.value.toFloat(),
             pillScaleX = pillStretchX.value.toFloat(),
             pillScaleY = pillSquishY.value.toFloat(),
-            trackScale = trackPress.value.toFloat(),
-            trackOffsetY = trackLiftY.value.toFloat(),
-            activeIconScale = iconBounce.value.toFloat(),
+            trackScale = 1f,
+            trackOffsetY = 0f,
+            activeIconScale = 1f,
         )
     }
 }

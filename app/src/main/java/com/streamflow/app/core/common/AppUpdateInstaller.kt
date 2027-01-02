@@ -232,10 +232,14 @@ object AppUpdateInstaller {
             if (code in 301..308) {
                 val location = conn.getHeaderField("Location")
                 conn.disconnect()
-                if (location.isNullOrBlank() || !location.startsWith("https://", ignoreCase = true)) {
+                if (location.isNullOrBlank()) {
                     throw IllegalStateException("Invalid redirect URL")
                 }
-                currentUrl = location
+                val resolved = runCatching { URL(URL(currentUrl), location).toString() }.getOrNull()
+                if (resolved == null || !resolved.startsWith("https://", ignoreCase = true)) {
+                    throw IllegalStateException("Invalid redirect URL")
+                }
+                currentUrl = resolved
             } else {
                 return conn
             }

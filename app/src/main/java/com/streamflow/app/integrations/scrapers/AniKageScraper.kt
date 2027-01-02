@@ -95,13 +95,13 @@ class AniKageScraper(
         val variants = servers
             .flatMap { server -> server.subTypes.map { subType -> Variant(server, subType) } }
             .take(MAX_VARIANTS)
-        val sourceBatches = parallelUntil(variants, timeoutMs = 9_000L, maxConcurrency = 4) { variant ->
+        val sourceBatches = parallelUntil(variants, timeoutMs = 9_000L, maxConcurrency = 4, overallTimeoutMs = 11_000L) { variant ->
             fetchSources(slug, episodeNumber, variant, req.bypassCache)
         }
         val uniqueSources = sourceBatches.flatten().distinctBy { it.url }.take(MAX_SOURCES)
         if (uniqueSources.isEmpty()) return emptyList()
 
-        val resolved = parallelUntil(uniqueSources, timeoutMs = 8_000L, maxConcurrency = 4) { source ->
+        val resolved = parallelUntil(uniqueSources, timeoutMs = 8_000L, maxConcurrency = 4, overallTimeoutMs = 10_000L) { source ->
             resolveSource(source, displayTitle + episodeTag)
         }
         return resolved

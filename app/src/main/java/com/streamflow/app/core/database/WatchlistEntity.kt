@@ -22,6 +22,14 @@ data class WatchlistEntity(
 
 fun WatchlistEntity.toStreamContent(): StreamContent {
     val resolvedType = ContentType.entries.find { it.name == contentType } ?: ContentType.MOVIE
+    val parsedTmdbId = Regex("""^tmdb-(?:movie|series|episode)-(\d+)$""", RegexOption.IGNORE_CASE)
+        .matchEntire(contentId)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.toIntOrNull()
+    val parsedImdbId = Regex("""^tt\d{5,}$""", RegexOption.IGNORE_CASE)
+        .takeIf { it.matches(contentId) }
+        ?.let { contentId }
     return StreamContent(
         id = contentId,
         title = title,
@@ -32,6 +40,8 @@ fun WatchlistEntity.toStreamContent(): StreamContent {
         sourceName = sourceName,
         category = category,
         releaseYear = releaseYear,
+        tmdbId = parsedTmdbId,
+        imdbId = parsedImdbId,
         streamUrl = streamUrl,
     )
 }

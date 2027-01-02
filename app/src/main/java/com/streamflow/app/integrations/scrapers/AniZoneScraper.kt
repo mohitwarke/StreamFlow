@@ -85,13 +85,16 @@ class AniZoneScraper(
             }
             val num = prefixed.groupValues[2].toIntOrNull() ?: return emptyList()
             var ids: JSONObject? = null
-            runCatching {
+            try {
                 http.fetch(
                     "$armBase/ids?source=$src&id=$num",
                     JSON_HEADERS,
                     timeoutMs = REQUEST_TIMEOUT_MS,
                     maxBytes = 256 * 1024,
                 )?.takeIf { it.ok }?.let { ids = runCatching { JSONObject(it.text) }.getOrNull() }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
             }
             val mal = ids?.intField("myanimelist") ?: if (src == "myanimelist") num else null
             val anilist = ids?.intField("anilist") ?: if (src == "anilist") num else null

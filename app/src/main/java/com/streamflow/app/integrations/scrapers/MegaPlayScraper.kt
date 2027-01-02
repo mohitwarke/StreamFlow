@@ -52,8 +52,16 @@ class MegaPlayScraper(
         for (target in targets) {
             val results = coroutineScope {
                 listOf("sub", "dub").map { category ->
-                    async { fetchOne(target, category, req) }
-                }.mapNotNull { runCatching { it.await() }.getOrNull() }
+                    async {
+                        try {
+                            fetchOne(target, category, req)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }.mapNotNull { it.await() }
             }
             if (results.isNotEmpty()) {
                 clearScrapeFailureMarks()

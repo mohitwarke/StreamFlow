@@ -119,7 +119,7 @@ object BackupCodec {
 
     fun decode(raw: String): Result<BackupPayload> = runCatching {
         require(raw.isNotBlank()) { "Backup file is empty." }
-        require(raw.length <= MAX_BACKUP_BYTES) { "Backup file is too large." }
+        require(raw.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) { "Backup file is too large." }
         val root = JSONObject(raw)
         require(root.optString("format") == FORMAT) { "Not a StreamFlow backup file." }
         val version = root.optInt("version", 0)

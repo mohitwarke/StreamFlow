@@ -57,6 +57,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
@@ -796,6 +798,7 @@ class LocalNativeCatalogRepository(
             contentType = content.contentType,
             fallbackPosterUrl = content.posterUrl,
             fallbackBackdropUrl = content.backdropUrl,
+            fallbackImdbId = content.imdbId,
         )
     }
 
@@ -960,6 +963,7 @@ class LocalNativeCatalogRepository(
                 val buffer = CharArray(4096)
                 var totalRead = 0
                 while (totalRead < MAX_PLAYLIST_CHARS) {
+                    currentCoroutineContext().ensureActive()
                     val count = reader.read(buffer)
                     if (count <= 0) break
                     val toAppend = minOf(count, MAX_PLAYLIST_CHARS - totalRead)

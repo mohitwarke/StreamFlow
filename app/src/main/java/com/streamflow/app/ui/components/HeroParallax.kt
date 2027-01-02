@@ -94,6 +94,8 @@ class HeroStretchState internal constructor(
     }
 
     private fun snapTo(value: Float) {
+        settleJob?.cancel()
+        settleJob = null
         scope.launch { stretchAnim.snapTo(value.coerceIn(0f, maxStretchPx)) }
     }
 

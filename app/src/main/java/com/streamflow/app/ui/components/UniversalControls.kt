@@ -1,9 +1,15 @@
 package com.streamflow.app.ui.components
 
 import android.view.KeyEvent
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -83,6 +89,7 @@ fun UniversalActionButton(
     compact: Boolean = false,
     badge: String? = null,
     status: String? = null,
+    cycleBadgeWithStatus: Boolean = false,
 ) {
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
     var isFocused by remember { mutableStateOf(false) }
@@ -153,7 +160,7 @@ fun UniversalActionButton(
                 vertical = if (compact) 6.dp else 10.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp, Alignment.CenterHorizontally),
     ) {
         if (isLoading || icon != null) {
             LoadingActionGlyph(
@@ -177,7 +184,19 @@ fun UniversalActionButton(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (badge != null) {
+            val transitionsEnabled = LocalScreenTransitionsEnabled.current
+            if (cycleBadgeWithStatus && badge != null && status != null) {
+                var showStatus by remember(badge, status, transitionsEnabled) { mutableStateOf(false) }
+                LaunchedEffect(badge, status, transitionsEnabled) {
+                    if (!transitionsEnabled) {
+                        showStatus = false
+                        return@LaunchedEffect
+                    }
+                    while (true) {
+                        delay(2_600L)
+                        showStatus = !showStatus
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .clip(PillCapsuleShape)
@@ -188,31 +207,68 @@ fun UniversalActionButton(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
+                    AnimatedContent(
+                        targetState = if (showStatus) status else badge,
+                        transitionSpec = {
+                            if (transitionsEnabled) {
+                                (slideInVertically(tween(260)) { it } + fadeIn(tween(220))) togetherWith
+                                    (slideOutVertically(tween(220)) { -it } + fadeOut(tween(180)))
+                            } else {
+                                fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                            }
+                        },
+                        label = "actionBtnFlipBadge",
+                    ) { text ->
+                        Text(
+                            text = text,
+                            color = contentColor,
+                            style = StreamFlowType.button.copy(
+                                fontSize = if (compact) 10.sp else 11.sp,
+                                lineHeight = if (compact) 12.sp else 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                if (badge != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(PillCapsuleShape)
+                            .background(contentColor.copy(alpha = if (showSolidWhite) 0.14f else 0.18f))
+                            .padding(
+                                horizontal = if (compact) 5.dp else 7.dp,
+                                vertical = if (compact) 1.dp else 2.dp,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = badge,
+                            color = contentColor,
+                            style = StreamFlowType.button.copy(
+                                fontSize = if (compact) 10.sp else 11.sp,
+                                lineHeight = if (compact) 12.sp else 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (status != null) {
                     Text(
-                        text = badge,
-                        color = contentColor,
+                        text = status,
+                        color = contentColor.copy(alpha = 0.76f),
                         style = StreamFlowType.button.copy(
-                            fontSize = if (compact) 10.sp else 11.sp,
-                            lineHeight = if (compact) 12.sp else 13.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = if (compact) 11.sp else 12.sp,
+                            lineHeight = if (compact) 14.sp else 15.sp,
+                            fontWeight = FontWeight.Medium,
                         ),
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = if (compact) 112.dp else 220.dp),
                     )
                 }
-            }
-            if (status != null) {
-                Text(
-                    text = status,
-                    color = contentColor.copy(alpha = 0.76f),
-                    style = StreamFlowType.button.copy(
-                        fontSize = if (compact) 11.sp else 12.sp,
-                        lineHeight = if (compact) 14.sp else 15.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = if (compact) 112.dp else 220.dp),
-                )
             }
         }
     }

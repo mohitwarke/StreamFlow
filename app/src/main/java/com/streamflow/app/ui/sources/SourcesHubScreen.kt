@@ -164,11 +164,6 @@ fun SourcesHubScreen(
         }
     }
     val isHubRefreshing = manualRefreshPulse || probingScrapers.isNotEmpty() || probingIds.values.any { it }
-
-    LaunchedEffect(scraperProviders) {
-        if (scraperProviders.isNotEmpty()) onProbeScrapers(false)
-    }
-
     val isTv = formFactor == DeviceFormFactor.TV
     val tabListState = rememberLazyListState()
     val headerListState = rememberLazyListState()
@@ -477,23 +472,37 @@ fun SourcesHubScreen(
             item(key = "scrapers-header") {
                 Column(
                     modifier = Modifier.padding(horizontal = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = "Native Cloud Scrapers ($activeScraperCount active)",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.2).sp,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Native Cloud Scrapers ($activeScraperCount active)",
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.2).sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        UniversalActionButton(
+                            label = if (checkingScraperCount > 0) "Pinging…" else "Ping All",
+                            icon = Icons.Filled.Refresh,
+                            compact = !isTv,
+                            isLoading = checkingScraperCount > 0,
+                            onClick = { if (checkingScraperCount == 0) onProbeScrapers(true) },
+                        )
+                    }
                     Text(
                         text = when {
                             checkingScraperCount > 0 ->
-                                "Checking $checkingScraperCount providers on live fixed targets… ($healthyScraperCount/${testedScraperCount + checkingScraperCount} healthy so far)"
+                                "Pinging $checkingScraperCount providers on live fixed targets… ($healthyScraperCount/${testedScraperCount + checkingScraperCount} healthy so far)"
                             testedScraperCount > 0 ->
-                                "Live probes test each provider's real chain ($healthyScraperCount/$testedScraperCount healthy)."
+                                "Last manual check: $healthyScraperCount/$testedScraperCount healthy."
                             else ->
-                                "Live probes test each provider's real chain on fixed targets."
+                                "Tap Ping All to test every provider on demand (avoids unnecessary rate limits / HTTP 429)."
                         },
                         color = StreamFlowColors.Muted,
                         fontSize = 12.sp,
@@ -736,6 +745,7 @@ fun SourcesHubScreen(
             urlLabel = "Manifest URL (https://.../manifest.json or plugins.json)",
             allowStremioScheme = false,
             confirmLabel = "Add Repository",
+            showNameField = false,
             onDismiss = { showAddPluginDialog = false },
             onSave = { _, url ->
                 onAddPluginRepository(url)
@@ -1572,6 +1582,7 @@ private fun SourcesUrlDialog(
     urlLabel: String,
     allowStremioScheme: Boolean,
     confirmLabel: String,
+    showNameField: Boolean = true,
     onDismiss: () -> Unit,
     onSave: (name: String, url: String) -> Unit,
 ) {
@@ -1607,13 +1618,15 @@ private fun SourcesUrlDialog(
                     color = StreamFlowColors.Muted,
                     fontSize = 13.sp,
                 )
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Custom Name (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (showNameField) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Custom Name (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 OutlinedTextField(
                     value = url,
                     onValueChange = {
@@ -1637,16 +1650,20 @@ private fun SourcesUrlDialog(
                         isPrimary = true,
                         onClick = {
                             val trimmed = url.trim()
-                            val isValid = (allowStremioScheme && trimmed.startsWith("stremio://", ignoreCase = true)) ||
-                                UrlValidator.validateAndNormalize(trimmed) is UrlValidationResult.Valid
-                            if (!isValid) {
+                            val isStremio = allowStremioScheme && trimmed.startsWith("stremio://", ignoreCase = true)
+                            val normalized = if (isStremio) {
+                                trimmed
+                            } else {
+                                (UrlValidator.validateAndNormalize(trimmed) as? UrlValidationResult.Valid)?.normalizedUrl
+                            }
+                            if (normalized == null) {
                                 error = if (allowStremioScheme) {
                                     "Enter a valid http://, https://, or stremio:// URL."
                                 } else {
                                     "Enter a valid http:// or https:// URL."
                                 }
                             } else {
-                                onSave(name.trim(), trimmed)
+                                onSave(name.trim(), normalized)
                             }
                         },
                     )

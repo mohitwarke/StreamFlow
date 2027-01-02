@@ -105,7 +105,7 @@ class StreamFlowViewModelTest {
         assertTrue(prefs.clearCacheOnExit)
         assertEquals(DefaultVideoQuality.Q_1080P, prefs.defaultVideoQuality)
         assertEquals(PreferredAudioLanguage.ENGLISH, prefs.preferredAudioLanguage)
-        assertEquals(PreferredSubtitleLanguage.ENGLISH, prefs.preferredSubtitleLanguage)
+        assertEquals(PreferredSubtitleLanguage.HINDI, prefs.preferredSubtitleLanguage)
         assertEquals(SubtitleTextScale.LARGE, prefs.subtitleTextScale)
         assertEquals(SubtitleStylePreset.YELLOW_BLACK, prefs.subtitleStylePreset)
 

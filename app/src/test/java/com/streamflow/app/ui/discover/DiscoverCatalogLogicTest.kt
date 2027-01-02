@@ -16,6 +16,9 @@ class DiscoverCatalogLogicTest {
         contentType: ContentType = ContentType.MOVIE,
         tmdbId: Int? = null,
         genres: List<String> = emptyList(),
+        posterUrl: String? = null,
+        backdropUrl: String? = null,
+        rating: Double? = null,
     ) = StreamContent(
         id = id,
         title = title,
@@ -25,6 +28,9 @@ class DiscoverCatalogLogicTest {
         sourceName = "TMDB",
         tmdbId = tmdbId,
         genres = genres,
+        posterUrl = posterUrl,
+        backdropUrl = backdropUrl,
+        rating = rating,
     )
 
     @Test
@@ -279,6 +285,133 @@ class DiscoverCatalogLogicTest {
                 searchQuery = "",
             ).isEmpty(),
         )
+    }
+
+    @Test
+    fun homeShelvesDropPosterlessEpisodesDuplicatesAndTinyRows() {
+        fun poster(id: String) = "/poster/$id.jpg"
+        val a = item("a", category = "Trending Today", posterUrl = poster("a"))
+        val b = item("b", category = "Trending Today", posterUrl = poster("b"))
+        val c = item("c", category = "Trending Today", posterUrl = poster("c"))
+        val d = item("d", category = "Trending Today", posterUrl = poster("d"))
+        val episode = item("ep", category = "Trending Today", contentType = ContentType.EPISODE, posterUrl = poster("ep"))
+        val posterless = item("np", category = "Trending Today")
+        val g = item("g", category = "Popular Movies", posterUrl = poster("g"))
+        val h = item("h", category = "Popular Movies", posterUrl = poster("h"))
+        val i = item("i", category = "Popular Movies", posterUrl = poster("i"))
+        val j = item("j", category = "Action & Adventure", posterUrl = poster("j"))
+
+        val curated = curateDiscoverHomeShelves(
+            listOf(
+                "Trending Today" to listOf(a, b, c, d, episode, posterless),
+                // Only 3 unique titles remain after dropping "a": row should be dropped, and g/h/i
+                // must stay available to later shelves instead of being marked as seen.
+                "Popular Movies" to listOf(a, g, h, i),
+                "Action & Adventure" to listOf(a, g, h, i, j),
+                "Latest Episodes" to listOf(episode, item("ep2", contentType = ContentType.EPISODE, posterUrl = poster("ep2"))),
+            ),
+        )
+
+        assertEquals(listOf("Trending Today", "Action & Adventure"), curated.map { it.first })
+        assertEquals(listOf("a", "b", "c", "d"), curated[0].second.map { it.id })
+        assertEquals(listOf("g", "h", "i", "j"), curated[1].second.map { it.id })
+    }
+
+    @Test
+    fun ottPlatformShelvesKeepTrendingHitsAndDeduplicateOnlyWithinThemselves() {
+        fun poster(id: String) = "/poster/$id.jpg"
+        val a = item("a", category = "Trending Today", posterUrl = poster("a"))
+        val b = item("b", category = "Trending Today", posterUrl = poster("b"))
+        val c = item("c", category = "Trending Today", posterUrl = poster("c"))
+        val d = item("d", category = "Trending Today", posterUrl = poster("d"))
+        val curated = curateDiscoverHomeShelves(
+            listOf(
+                "Trending Today" to listOf(a, b, c, d),
+                "On Netflix" to listOf(a, b, c, d, a),
+            ),
+        )
+        assertEquals(listOf("Trending Today", "On Netflix"), curated.map { it.first })
+        assertEquals(listOf("a", "b", "c", "d"), curated[1].second.map { it.id })
+    }
+
+    @Test
+    fun homeShelvesFallBackWhenNothingHasPosters() {
+        val noPoster = listOf(item("a", category = "Popular Movies"), item("b", category = "Comedy"))
+        val curated = curateDiscoverHomeShelves(
+            listOf(
+                "Open Cinema" to listOf(item("c", category = "Open Cinema")),
+                "Popular Movies" to noPoster.take(1),
+                "Comedy" to noPoster.drop(1),
+            ),
+        )
+        assertEquals(listOf("Popular Movies", "Comedy"), curated.map { it.first })
+    }
+
+    @Test
+    fun heroPrefersCurrentPopularShelvesOverObscureHighRatedTitles() {
+        val trending = (1..3).map { index ->
+            item(
+                id = "t$index",
+                category = "Trending Today",
+                backdropUrl = "/b/t$index.jpg",
+                rating = 7.2 + index * 0.1,
+            )
+        }
+        val movies = (1..3).map { index ->
+            item(
+                id = "m$index",
+                category = "Trending Movies This Week",
+                backdropUrl = "/b/m$index.jpg",
+                rating = 7.0,
+            )
+        }
+        val obscure = item(
+            id = "obscure",
+            category = "Drama Movies",
+            backdropUrl = "/b/o.jpg",
+            rating = 9.4,
+        )
+        val lowRated = item(id = "low", category = "Trending Today", backdropUrl = "/b/low.jpg", rating = 4.9)
+        val noBackdrop = item(id = "nob", category = "Trending Today", posterUrl = "/p.jpg", rating = 8.5)
+        val episode = item(
+            id = "ep",
+            category = "Trending Today",
+            contentType = ContentType.EPISODE,
+            backdropUrl = "/b/ep.jpg",
+            rating = 8.8,
+        )
+
+        val hero = selectDiscoverHeroItems(
+            catalog = trending + movies + obscure + lowRated + noBackdrop + episode,
+            recommended = emptyList(),
+            limit = 6,
+        )
+        // 2 slides per current shelf first, then backfill from those shelves before rating fallback.
+        assertEquals(listOf("t1", "t2", "m1", "m2", "t3", "m3"), hero.map { it.id })
+        assertTrue(hero.none { it.id in setOf("obscure", "low", "nob", "ep") })
+
+        // With too few current titles, the rating fallback still fills the Hero.
+        val sparse = selectDiscoverHeroItems(
+            catalog = trending.take(2) + obscure,
+            recommended = emptyList(),
+            limit = 6,
+        )
+        assertEquals(listOf("t1", "t2", "obscure"), sparse.map { it.id })
+    }
+
+    @Test
+    fun heroKeepsPersonalizedRecommendationsAheadOfGenericShelves() {
+        val recA = item(id = "rec-a", category = "Recommended For You", backdropUrl = "/b/a.jpg", rating = 7.1)
+        val recB = item(id = "rec-b", category = "Recommended For You", backdropUrl = "/b/b.jpg", rating = 7.0)
+        val trend = (1..4).map { index ->
+            item(id = "t$index", category = "Trending Today", backdropUrl = "/b/t$index.jpg", rating = 7.5)
+        }
+        val hero = selectDiscoverHeroItems(
+            catalog = trend,
+            recommended = listOf(recA, recB),
+            limit = 4,
+        )
+        assertEquals(listOf("rec-a", "rec-b", "t1", "t2"), hero.map { it.id })
     }
 
     @Test

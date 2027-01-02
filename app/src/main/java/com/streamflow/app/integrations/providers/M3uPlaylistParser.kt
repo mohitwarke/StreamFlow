@@ -48,8 +48,9 @@ object M3uPlaylistParser {
             if (BrowserPolicy.isNavigationAllowed(line)) {
                 val title = pendingTitle?.ifBlank { null } ?: "Stream ${result.size + 1}"
                 val group = pendingGroup ?: sourceName
-                val isVod = line.endsWith(".mp4", ignoreCase = true) ||
-                    line.endsWith(".mkv", ignoreCase = true) ||
+                val linePath = line.substringBefore('?').substringBefore('#')
+                val isVod = linePath.endsWith(".mp4", ignoreCase = true) ||
+                    linePath.endsWith(".mkv", ignoreCase = true) ||
                     group.contains("movie", ignoreCase = true) ||
                     group.contains("vod", ignoreCase = true)
 

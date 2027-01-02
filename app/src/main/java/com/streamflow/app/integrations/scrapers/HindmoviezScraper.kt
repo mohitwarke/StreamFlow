@@ -38,7 +38,9 @@ class HindmoviezScraper(private val http: ScraperHttp) : NativeScraper {
             // Keep this chain short: stale mvlink ids 404, and Google links are probed right after they are resolved.
             parallelUntil<Rel, HubCand>(chosen, timeoutMs = 18_000) { rel ->
                 val hs = hshareLink(rel, req, headers) ?: return@parallelUntil null
-                val file = Regex("[?&]id=([^&]+)").find(hs)?.groupValues?.get(1)?.let { java.net.URLDecoder.decode(it, "UTF-8") } ?: rel.label
+                val file = Regex("[?&]id=([^&]+)").find(hs)?.groupValues?.get(1)?.let {
+                    runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)
+                } ?: rel.label
                 val link = resolver.hshare(hs) ?: return@parallelUntil null
                 HubCand(link, file, rel.quality.takeIf { it > 0 } ?: qualityNumber(file), link.size ?: sizeOf(rel.label), "${rel.label} $file")
             }.forEach { cands += it }

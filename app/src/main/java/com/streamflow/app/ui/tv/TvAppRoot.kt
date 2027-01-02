@@ -167,7 +167,6 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
     val scope = rememberCoroutineScope()
 
     var activeBrowserRequest by remember { mutableStateOf<BrowserLaunchRequest?>(null) }
-    var activeTrailerRequest by remember { mutableStateOf<com.streamflow.app.ui.discover.TrailerLaunchRequest?>(null) }
     val nativeContentStack = remember { mutableStateListOf<StreamContent>() }
     val selectedNativeContent = nativeContentStack.lastOrNull()
     var activeDirectPlayback by remember { mutableStateOf<DirectPlaybackLaunch?>(null) }
@@ -203,8 +202,8 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
     }
 
     val currentBrowser = activeBrowserRequest
-    val hasAnyOverlay = selectedNativeContent != null || currentBrowser != null || activeDirectPlayback != null || activeTrailerRequest != null
-    val isDetailsCovered = currentBrowser != null || activeDirectPlayback != null || activeTrailerRequest != null
+    val hasAnyOverlay = selectedNativeContent != null || currentBrowser != null || activeDirectPlayback != null
+    val isDetailsCovered = currentBrowser != null || activeDirectPlayback != null
     val transitionsEnabled = remember(context, preferences.screenTransitions) {
         resolveScreenTransitionsEnabled(context, preferences.screenTransitions)
     }
@@ -227,6 +226,7 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
     }
     var exitSidebarSignal by remember { mutableIntStateOf(0) }
     var consumeSidebarConfirmKeyUp by remember { mutableStateOf(false) }
+    var consumeSidebarBackKeyUp by remember { mutableStateOf(false) }
     val contentAreaRequester = remember { FocusRequester() }
     var sidebarHintVisible by remember { mutableStateOf(false) }
     val dismissSidebarHint = {
@@ -298,13 +298,19 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                 val isConfirmKey = code == KeyEvent.KEYCODE_DPAD_CENTER ||
                     code == KeyEvent.KEYCODE_ENTER ||
                     code == KeyEvent.KEYCODE_NUMPAD_ENTER
-                // Selecting a sidebar row closes the sidebar on KeyDown; swallow the matching KeyUp
-                // so a screen still composed during the nav transition doesn't also receive a click.
-                if (!isSidebarOpen && consumeSidebarConfirmKeyUp) {
+                // Selecting a sidebar row or pressing Back closes the sidebar on KeyDown; swallow
+                // the matching KeyUp so the underlying screen / back dispatcher never also fires.
+                if (!isSidebarOpen && consumeSidebarConfirmKeyUp && keyEvent.type == KeyEventType.KeyUp && isConfirmKey) {
                     consumeSidebarConfirmKeyUp = false
-                    if (isConfirmKey && keyEvent.type == KeyEventType.KeyUp) {
-                        return@onPreviewKeyEvent true
-                    }
+                    return@onPreviewKeyEvent true
+                }
+                if (!isSidebarOpen && consumeSidebarBackKeyUp && keyEvent.type == KeyEventType.KeyUp && code == KeyEvent.KEYCODE_BACK) {
+                    consumeSidebarBackKeyUp = false
+                    return@onPreviewKeyEvent true
+                }
+                if (!isSidebarOpen && (consumeSidebarConfirmKeyUp || consumeSidebarBackKeyUp) && keyEvent.type == KeyEventType.KeyDown && keyEvent.nativeKeyEvent.repeatCount == 0) {
+                    if (!isConfirmKey) consumeSidebarConfirmKeyUp = false
+                    if (code != KeyEvent.KEYCODE_BACK) consumeSidebarBackKeyUp = false
                 }
                 if (!isSidebarOpen || hasAnyOverlay) return@onPreviewKeyEvent false
                 val isNavKey = code == KeyEvent.KEYCODE_DPAD_UP ||
@@ -324,8 +330,11 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         KeyEvent.KEYCODE_DPAD_UP -> {
                             sidebarFocusIndex = (sidebarFocusIndex - 1).coerceAtLeast(0)
                         }
-                        KeyEvent.KEYCODE_DPAD_RIGHT,
                         KeyEvent.KEYCODE_BACK -> {
+                            consumeSidebarBackKeyUp = true
+                            closeSidebarToContent()
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             closeSidebarToContent()
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER,
@@ -360,11 +369,18 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                     enter = { if (hasAnyOverlay) FocusRequester.Cancel else FocusRequester.Default }
                 },
         ) {
-    val onSelectDiscoverContent: (StreamContent) -> Unit = remember {
+    val onSelectDiscoverContent: (StreamContent) -> Unit = remember(context) {
         { item ->
+            val cachedArt = com.streamflow.app.integrations.providers.TmdbCatalogClient.getCachedDetailsArtwork(item)
             com.streamflow.app.ui.discover.prefetchOfficialTitleLogo(
                 context,
-                com.streamflow.app.integrations.providers.TmdbCatalogClient.getCachedDetailsArtwork(item)?.logoUrl,
+                cachedArt?.logoUrl ?: com.streamflow.app.integrations.providers.TmdbCatalogClient.metahubLogoUrl(item.imdbId),
+            )
+            com.streamflow.app.ui.discover.prefetchDetailsHeroImage(
+                context = context,
+                imageUrl = cachedArt?.heroBackdropUrl,
+                isTv = true,
+                memoryCache = true,
             )
             nativeContentStack.add(item)
         }
@@ -672,7 +688,13 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {}
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    }
                     .focusProperties {
                         enter = { if (isDetailsCovered) FocusRequester.Cancel else FocusRequester.Default }
                     },
@@ -770,19 +792,11 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         scope.launch {
                             try {
                                 val trailerUrl = viewModel.fetchTrailerUrl(content)
-                                val videoId = com.streamflow.app.ui.discover.extractYoutubeVideoId(trailerUrl)
-                                if (trailerUrl != null && videoId != null) {
-                                    activeTrailerRequest = com.streamflow.app.ui.discover.TrailerLaunchRequest(
-                                        title = content.title,
-                                        youtubeUrl = trailerUrl,
-                                        videoId = videoId,
-                                    )
-                                } else if (trailerUrl != null) {
-                                    activeBrowserRequest = BrowserLaunchRequest(
-                                        websiteId = null,
-                                        title = "${content.title} — Trailer",
-                                        url = trailerUrl,
-                                    )
+                                if (trailerUrl != null) {
+                                    val opened = com.streamflow.app.ui.discover.openTrailerInYoutubeApp(context, trailerUrl)
+                                    if (!opened) {
+                                        viewModel.postStatusMessage("No app found to open trailer for ${content.title}")
+                                    }
                                 } else {
                                     viewModel.postStatusMessage("No official trailer found for ${content.title}")
                                 }
@@ -836,19 +850,21 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
             }
         }
 
-        activeTrailerRequest?.let { trailer ->
-            com.streamflow.app.ui.discover.TrailerPlayerDialog(
-                request = trailer,
-                isTv = true,
-                onDismiss = { activeTrailerRequest = null },
-            )
-        }
-
         if (currentBrowser != null) {
             val linkedWebsite = currentBrowser.websiteId?.let { id ->
                 websites.find { it.id == id }
             }
-            Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+            ) {
                 BrowserScreen(
                     request = currentBrowser,
                     preferences = preferences,
@@ -904,7 +920,17 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
             val isSeriesEpisode = (launch.content.contentType == com.streamflow.app.integrations.core.ContentType.SERIES ||
                 launch.content.contentType == com.streamflow.app.integrations.core.ContentType.EPISODE) &&
                 launch.seasonNumber != null && launch.episodeNumber != null
-            Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {}) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+            ) {
                 NativeVideoPlayerScreen(
                     title = launch.displayTitle,
                     stream = launch.stream,
@@ -914,6 +940,14 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                     initialCandidateIndex = launch.initialCandidateIndex,
                     isSearchingMoreSources = isResolvingMoreSources,
                     liveSourceNotice = liveBetterSourceNotice,
+                    onLoadOnlineSubtitles = { streamTitleHint ->
+                        viewModel.fetchOnlineSubtitles(
+                            content = launch.content,
+                            season = launch.seasonNumber,
+                            episode = launch.episodeNumber,
+                            streamTitleHint = streamTitleHint,
+                        )
+                    },
                     onNextEpisode = if (isSeriesEpisode) {
                         {
                             scope.launch {
@@ -1138,7 +1172,9 @@ private fun TvFloatingSidebar(
 
     val timeFormatter = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
     var clockText by remember { mutableStateOf(timeFormatter.format(Date())) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isOpen) {
+        if (!isOpen) return@LaunchedEffect
+        clockText = timeFormatter.format(Date())
         while (true) {
             delay(30_000L)
             clockText = timeFormatter.format(Date())
@@ -1232,7 +1268,7 @@ private fun TvFloatingSidebar(
             val itemOffsetsY = remember(destinations.size) { mutableStateListOf<Float>().apply { repeat(destinations.size) { add(Float.NaN) } } }
             val targetOffsetY = itemOffsetsY.getOrNull(focusedIndex)?.takeIf { !it.isNaN() } ?: 0f
             val hasMeasuredTarget = !((itemOffsetsY.getOrNull(focusedIndex) ?: Float.NaN).isNaN())
-            val slidingOffsetY by animateFloatAsState(
+            val slidingOffsetYState = animateFloatAsState(
                 targetValue = targetOffsetY,
                 animationSpec = if (sidebarTransitionsEnabled && isOpen) {
                     spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh)
@@ -1249,7 +1285,7 @@ private fun TvFloatingSidebar(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(40.dp)
-                            .graphicsLayer { translationY = slidingOffsetY }
+                            .graphicsLayer { translationY = slidingOffsetYState.value }
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xFFF2F2F7)),
                     )

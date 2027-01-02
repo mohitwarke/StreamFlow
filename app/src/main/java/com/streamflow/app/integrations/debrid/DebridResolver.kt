@@ -64,7 +64,7 @@ class DebridResolver(
                 DEBRID_PREMIUMIZE_ID -> parseJson(response.text)?.let {
                     it.strOrNull("status")?.equals("success", ignoreCase = true) == true
                 } ?: false
-                DEBRID_TORBOX_ID -> parseJson(response.text)?.let { it.optBoolean("success", true) } ?: false
+                DEBRID_TORBOX_ID -> parseJson(response.text)?.let { it.optBoolean("success", false) } ?: false
                 else -> true
             }
         } ?: false

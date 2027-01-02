@@ -269,6 +269,16 @@ class TmdbCategoryAndDetailsTest {
         assertEquals("https://image.tmdb.org/t/p/w500/fc.png", restored!!.logoUrl)
     }
 
+    @Test
+    fun parseImagesFallsBackToMetahubLogoWhenTmdbHasNoEnglishOrUniversalPng() {
+        val imagesOnly = TmdbCatalogClient.parseImagesResponseJson(
+            rawJson = """{"logos":[{"file_path":"/only_ru.png","iso_639_1":"ru","vote_average":9.0,"vote_count":10,"width":800}]}""",
+            fallbackImdbId = "tt2560140",
+        )
+        assertNotNull(imagesOnly)
+        assertEquals("https://images.metahub.space/logo/medium/tt2560140/img", imagesOnly!!.logoUrl)
+    }
+
     @Test(expected = CancellationException::class)
     fun cancellationExceptionIsNeverSwallowedInTestHarness() {
         throw CancellationException("cancelled")

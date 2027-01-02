@@ -1,6 +1,7 @@
 package com.streamflow.app
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.view.KeyEvent
@@ -9,6 +10,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -89,6 +91,9 @@ class MainActivity : ComponentActivity() {
                     AppThemeMode.APPLE_TV_CHARCOAL
                 }
                 val themeMode by themeModeFlow.collectAsStateWithLifecycle(initialValue = defaultThemeMode)
+                LaunchedEffect(themeMode) {
+                    applySystemBarsTheme(rootContainer, themeMode)
+                }
                 CompositionLocalProvider(
                     LocalDeviceFormFactor provides formFactor,
                     LocalFullscreenVideoController provides controller,
@@ -120,6 +125,33 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         clearUiRefreshRate()
         super.onStop()
+    }
+
+    /**
+     * Keeps the phone status bar and 3-button / gesture navigation bar seamlessly matched
+     * to the active StreamFlow theme (AMOLED, Charcoal, Deep Slate, Warm Obsidian).
+     */
+    private fun applySystemBarsTheme(rootContainer: View, themeMode: AppThemeMode) {
+        val bgArgb = when (themeMode) {
+            AppThemeMode.AMOLED_BLACK -> 0xFF000000.toInt()
+            AppThemeMode.APPLE_TV_CHARCOAL -> 0xFF111114.toInt()
+            AppThemeMode.DARK_SLATE -> 0xFF0C1118.toInt()
+            AppThemeMode.WARM_OBSIDIAN -> 0xFF120E0D.toInt()
+        }
+        rootContainer.setBackgroundColor(bgArgb)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = bgArgb
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = bgArgb
+        }
     }
 
     /**

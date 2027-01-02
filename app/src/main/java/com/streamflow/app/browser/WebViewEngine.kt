@@ -445,7 +445,7 @@ class WebViewEngine(
             webView.goBack()
             return
         }
-        val escapedInitial = initialUrl.replace("'", "\\'")
+        val escapedInitial = org.json.JSONObject.quote(initialUrl)
         val js = """
             (function() {
               if (document.fullscreenElement) {
@@ -453,7 +453,7 @@ class WebViewEngine(
                 return 'exited_fs';
               }
               var current = (window.location.href || '').replace(/\/+$/, '');
-              var start = '$escapedInitial'.replace(/\/+$/, '');
+              var start = $escapedInitial.replace(/\/+$/, '');
               if (current && start && current !== start && window.history.length > 1) {
                 window.history.back();
                 return 'spa_back';
@@ -759,7 +759,13 @@ class WebViewEngine(
             })();
         """.trimIndent()
         webView.evaluateJavascript(js) { raw ->
-            val cleaned = raw?.trim('"')?.replace("\\/", "/").orEmpty()
+            val cleaned = if (raw.isNullOrBlank() || raw == "null") {
+                ""
+            } else {
+                runCatching { org.json.JSONTokener(raw).nextValue() as? String }
+                    .getOrNull()
+                    ?: raw.trim('"').replace("\\/", "/")
+            }
             val parts = cleaned.split(":::", limit = 2)
             val domVideoSrc = parts.getOrNull(0)?.takeIf { BrowserPolicy.isNavigationAllowed(it) }
             val domTracksRaw = parts.getOrNull(1).orEmpty()

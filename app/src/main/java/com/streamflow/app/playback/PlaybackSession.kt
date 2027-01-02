@@ -62,7 +62,7 @@ fun parseNativeProgressKey(
         val contentType = ContentType.entries.find { it.name == typeName } ?: ContentType.MOVIE
         val tmdbId = typedMatch.groupValues[2].toIntOrNull()
         return StreamContent(
-            id = "tmdb-$typeName-$tmdbId",
+            id = "tmdb-${typeName.lowercase()}-$tmdbId",
             title = cleanTitle,
             contentType = contentType,
             sourceId = "continue",

@@ -263,12 +263,15 @@ class CloudStreamPluginRuntime(
         if (!pluginClassName.isNullOrBlank()) candidates.add(pluginClassName)
         runCatching {
             val dex = DexFile(file)
-            val entries = dex.entries()
-            while (entries.hasMoreElements()) {
-                val name = entries.nextElement()
-                if (!name.contains('$')) candidates.add(name)
+            try {
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val name = entries.nextElement()
+                    if (!name.contains('$')) candidates.add(name)
+                }
+            } finally {
+                dex.close()
             }
-            dex.close()
         }
 
         var pluginInstance: Any? = null

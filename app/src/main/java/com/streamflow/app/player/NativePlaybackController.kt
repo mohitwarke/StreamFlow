@@ -40,6 +40,7 @@ data class NativePlayerState(
     val selectedVideoLabel: String = "Auto",
     val selectedAudioLabel: String = "Default",
     val selectedSubtitleLabel: String = "Off",
+    val subtitleOffsetMs: Long = 0L,
     val playbackSpeed: Float = 1f,
 )
 
@@ -58,6 +59,9 @@ interface NativePlaybackController {
     fun selectAudioTrack(trackId: String)
     fun selectSubtitleTrack(trackId: String)
     fun addLocalSubtitle(uri: android.net.Uri, mimeType: String, label: String) {}
+    fun addExternalSubtitle(url: String, mimeType: String, label: String, language: String? = null) {}
+    fun adjustSubtitleOffset(deltaMs: Long) {}
+    fun resetSubtitleOffset() {}
     fun retry()
     fun currentPositionMs(): Long
     fun bufferedPositionMs(): Long

@@ -1,5 +1,6 @@
 package com.streamflow.app.ui.discover
 
+import androidx.activity.compose.BackHandler
 import android.view.KeyEvent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -21,6 +22,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -35,6 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -44,9 +48,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -110,6 +112,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 
+private val SourcesPanelShape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)
+private val SourcesPanelBrush = Brush.verticalGradient(listOf(Color(0xFF26262D), Color(0xFF141418)))
+private val SourcesPanelBorder = Color.White.copy(alpha = 0.12f)
+private val SourcesScrimColor = Color.Black.copy(alpha = 0.58f)
+private val SourceRowShape = RoundedCornerShape(14.dp)
+private val SourceRowBgIdle = Color.White.copy(alpha = 0.07f)
+private val SourceRowBgFocused = Color.White.copy(alpha = 0.16f)
+private val SourceRowBorderIdle = Color.White.copy(alpha = 0.08f)
+private val SourceRowBorderFocused = Color.White.copy(alpha = 0.36f)
+private val SourceBadgeShape = RoundedCornerShape(50)
+private val SourceBadgeBgHighlight = Color.White.copy(alpha = 0.20f)
+private val SourceBadgeBgIdle = Color.White.copy(alpha = 0.08f)
+private val SourceBadgeTextIdle = Color.White.copy(alpha = 0.68f)
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun SourcesDrawerDialog(
@@ -159,130 +175,116 @@ internal fun SourcesDrawerDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = close,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AnimatedVisibility(
-                visible = visible,
-                enter = if (transitionsEnabled) fadeIn(animationSpec = tween(160)) else EnterTransition.None,
-                exit = if (transitionsEnabled) fadeOut(animationSpec = tween(130)) else ExitTransition.None,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.58f))
-                        .pointerInput(Unit) {
-                            detectTapGestures(onTap = { close() })
-                        },
+    BackHandler(onBack = close)
+
+    // Render inline inside MainActivity's window (NOT a separate Android Dialog window) so
+    // WindowInsets.statusBars / navigationBars are always accurate on MIUI/HyperOS, Samsung,
+    // Realme, and all gesture or 3-button nav phones — and avoid window-creation frame drops.
+    Box(modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = if (transitionsEnabled) fadeIn(animationSpec = tween(150, easing = com.streamflow.app.ui.components.AppleTvEaseOut)) else EnterTransition.None,
+            exit = if (transitionsEnabled) fadeOut(animationSpec = tween(120)) else ExitTransition.None,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(SourcesScrimColor)
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { close() })
+                    },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = visible,
+            modifier = Modifier.align(Alignment.CenterEnd),
+            enter = if (transitionsEnabled) {
+                slideInHorizontally(
+                    animationSpec = tween(180, easing = com.streamflow.app.ui.components.AppleTvEaseOut),
+                    initialOffsetX = { it },
                 )
-            }
-
-            AnimatedVisibility(
-                visible = visible,
-                modifier = Modifier.align(Alignment.CenterEnd),
-                enter = if (transitionsEnabled) {
-                    slideInHorizontally(
-                        animationSpec = tween(200),
-                        initialOffsetX = { it },
+            } else {
+                EnterTransition.None
+            },
+            exit = if (transitionsEnabled) {
+                slideOutHorizontally(
+                    animationSpec = tween(140),
+                    targetOffsetX = { it },
+                )
+            } else {
+                ExitTransition.None
+            },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(vertical = if (isTv) 12.dp else 8.dp)
+                    .then(
+                        if (isTv) {
+                            Modifier.width(500.dp)
+                        } else {
+                            Modifier.widthIn(max = 420.dp).fillMaxWidth(0.92f)
+                        },
                     )
-                } else {
-                    EnterTransition.None
-                },
-                exit = if (transitionsEnabled) {
-                    slideOutHorizontally(
-                        animationSpec = tween(150),
-                        targetOffsetX = { it },
-                    )
-                } else {
-                    ExitTransition.None
-                },
+                    .clip(SourcesPanelShape)
+                    .background(SourcesPanelBrush)
+                    .border(1.dp, SourcesPanelBorder, SourcesPanelShape)
+                    .pointerInput(Unit) { detectTapGestures { } }
+                    .padding(horizontal = if (isTv) 24.dp else 18.dp),
             ) {
-                val panelShape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)
-                Column(
+                Row(
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .then(
-                            if (isTv) {
-                                Modifier.width(500.dp)
-                            } else {
-                                Modifier.widthIn(max = 420.dp).fillMaxWidth(0.92f)
-                            },
-                        )
-                        .clip(panelShape)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFF26262D), Color(0xFF141418)),
-                            ),
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), panelShape)
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .padding(horizontal = if (isTv) 24.dp else 18.dp),
+                        .fillMaxWidth()
+                        .padding(top = if (isTv) 20.dp else 14.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = if (isTv) 20.dp else 14.dp, bottom = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Sources",
-                                style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
-                            )
-                            Text(
-                                text = if (isSeriesLike) {
-                                    "Streams for S${selectedSeason} E${selectedEpisode}"
-                                } else {
-                                    "Direct streams & web players"
-                                },
-                                color = StreamFlowColors.Muted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        UniversalIconButton(
-                            icon = Icons.Filled.Close,
-                            contentDescription = "Close sources",
-                            onClick = close,
-                            modifier = Modifier.focusRequester(closeFocusRequester),
-                        )
-                    }
-
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
                             .weight(1f)
-                            .verticalScroll(rememberScrollState())
-                            .padding(top = 12.dp, bottom = 24.dp),
+                            .padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        SourcesSection(
-                            streamUpdate = streamUpdate,
-                            selectedFilter = selectedFilter,
-                            embedProviders = embedProviders,
-                            isSeriesLike = isSeriesLike,
-                            selectedSeason = selectedSeason,
-                            selectedEpisode = selectedEpisode,
-                            onSelectFilter = onSelectFilter,
-                            onRefreshStreams = onRefreshStreams,
-                            onOpenSourcesHub = onOpenSourcesHub,
-                            onPlayCandidate = onPlayCandidate,
-                            onLaunchEmbed = onLaunchEmbed,
+                        Text(
+                            text = "Sources",
+                            style = if (isTv) StreamFlowType.sectionTitle else StreamFlowType.sectionTitleMobile,
+                        )
+                        Text(
+                            text = if (isSeriesLike) {
+                                "Streams for S${selectedSeason} E${selectedEpisode}"
+                            } else {
+                                "Direct streams & web players"
+                            },
+                            color = StreamFlowColors.Muted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    UniversalIconButton(
+                        icon = Icons.Filled.Close,
+                        contentDescription = "Close sources",
+                        onClick = close,
+                        modifier = Modifier.focusRequester(closeFocusRequester),
+                    )
                 }
+
+                SourcesLazyList(
+                    streamUpdate = streamUpdate,
+                    selectedFilter = selectedFilter,
+                    embedProviders = embedProviders,
+                    onSelectFilter = onSelectFilter,
+                    onRefreshStreams = onRefreshStreams,
+                    onOpenSourcesHub = onOpenSourcesHub,
+                    onPlayCandidate = onPlayCandidate,
+                    onLaunchEmbed = onLaunchEmbed,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
             }
         }
     }
@@ -800,19 +802,23 @@ private fun EpisodeCard(
     }
 }
 
+/**
+ * Uses a LazyColumn inside the inline MainActivity overlay so Web Players remain reachable above
+ * Android gesture / 3-button navigation bars on real phones, and composes only visible stream rows
+ * while sources resolve live.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SourcesSection(
+private fun SourcesLazyList(
     streamUpdate: SourceResolutionUpdate,
     selectedFilter: String,
     embedProviders: List<EmbedProvider>,
-    isSeriesLike: Boolean,
-    selectedSeason: Int,
-    selectedEpisode: Int,
     onSelectFilter: (String) -> Unit,
     onRefreshStreams: () -> Unit,
     onOpenSourcesHub: (() -> Unit)?,
     onPlayCandidate: (ResolvedStreamCandidate) -> Unit,
     onLaunchEmbed: (EmbedProvider) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val availableFilters = remember(streamUpdate.candidates) {
         buildList {
@@ -834,9 +840,15 @@ private fun SourcesSection(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        // Direct / Addon / Scraper Streams
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(
+            top = 12.dp,
+            bottom = 20.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item(key = "sources-streams-header", contentType = "header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -873,8 +885,10 @@ private fun SourcesSection(
                     }
                 }
             }
+        }
 
-            if (availableFilters.size > 2) {
+        if (availableFilters.size > 2) {
+            item(key = "sources-filters", contentType = "filters") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(availableFilters, key = { it }) { filterLabel ->
                         UniversalActionButton(
@@ -885,17 +899,22 @@ private fun SourcesSection(
                     }
                 }
             }
+        }
 
-            if (filteredCandidates.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    filteredCandidates.forEach { candidate ->
-                        StreamSourceRow(
-                            candidate = candidate,
-                            onClick = { onPlayCandidate(candidate) },
-                        )
-                    }
-                }
-            } else if (!streamUpdate.isSearching) {
+        if (filteredCandidates.isNotEmpty()) {
+            val uniqueCandidates = filteredCandidates.distinctBy { it.id }
+            items(
+                items = uniqueCandidates,
+                key = { candidate -> candidate.id },
+                contentType = { "stream-row" },
+            ) { candidate ->
+                StreamSourceRow(
+                    candidate = candidate,
+                    onClick = { onPlayCandidate(candidate) },
+                )
+            }
+        } else if (!streamUpdate.isSearching) {
+            item(key = "sources-empty", contentType = "empty") {
                 Text(
                     text = if (streamUpdate.candidates.isEmpty()) {
                         "No direct streams found yet. Try a Web Player below or configure sources."
@@ -908,23 +927,31 @@ private fun SourcesSection(
             }
         }
 
-        // Web Embed Fallback Players
         if (embedProviders.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Web Players",
-                    style = StreamFlowType.sectionTitleMobile,
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            item(key = "sources-web-players", contentType = "web-players") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(embedProviders, key = { it.id }) { provider ->
-                        UniversalActionButton(
-                            label = provider.name,
-                            icon = Icons.Filled.PlayArrow,
-                            onClick = { onLaunchEmbed(provider) },
-                        )
+                    Text(
+                        text = "Web Players",
+                        style = StreamFlowType.sectionTitleMobile,
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        embedProviders.forEach { provider ->
+                            UniversalActionButton(
+                                label = provider.name,
+                                icon = Icons.Filled.PlayArrow,
+                                compact = true,
+                                onClick = { onLaunchEmbed(provider) },
+                            )
+                        }
                     }
                 }
             }
@@ -938,10 +965,25 @@ private fun StreamSourceRow(
     onClick: () -> Unit,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(14.dp)
-    val containerColor = if (isFocused) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.07f)
-    val borderColor = if (isFocused) Color.White.copy(alpha = 0.36f) else Color.White.copy(alpha = 0.08f)
+    val containerColor = if (isFocused) SourceRowBgFocused else SourceRowBgIdle
+    val borderColor = if (isFocused) SourceRowBorderFocused else SourceRowBorderIdle
     val playTint = if (isFocused) Color.White else StreamFlowColors.Muted
+    val detail = remember(candidate) {
+        val isVerified = SourceHealthProbe.isKnownHealthy(candidate)
+        val isFailed = SourceHealthProbe.isRecentlyFailed(candidate)
+        listOfNotNull(
+            candidate.displaySourceName,
+            candidate.language,
+            candidate.size,
+            when {
+                isVerified -> "Verified"
+                isFailed -> "Unstable earlier"
+                else -> null
+            },
+            candidate.subtitle?.takeIf { it.isNotBlank() },
+        ).distinct().joinToString(" • ")
+    }
+    val capabilityTags = remember(candidate) { StreamScoring.capabilityTags(candidate) }
 
     Row(
         modifier = Modifier
@@ -954,12 +996,12 @@ private fun StreamSourceRow(
                 ringWidth = 0.dp,
             )
             .tvClickable(onClick = onClick, pressedScale = 0.985f)
-            .clip(shape)
+            .clip(SourceRowShape)
             .background(containerColor)
             .border(
                 1.dp,
                 borderColor,
-                shape,
+                SourceRowShape,
             )
             .padding(horizontal = 16.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -977,19 +1019,6 @@ private fun StreamSourceRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val isVerified = SourceHealthProbe.isKnownHealthy(candidate)
-            val isFailed = SourceHealthProbe.isRecentlyFailed(candidate)
-            val detail = listOfNotNull(
-                candidate.displaySourceName,
-                candidate.language,
-                candidate.size,
-                when {
-                    isVerified -> "Verified"
-                    isFailed -> "Unstable earlier"
-                    else -> null
-                },
-                candidate.subtitle?.takeIf { it.isNotBlank() },
-            ).distinct().joinToString(" • ")
             if (detail.isNotEmpty()) {
                 Text(
                     text = detail,
@@ -999,7 +1028,6 @@ private fun StreamSourceRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            val capabilityTags = remember(candidate) { StreamScoring.capabilityTags(candidate) }
             if (capabilityTags.isNotEmpty()) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1031,13 +1059,13 @@ private fun SourceBadge(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (highlight) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.08f))
+            .clip(SourceBadgeShape)
+            .background(if (highlight) SourceBadgeBgHighlight else SourceBadgeBgIdle)
             .padding(horizontal = 9.dp, vertical = 4.dp),
     ) {
         Text(
             text = label,
-            color = if (highlight) Color.White else Color.White.copy(alpha = 0.68f),
+            color = if (highlight) Color.White else SourceBadgeTextIdle,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
         )
@@ -1118,7 +1146,7 @@ internal fun ContentInfoDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.78f))
-                .clickable(onClick = onDismiss)
+                .pointerInput(Unit) { detectTapGestures { onDismiss() } }
                 // Allow TV D-pad UP/DOWN to smoothly scroll the Info dialog even with non-focusable text content.
                 .onPreviewKeyEvent { ev ->
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -1212,7 +1240,7 @@ internal fun ContentInfoDialog(
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                items(statPills, key = { it.first }) { (text, isAccent) ->
+                                itemsIndexed(statPills, key = { idx, pill -> "$idx-${pill.first}" }) { _, (text, isAccent) ->
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(50))
