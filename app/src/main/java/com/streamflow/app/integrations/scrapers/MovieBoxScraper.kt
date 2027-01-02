@@ -446,7 +446,8 @@ class MovieBoxScraper(private val http: ScraperHttp) : NativeScraper {
         parallelUntil<Int, Int>(
             items = subjects.indices.toList(),
             timeoutMs = 16_000,
-            enough = { got -> got.size >= needed && (0 in got || streams.isNotEmpty()) }
+            enough = { got -> 0 in got && got.size >= needed },
+            overallTimeoutMs = 16_000L,
         ) { idx ->
             withTimeoutOrNull(14_000) {
                 try {

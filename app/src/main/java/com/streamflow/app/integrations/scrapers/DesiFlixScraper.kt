@@ -30,7 +30,7 @@ class DesiFlixScraper(private val http: ScraperHttp) : NativeScraper {
         val out = ArrayList<Pair<Int, ScraperResult>>()
         for (i in 0 until streams.length()) {
             val s = streams.optJSONObject(i) ?: continue
-            val link = s.str("url")?.takeIf { it.startsWith("http") && seen.add(it) } ?: continue
+            val link = s.str("url")?.takeIf { it.startsWith("http", ignoreCase = true) && seen.add(it) } ?: continue
             val rawTitle = s.str("title").orEmpty()
             val file = s.optJSONObject("behaviorHints")?.str("filename")
                 ?: link.substringAfterLast('/').substringBefore('?').let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }

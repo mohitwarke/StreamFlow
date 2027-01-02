@@ -1,5 +1,6 @@
 package com.streamflow.app.ui.discover
 
+import com.streamflow.app.integrations.core.CatalogSearch
 import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.providers.TmdbCatalogClient
@@ -174,17 +175,28 @@ internal fun filterDiscoverItems(
     val localMatches = if (q.isEmpty()) {
         base
     } else {
-        base.filter {
-            it.title.contains(q, ignoreCase = true) ||
-                it.category.contains(q, ignoreCase = true) ||
-                it.sourceName.contains(q, ignoreCase = true) ||
-                (it.imdbId?.contains(q, ignoreCase = true) == true) ||
-                (it.tmdbId?.toString() == q) ||
-                it.alternativeTitles.any { alt -> alt.contains(q, ignoreCase = true) }
-        }
+        base.filter { CatalogSearch.matches(q, it) }
     }
-    val combined = if (q.length >= 2 && tmdbSearchResults.isNotEmpty()) {
-        tmdbSearchResults + localMatches
+    val remoteForQuery = if (q.length >= 2) {
+        val intentFiltered = if (CatalogSearch.queryIntent(q) == CatalogSearch.QueryIntent.GENERIC) {
+            tmdbSearchResults
+        } else {
+            tmdbSearchResults.filter { CatalogSearch.matches(q, it) }
+        }
+        when (selectedFilter) {
+            DiscoverFilter.ALL -> intentFiltered
+            DiscoverFilter.MOVIES -> intentFiltered.filter { it.contentType == ContentType.MOVIE }
+            DiscoverFilter.SERIES -> intentFiltered.filter {
+                it.contentType == ContentType.SERIES || it.contentType == ContentType.EPISODE
+            }
+            DiscoverFilter.LIVE -> intentFiltered.filter { it.contentType == ContentType.LIVE_CHANNEL }
+            DiscoverFilter.WATCHLIST -> emptyList()
+        }
+    } else {
+        emptyList()
+    }
+    val combined = if (remoteForQuery.isNotEmpty()) {
+        remoteForQuery + localMatches
     } else {
         localMatches
     }

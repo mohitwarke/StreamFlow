@@ -19,6 +19,8 @@ import com.streamflow.app.integrations.plugins.PluginRuntime
 import com.streamflow.app.integrations.plugins.QuickJsPluginRuntime
 import com.streamflow.app.integrations.trakt.TraktManager
 import com.streamflow.app.playback.PlaybackManager
+import com.streamflow.app.playback.ProviderHealthTracker
+import com.streamflow.app.playback.SourceResolver
 import java.io.File
 
 class AppContainer(context: Context) {
@@ -68,12 +70,18 @@ class AppContainer(context: Context) {
     }
 
     val nativeCatalogRepository: NativeCatalogRepository by lazy {
+        val profile = performanceProfile
         LocalNativeCatalogRepository(
             watchlistDao = database.watchlistDao(),
             nativeSourceDao = database.nativeSourceDao(),
             pluginManager = pluginManager,
-            scraperConcurrency = performanceProfile.scraperConcurrency,
-            pluginConcurrency = performanceProfile.pluginConcurrency,
+            scraperConcurrency = profile.scraperConcurrency,
+            pluginConcurrency = profile.pluginConcurrency,
+            sourceResolver = SourceResolver(
+                maxConcurrency = profile.scraperConcurrency,
+                maxPluginConcurrency = profile.pluginConcurrency,
+                health = ProviderHealthTracker.shared,
+            ),
         )
     }
 

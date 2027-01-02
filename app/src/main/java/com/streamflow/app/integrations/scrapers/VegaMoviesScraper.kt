@@ -39,7 +39,8 @@ class VegaMoviesScraper(private val http: ScraperHttp) : NativeScraper {
                 links.map { HubCand(it, it.file ?: rel.label, rel.quality.takeIf { q -> q > 0 } ?: qualityNumber(it.file.orEmpty()), it.size ?: sizeOf(rel.label), rel.label) }
                     .takeIf { it.isNotEmpty() }
             }.forEach { cands += it }
-            return http.verifyAndMap(cands, "VegaMovies")
+            val mapped = http.verifyAndMap(cands, "VegaMovies")
+            if (mapped.isNotEmpty()) return mapped
         }
         return emptyList()
     }

@@ -67,6 +67,25 @@ class ScraperHttpReliabilityTest {
     }
 
     @Test
+    fun extensionlessOctetStreamHlsPlaylistIsProbedAlive() = runBlocking {
+        TestHttpServer().use { server ->
+            server.route("/playlist") { exchange ->
+                exchange.respond(
+                    200,
+                    "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10,\nsegment.ts\n#EXT-X-ENDLIST\n",
+                    "application/octet-stream",
+                )
+            }
+            server.start()
+            val http = ScraperHttp()
+            val url = server.url("/playlist")
+
+            assertEquals(ScraperHttp.VideoProbeOutcome.ALIVE, http.probeVideoStatus(url, timeoutMs = 2_000))
+            assertTrue(SourceHealthProbe.isKnownHealthy(url))
+        }
+    }
+
+    @Test
     fun invalidTmdbIdsAreRejectedBeforeAnyNetworkRequest() = runBlocking {
         val previousProvider = ScraperHttp.tmdbApiKeyProvider
         ScraperHttp.tmdbApiKeyProvider = { "test-key" }

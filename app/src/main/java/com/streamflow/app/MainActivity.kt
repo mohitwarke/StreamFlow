@@ -2,6 +2,7 @@ package com.streamflow.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.PowerManager
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -21,6 +22,7 @@ import com.streamflow.app.browser.MediaKeyAction
 import com.streamflow.app.core.common.AppUpdateNotifier
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
+import com.streamflow.app.core.common.UiRefreshRatePolicy
 import com.streamflow.app.core.common.detectDeviceFormFactor
 import com.streamflow.app.data.model.AppThemeMode
 import com.streamflow.app.ui.mobile.MobileAppRoot
@@ -33,12 +35,14 @@ class MainActivity : ComponentActivity() {
 
     private var fullscreenController: ActivityFullscreenVideoController? = null
     private val updateDialogRequestSignal = mutableIntStateOf(0)
+    private var formFactor = DeviceFormFactor.TV
+    private var requestedRefreshRate: Float? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         consumeUpdateIntent(intent)
 
-        val formFactor = detectDeviceFormFactor(this)
+        formFactor = detectDeviceFormFactor(this)
 
         // Ensure edge-to-edge full-screen rendering on Android 15+ and TV displays.
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -101,6 +105,50 @@ class MainActivity : ComponentActivity() {
         rootContainer.addView(composeView)
         rootContainer.addView(fullscreenContainer)
         setContentView(rootContainer)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyUiRefreshRate()
+    }
+
+    override fun onStop() {
+        clearUiRefreshRate()
+        super.onStop()
+    }
+
+    /**
+     * Phones with 90/120 Hz panels can opt into their highest UI mode up to 120 Hz for smoother
+     * scrolling and press/focus motion. TV stays on its native 60 Hz mode, and battery saver is
+     * respected. The request is released in [onStop] so it never keeps the panel high while the
+     * app is backgrounded.
+     */
+    private fun applyUiRefreshRate() {
+        if (formFactor != DeviceFormFactor.MOBILE) return
+        val powerSave = getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+        @Suppress("DEPRECATION")
+        val supportedRates = windowManager.defaultDisplay.supportedModes
+            ?.map { it.refreshRate }
+            .orEmpty()
+        val chosen = UiRefreshRatePolicy.chooseUiRefreshRate(
+            supportedRates = supportedRates,
+            isTv = false,
+            powerSaveMode = powerSave,
+        )
+        requestedRefreshRate = chosen
+        updateWindowRefreshRate(chosen)
+    }
+
+    private fun clearUiRefreshRate() {
+        if (formFactor != DeviceFormFactor.MOBILE || requestedRefreshRate == null) return
+        requestedRefreshRate = null
+        updateWindowRefreshRate(null)
+    }
+
+    private fun updateWindowRefreshRate(rate: Float?) {
+        val attrs = window.attributes
+        attrs.preferredRefreshRate = rate ?: 0f
+        window.attributes = attrs
     }
 
     override fun onNewIntent(intent: Intent) {

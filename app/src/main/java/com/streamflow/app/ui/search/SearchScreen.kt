@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
+import com.streamflow.app.integrations.core.CatalogSearch
 import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.providers.TmdbCatalogClient
@@ -136,7 +137,7 @@ fun SearchScreen(
 
     val selectedFilter = SearchTypeFilter.entries.find { it.name == selectedFilterName } ?: SearchTypeFilter.ALL
 
-    val posterWidth: Dp = if (isTv) 142.dp else 118.dp
+    val posterWidth: Dp = if (isTv) 154.dp else 130.dp
     val posterWidthPx = with(density) { posterWidth.roundToPx() }
     val posterHeightPx = with(density) { (posterWidth * 1.5f).roundToPx() }
     val cols = if (isTv) 6 else 3
@@ -202,15 +203,13 @@ fun SearchScreen(
                 .distinctBy { TmdbCatalogClient.stableContentKey(it) }
                 .toList()
         } else {
-            val local = catalog.filter {
-                it.title.contains(q, ignoreCase = true) ||
-                    it.category.contains(q, ignoreCase = true) ||
-                    it.sourceName.contains(q, ignoreCase = true) ||
-                    (it.imdbId?.contains(q, ignoreCase = true) == true) ||
-                    (it.tmdbId?.toString() == q) ||
-                    it.alternativeTitles.any { alt -> alt.contains(q, ignoreCase = true) }
+            val local = catalog.filter { CatalogSearch.matches(q, it) }
+            val remote = if (CatalogSearch.queryIntent(q) == CatalogSearch.QueryIntent.GENERIC) {
+                remoteResults
+            } else {
+                remoteResults.filter { CatalogSearch.matches(q, it) }
             }
-            (remoteResults + local).distinctBy { TmdbCatalogClient.stableContentKey(it) }
+            (remote + local).distinctBy { TmdbCatalogClient.stableContentKey(it) }
         }
         val filtered = when (selectedFilter) {
             SearchTypeFilter.ALL -> base

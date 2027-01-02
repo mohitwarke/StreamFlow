@@ -171,6 +171,68 @@ class DiscoverCatalogLogicTest {
     }
 
     @Test
+    fun searchAppliesSelectedFilterToRemoteTmdbResults() {
+        val localMovie = item("local-movie", title = "DUNE", contentType = ContentType.MOVIE, tmdbId = 3)
+        val remoteMovie = item("remote-movie", title = "Dune", contentType = ContentType.MOVIE, tmdbId = 1)
+        val remoteSeries = item("remote-series", title = "Dune: Prophecy", contentType = ContentType.SERIES, tmdbId = 2)
+
+        fun searchIds(filter: DiscoverFilter, query: String = "DUNE") = filterDiscoverItems(
+            catalog = listOf(localMovie),
+            watchlist = listOf(localMovie),
+            tmdbSearchResults = listOf(remoteMovie, remoteSeries),
+            remoteCategoryItems = emptyList(),
+            searchQuery = query,
+            selectedFilter = filter,
+            selectedCategoryName = null,
+            genreTagsById = emptyMap(),
+            isLoadingCategory = false,
+        ).map { it.id }
+
+        assertEquals(listOf("remote-movie", "local-movie"), searchIds(DiscoverFilter.MOVIES))
+        assertEquals(listOf("remote-series"), searchIds(DiscoverFilter.SERIES))
+        assertEquals(listOf("local-movie"), searchIds(DiscoverFilter.WATCHLIST))
+    }
+
+    @Test
+    fun searchUnderstandsAnimeIntentAndMixedCaseQueries() {
+        val anime = item(
+            id = "anime",
+            title = "One Piece",
+            category = "Anime & Animation",
+            contentType = ContentType.SERIES,
+            genres = listOf("Animation"),
+        )
+        val plainMovie = item(id = "movie", title = "Dune", category = "Popular Movies")
+        val catalog = listOf(anime, plainMovie)
+
+        val animeResults = filterDiscoverItems(
+            catalog = catalog,
+            watchlist = emptyList(),
+            tmdbSearchResults = listOf(anime),
+            remoteCategoryItems = emptyList(),
+            searchQuery = "AnImE",
+            selectedFilter = DiscoverFilter.ALL,
+            selectedCategoryName = null,
+            genreTagsById = emptyMap(),
+            isLoadingCategory = false,
+        )
+        assertEquals(listOf("anime"), animeResults.map { it.id })
+
+        val mixedCaseTitle = filterDiscoverItems(
+            catalog = catalog,
+            watchlist = emptyList(),
+            tmdbSearchResults = emptyList(),
+            remoteCategoryItems = emptyList(),
+            searchQuery = "oNe PiEcE",
+            selectedFilter = DiscoverFilter.ALL,
+            selectedCategoryName = null,
+            genreTagsById = emptyMap(),
+            isLoadingCategory = false,
+        )
+        assertEquals(listOf("anime"), mixedCaseTitle.map { it.id })
+    }
+
+    @Test
     fun searchSuggestionsCapAndDeduplicate() {
         val tmdb = (1..7).map { index -> item("tmdb-$index", tmdbId = index) }
         val local = listOf(item("local-1", tmdbId = 1), item("local-2"))

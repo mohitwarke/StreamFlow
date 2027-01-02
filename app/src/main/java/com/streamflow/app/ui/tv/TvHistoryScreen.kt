@@ -143,10 +143,10 @@ private fun TvHistoryRow(
                 focusedScale = 1.015f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = 0.985f)
             .clip(shape)
             .background(containerColor)
             .border(1.dp, Color.White.copy(alpha = if (isFocused) 0.5f else 0.07f), shape)
-            .tvClickable(onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 15.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,

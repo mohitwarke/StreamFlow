@@ -3,8 +3,10 @@ package com.streamflow.app.playback
 import com.streamflow.app.browser.DetectedSubtitleTrack
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -223,6 +225,9 @@ class SourceResolverTest {
         val updates = SourceResolver(maxConcurrency = 2).resolve(listOf(p1, p2)).toList()
         val merged = updates.last().candidates.single()
         assertEquals(80, merged.priorityScore)
+        assertEquals("P1", merged.sourceName)
+        assertEquals(listOf("P2"), merged.mergedSourceNames)
+        assertEquals("P1 + P2", merged.displaySourceName)
         assertEquals("https://ref.example.com/", merged.refererUrl)
         assertEquals("sid=abc", merged.cookieHeader)
         assertEquals(1, merged.subtitleTracks.size)
@@ -279,6 +284,33 @@ class SourceResolverTest {
             .resolve(listOf(clientErr, serverErr)).toList()
         assertFalse(tracker.isOpen("p404"))
         assertTrue(tracker.isOpen("p503"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun staggersProviderStartsInSortedOrderWithoutCountingDelayAgainstBudget() = runTest {
+        val starts = mutableListOf<Pair<String, Long>>()
+        fun provider(id: String, priority: Boolean = false) = object : StreamCandidateProvider {
+            override val providerId = id
+            override val displayName = id
+            override val budgetMs = 2_000L
+            override val isPriority = priority
+            override suspend fun fetchCandidates(): List<ResolvedStreamCandidate> {
+                starts += id to currentTime
+                delay(10L)
+                return emptyList()
+            }
+        }
+        val providers = listOf(provider("low"), provider("priority", priority = true), provider("mid"))
+
+        SourceResolver(maxConcurrency = 3, providerStaggerMs = 30L)
+            .resolve(providers)
+            .toList()
+
+        assertEquals(listOf("priority", "low", "mid"), starts.map { it.first })
+        assertEquals(0L, starts[0].second)
+        assertTrue(starts[1].second >= 30L)
+        assertTrue(starts[2].second >= 60L)
     }
 
     private fun candidate(id: String, url: String, score: Int) = ResolvedStreamCandidate(

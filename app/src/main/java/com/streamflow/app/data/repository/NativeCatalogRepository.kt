@@ -16,6 +16,7 @@ import com.streamflow.app.integrations.catalog.CatalogFeedType
 import com.streamflow.app.integrations.catalog.CatalogMerger
 import com.streamflow.app.integrations.catalog.CatalogProviderRegistry
 import com.streamflow.app.integrations.catalog.VidSrcCatalogClient
+import com.streamflow.app.integrations.core.CatalogSearch
 import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.ImdbIdParser
 import com.streamflow.app.integrations.core.StreamContent
@@ -27,6 +28,8 @@ import com.streamflow.app.integrations.providers.M3uPlaylistParser
 import com.streamflow.app.integrations.providers.OpenCatalogSourceAdapter
 import com.streamflow.app.integrations.scrapers.NativeScrapers
 import com.streamflow.app.integrations.scrapers.ScrapeRequest
+import com.streamflow.app.integrations.scrapers.ScraperProbeResult
+import com.streamflow.app.integrations.scrapers.ScraperProbeRunner
 import com.streamflow.app.integrations.scrapers.ScraperProviderInfo
 import com.streamflow.app.integrations.providers.TmdbCatalogClient
 import com.streamflow.app.integrations.providers.TmdbContentDetails
@@ -111,6 +114,12 @@ interface NativeCatalogRepository {
     suspend fun fetchSeasonEpisodes(tmdbApiKey: String, tmdbId: Int, seasonNumber: Int): List<TmdbEpisodeDetails>
     suspend fun fetchRelatedContent(tmdbApiKey: String, content: StreamContent): List<StreamContent> = emptyList()
     fun scraperProviders(): List<ScraperProviderInfo> = emptyList()
+    fun scraperProbeLabels(): Map<String, String> = emptyMap()
+    suspend fun probeScrapers(
+        providerIds: Collection<String>? = null,
+        debridConfig: DebridConfig = DebridConfig.NONE,
+        onResult: suspend (ScraperProbeResult) -> Unit = {},
+    ): List<ScraperProbeResult> = emptyList()
     suspend fun validateDebridKey(providerId: String, apiKey: String): Boolean = false
     fun resolveStreams(
         content: StreamContent,
@@ -449,6 +458,18 @@ class LocalNativeCatalogRepository(
 
     override fun scraperProviders(): List<ScraperProviderInfo> = nativeScrapers.providerInfos()
 
+    override fun scraperProbeLabels(): Map<String, String> = nativeScrapers.probeTargetLabels()
+
+    override suspend fun probeScrapers(
+        providerIds: Collection<String>?,
+        debridConfig: DebridConfig,
+        onResult: suspend (ScraperProbeResult) -> Unit,
+    ): List<ScraperProbeResult> = ScraperProbeRunner(nativeScrapers).probeAll(
+        providerIds = providerIds,
+        debridConfig = debridConfig,
+        onResult = onResult,
+    )
+
     override suspend fun validateDebridKey(providerId: String, apiKey: String): Boolean =
         nativeScrapers.validateDebridKey(providerId, apiKey)
 
@@ -700,7 +721,30 @@ class LocalNativeCatalogRepository(
         }
 
         if (cleanKey.isNotEmpty() && cleanQuery.length >= 2 && imdbId == null) {
-            results.addAll(TmdbCatalogClient.searchMulti(cleanKey, cleanQuery))
+            val genre = CatalogSearch.canonicalGenre(cleanQuery)
+            val intent = CatalogSearch.queryIntent(cleanQuery)
+            val structured = when {
+                genre != null -> TmdbCatalogClient.fetchCategoryCatalogResult(
+                    apiKey = cleanKey,
+                    categoryName = genre,
+                    contentTypeFilter = when (intent) {
+                        CatalogSearch.QueryIntent.ANIME_SERIES -> ContentType.SERIES
+                        CatalogSearch.QueryIntent.ANIME_MOVIE -> ContentType.MOVIE
+                        else -> null
+                    },
+                    pagesPerType = 2,
+                ).items
+                intent == CatalogSearch.QueryIntent.SERIES ->
+                    TmdbCatalogClient.fetchTypeBrowse(cleanKey, ContentType.SERIES, pages = 2)
+                intent == CatalogSearch.QueryIntent.MOVIE ->
+                    TmdbCatalogClient.fetchTypeBrowse(cleanKey, ContentType.MOVIE, pages = 2)
+                else -> emptyList()
+            }
+            if (structured.isNotEmpty()) {
+                results.addAll(structured)
+            } else {
+                results.addAll(TmdbCatalogClient.searchMulti(cleanKey, cleanQuery))
+            }
         }
         return withContext(Dispatchers.Default) {
             CatalogMerger.mergeByCategory(results)

@@ -458,6 +458,32 @@ object TmdbCatalogClient {
         return result.items
     }
 
+    /** Popular movies or series for type-keyword searches such as "series" or "movies". */
+    suspend fun fetchTypeBrowse(
+        apiKey: String,
+        contentType: ContentType,
+        pages: Int = 2,
+    ): List<StreamContent> = coroutineScope {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return@coroutineScope emptyList()
+        val isTv = contentType == ContentType.SERIES || contentType == ContentType.EPISODE
+        val segment = if (isTv) "tv" else "movie"
+        val forcedType = if (isTv) ContentType.SERIES else ContentType.MOVIE
+        val category = if (isTv) "Popular TV Shows" else "Popular Movies"
+        val pageList = (1..pages.coerceIn(1, 3)).toList()
+        val responses = pageList.map { page ->
+            async {
+                fetchEndpoint(
+                    baseUrl = "$API_BASE/$segment/popular?language=en-US&page=$page",
+                    apiKey = cleanKey,
+                    category = category,
+                    forcedType = forcedType,
+                )
+            }
+        }.awaitAll()
+        responses.flatMap { it.items }.distinctBy { stableContentKey(it) }
+    }
+
     suspend fun fetchRelated(
         apiKey: String,
         tmdbId: Int,

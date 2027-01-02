@@ -52,6 +52,8 @@ import com.streamflow.app.playback.PlaybackCompatibilityChecker
 import com.streamflow.app.playback.PlaybackManager
 import com.streamflow.app.playback.PlaybackRequest
 import com.streamflow.app.playback.PlaybackResult
+import com.streamflow.app.playback.ProviderDiagnostics
+import com.streamflow.app.playback.ProviderHealthTracker
 import com.streamflow.app.playback.SourceHealthProbe
 import com.streamflow.app.playback.SourceResolutionUpdate
 import com.streamflow.app.playback.canonicalProgressKey
@@ -65,6 +67,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -95,6 +98,8 @@ data class StreamFlowUiState(
     val watchlist: List<StreamContent> = emptyList(),
     val nativeSources: List<NativeSourceInfo> = emptyList(),
     val nativeScraperProviders: List<ScraperProviderInfo> = emptyList(),
+    val scraperHealth: Map<String, ProviderDiagnostics> = emptyMap(),
+    val probingScrapers: Map<String, String> = emptyMap(),
     val pluginState: PluginRepositoryState = PluginRepositoryState(),
     val nativeCatalog: List<StreamContent> = emptyList(),
     val isLoadingCatalog: Boolean = false,
@@ -162,6 +167,11 @@ class StreamFlowViewModel(
         initialValue = PluginRepositoryState(),
     )
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val scraperHealth = MutableStateFlow<Map<String, ProviderDiagnostics>>(emptyMap())
+    private val probingScrapers = MutableStateFlow<Map<String, String>>(emptyMap())
+    private var scraperProbesCompleted: Boolean = false
+    private var scraperProbeJob: Job? = null
+    private var scraperProbeGeneration: Long = 0L
     private val isCheckingUpdate = MutableStateFlow(false)
     private val availableUpdate = MutableStateFlow<AppUpdateResult.UpdateAvailable?>(null)
     private val showUpdateDialog = MutableStateFlow(false)
@@ -249,6 +259,10 @@ class StreamFlowViewModel(
         state.copy(recommendations = recs)
     }.combine(traktState) { state, trakt ->
         state.copy(trakt = trakt)
+    }.combine(scraperHealth) { state, health ->
+        state.copy(scraperHealth = health)
+    }.combine(probingScrapers) { state, probing ->
+        state.copy(probingScrapers = probing)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -506,9 +520,14 @@ class StreamFlowViewModel(
         val repo = nativeCatalogRepository
         val manager = pluginManager
         viewModelScope.launch {
-            statusMessage.value = "Refreshing sources & clearing cache…"
+            statusMessage.value = "Refreshing sources & probing providers…"
             repo?.clearResolutionCache()
-            com.streamflow.app.playback.ProviderHealthTracker.shared.reset()
+            scraperProbeJob?.cancel()
+            scraperProbesCompleted = false
+            scraperProbeGeneration++
+            probingScrapers.value = emptyMap()
+            ProviderHealthTracker.shared.clearDiagnostics()
+            scraperHealth.value = emptyMap()
             SourceHealthProbe.clearAll()
             refreshNativeCatalog()
             val repos = uiState.value.pluginState.repositories
@@ -521,10 +540,55 @@ class StreamFlowViewModel(
                         .onFailure { failedCount++ }
                 }
             }
+            probeScrapers(force = true)
             statusMessage.value = when {
-                repos.isEmpty() -> "Sources & catalog refreshed"
-                failedCount == 0 -> "Refreshed catalog & $refreshedCount plugin repo(s)"
-                else -> "Refreshed $refreshedCount repo(s), $failedCount failed"
+                repos.isEmpty() -> "Sources refreshed · probing providers…"
+                failedCount == 0 -> "Refreshed catalog & $refreshedCount plugin repo(s) · probing providers…"
+                else -> "Refreshed $refreshedCount repo(s), $failedCount failed · probing providers…"
+            }
+        }
+    }
+
+    /**
+     * Direct Sources Hub smoke probes. Auto-probes are cached for the session; [force] re-tests every
+     * provider and bypasses lookup caches. Diagnostics are recorded without touching breaker state.
+     */
+    fun probeScrapers(force: Boolean = false) {
+        val repo = nativeCatalogRepository ?: return
+        if (!force && scraperProbesCompleted) return
+        if (!force && scraperProbeJob?.isActive == true) return
+        val providerIds = scraperProviders.map { it.id }
+        if (providerIds.isEmpty()) return
+        scraperProbeJob?.cancel()
+        val generation = ++scraperProbeGeneration
+        val labels = repo.scraperProbeLabels()
+        probingScrapers.value = providerIds.associateWith { id -> labels[id].orEmpty() }
+        val preferences = uiState.value.preferences
+        val debridConfig = DebridConfig(
+            apiKeys = preferences.debridApiKeys,
+            preferredProviderId = preferences.preferredDebridProviderId,
+        )
+        scraperProbeJob = viewModelScope.launch {
+            try {
+                repo.probeScrapers(
+                    providerIds = providerIds,
+                    debridConfig = debridConfig,
+                    onResult = { result ->
+                        if (generation == scraperProbeGeneration) {
+                            probingScrapers.value = probingScrapers.value - result.providerId
+                            refreshScraperHealth()
+                        }
+                    },
+                )
+                if (generation == scraperProbeGeneration) {
+                    scraperProbesCompleted = true
+                    probingScrapers.value = emptyMap()
+                    refreshScraperHealth()
+                }
+            } finally {
+                if (generation == scraperProbeGeneration) {
+                    probingScrapers.value = emptyMap()
+                }
             }
         }
     }
@@ -574,7 +638,14 @@ class StreamFlowViewModel(
                 preferredProviderId = preferences.preferredDebridProviderId,
             ),
             enabledPluginIds = preferences.enabledPluginIds,
-        )
+        ).onEach { refreshScraperHealth() }
+    }
+
+    private fun refreshScraperHealth() {
+        val snapshot = ProviderHealthTracker.shared.allDiagnostics().associateBy { it.providerId }
+        if (scraperHealth.value != snapshot) {
+            scraperHealth.value = snapshot
+        }
     }
 
     fun addPluginRepository(rawUrl: String) {

@@ -47,7 +47,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -88,7 +87,6 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
-import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.embeds.EmbedProvider
@@ -99,6 +97,9 @@ import com.streamflow.app.playback.SourceResolutionUpdate
 import com.streamflow.app.playback.StreamScoring
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
+import com.streamflow.app.ui.components.pressFeedback
+import com.streamflow.app.ui.components.rememberSkeletonStyle
+import com.streamflow.app.ui.components.skeletonFill
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
@@ -119,14 +120,11 @@ internal fun SourcesDrawerDialog(
     streamUpdate: SourceResolutionUpdate,
     selectedFilter: String,
     embedProviders: List<EmbedProvider>,
-    savedWebsites: List<WebsiteItem>,
-    hasDirectStream: Boolean,
     onSelectFilter: (String) -> Unit,
     onRefreshStreams: () -> Unit,
     onOpenSourcesHub: (() -> Unit)?,
     onPlayCandidate: (ResolvedStreamCandidate) -> Unit,
     onLaunchEmbed: (EmbedProvider) -> Unit,
-    onOpenWebsite: (WebsiteItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var visible by remember { mutableStateOf(false) }
@@ -247,7 +245,7 @@ internal fun SourcesDrawerDialog(
                                 text = if (isSeriesLike) {
                                     "Streams for S${selectedSeason} E${selectedEpisode}"
                                 } else {
-                                    "Direct streams, web players & saved sites"
+                                    "Direct streams & web players"
                                 },
                                 color = StreamFlowColors.Muted,
                                 fontSize = 12.sp,
@@ -274,8 +272,6 @@ internal fun SourcesDrawerDialog(
                             streamUpdate = streamUpdate,
                             selectedFilter = selectedFilter,
                             embedProviders = embedProviders,
-                            savedWebsites = savedWebsites,
-                            hasDirectStream = hasDirectStream,
                             isSeriesLike = isSeriesLike,
                             selectedSeason = selectedSeason,
                             selectedEpisode = selectedEpisode,
@@ -284,7 +280,6 @@ internal fun SourcesDrawerDialog(
                             onOpenSourcesHub = onOpenSourcesHub,
                             onPlayCandidate = onPlayCandidate,
                             onLaunchEmbed = onLaunchEmbed,
-                            onOpenWebsite = onOpenWebsite,
                         )
                     }
                 }
@@ -310,7 +305,8 @@ internal fun RelatedSectionLoadingRow(
     isTv: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val cols = if (isTv) 6 else 3
+    val cols = if (isTv) 5 else 2
+    val skeletonStyle = rememberSkeletonStyle()
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
@@ -321,7 +317,7 @@ internal fun RelatedSectionLoadingRow(
                     .weight(1f)
                     .aspectRatio(2f / 3f)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color.White.copy(alpha = 0.07f)),
+                    .skeletonFill(style = skeletonStyle, cornerRadius = 14.dp),
             )
         }
     }
@@ -552,8 +548,8 @@ private fun AppleTvSeasonTab(
                     focusedScale = 1.055f,
                     ringWidth = 0.dp,
                 )
+                .tvClickable(onClick = onClick, pressedScale = 0.95f)
                 .background(bgColor, SeasonTabShape)
-                .tvClickable(onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -633,6 +629,7 @@ private fun EpisodeCard(
         modifier = modifier
             .width(cardWidth)
             .onFocusChanged { isFocused = it.isFocused }
+            .pressFeedback(interactionSource = interactionSource, pressedScale = 0.97f)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -778,8 +775,6 @@ private fun SourcesSection(
     streamUpdate: SourceResolutionUpdate,
     selectedFilter: String,
     embedProviders: List<EmbedProvider>,
-    savedWebsites: List<WebsiteItem>,
-    hasDirectStream: Boolean,
     isSeriesLike: Boolean,
     selectedSeason: Int,
     selectedEpisode: Int,
@@ -788,7 +783,6 @@ private fun SourcesSection(
     onOpenSourcesHub: (() -> Unit)?,
     onPlayCandidate: (ResolvedStreamCandidate) -> Unit,
     onLaunchEmbed: (EmbedProvider) -> Unit,
-    onOpenWebsite: (WebsiteItem) -> Unit,
 ) {
     val availableFilters = remember(streamUpdate.candidates) {
         buildList {
@@ -904,28 +898,6 @@ private fun SourcesSection(
                 }
             }
         }
-
-        // Saved Websites Fallback
-        if (!hasDirectStream && savedWebsites.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Websites",
-                    style = StreamFlowType.sectionTitleMobile,
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(savedWebsites.take(10), key = { it.id }) { site ->
-                        UniversalActionButton(
-                            label = site.name,
-                            icon = Icons.Filled.Language,
-                            onClick = { onOpenWebsite(site) },
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -950,6 +922,7 @@ private fun StreamSourceRow(
                 focusedScale = 1.012f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = 0.985f)
             .clip(shape)
             .background(containerColor)
             .border(
@@ -957,7 +930,6 @@ private fun StreamSourceRow(
                 borderColor,
                 shape,
             )
-            .tvClickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -977,7 +949,7 @@ private fun StreamSourceRow(
             val isVerified = SourceHealthProbe.isKnownHealthy(candidate)
             val isFailed = SourceHealthProbe.isRecentlyFailed(candidate)
             val detail = listOfNotNull(
-                candidate.sourceName,
+                candidate.displaySourceName,
                 candidate.language,
                 candidate.size,
                 when {

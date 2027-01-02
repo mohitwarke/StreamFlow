@@ -243,6 +243,7 @@ class CloudStreamPluginRuntime(
         else -> null
     }
 
+    @Suppress("DEPRECATION")
     private fun loadApis(ctx: Context, file: File): List<MainAPI> = synchronized(loadLock) {
         val key = file.absolutePath
         val stamp = file.lastModified()
@@ -261,7 +262,6 @@ class CloudStreamPluginRuntime(
         val candidates = LinkedHashSet<String>()
         if (!pluginClassName.isNullOrBlank()) candidates.add(pluginClassName)
         runCatching {
-            @Suppress("DEPRECATION")
             val dex = DexFile(file)
             val entries = dex.entries()
             while (entries.hasMoreElements()) {

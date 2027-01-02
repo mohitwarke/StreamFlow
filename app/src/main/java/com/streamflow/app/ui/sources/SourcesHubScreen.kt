@@ -74,12 +74,15 @@ import com.streamflow.app.integrations.plugins.PluginKind
 import com.streamflow.app.integrations.plugins.PluginRepository
 import com.streamflow.app.integrations.plugins.PluginRepositoryState
 import com.streamflow.app.integrations.scrapers.ScraperProviderInfo
+import com.streamflow.app.playback.ProviderDiagnostics
+import com.streamflow.app.playback.ProviderOutcomeKind
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.discover.DiscoverFilterPill
 import com.streamflow.app.ui.discover.stepCarouselFocus
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 private enum class SourcesCategory(val label: String) {
@@ -94,6 +97,7 @@ private enum class SourcesCategory(val label: String) {
 private val SourcesCardShape = RoundedCornerShape(18.dp)
 private val SourcesCardBg = Color(0xFF0E0E12).copy(alpha = 0.82f)
 private val SourcesCardBorder = Color.White.copy(alpha = 0.12f)
+private val ScraperHealthyColor = Color(0xFF34C759)
 
 @Composable
 fun SourcesHubScreen(
@@ -102,6 +106,9 @@ fun SourcesHubScreen(
     savedWebsiteCount: Int,
     modifier: Modifier = Modifier,
     scraperProviders: List<ScraperProviderInfo> = emptyList(),
+    scraperHealth: Map<String, ProviderDiagnostics> = emptyMap(),
+    probingScrapers: Map<String, String> = emptyMap(),
+    onProbeScrapers: (Boolean) -> Unit = {},
     disabledScraperIds: Set<String> = emptySet(),
     onToggleScraper: (String, Boolean) -> Unit = { _, _ -> },
     debridApiKeys: Map<String, String> = emptyMap(),
@@ -127,6 +134,12 @@ fun SourcesHubScreen(
     val addons = remember(nativeSources) { nativeSources.filter { it.isAddon } }
     val m3uPlaylists = remember(nativeSources) { nativeSources.filter { it.isM3u } }
     val activeScraperCount = scraperProviders.count { it.isAvailable && it.id !in disabledScraperIds }
+    val checkingScraperCount = scraperProviders.count { it.id in probingScrapers }
+    val testedScraperCount = scraperProviders.count { it.isAvailable && scraperHealth[it.id]?.lastOutcome != null }
+    val healthyScraperCount = scraperProviders.count { provider ->
+        val diagnostics = scraperHealth[provider.id] ?: return@count false
+        provider.isAvailable && diagnostics.lastOutcome == ProviderOutcomeKind.SUCCESS && !diagnostics.isCircuitOpen
+    }
     val configuredDebridCount = DebridProviders.all.count { provider ->
         debridApiKeys[provider.id]?.isNotBlank() == true
     }
@@ -143,6 +156,10 @@ fun SourcesHubScreen(
         ?: SourcesCategory.OVERVIEW
     val probeResults = remember { mutableStateMapOf<String, AddonProbeResult>() }
     val probingIds = remember { mutableStateMapOf<String, Boolean>() }
+
+    LaunchedEffect(scraperProviders) {
+        if (scraperProviders.isNotEmpty()) onProbeScrapers(false)
+    }
 
     val isTv = formFactor == DeviceFormFactor.TV
     val tabListState = rememberLazyListState()
@@ -191,6 +208,7 @@ fun SourcesHubScreen(
                             label = "Add Addon",
                             icon = Icons.Filled.Extension,
                             isPrimary = true,
+                            compact = !isTv,
                             onClick = { showAddAddonDialog = true },
                             modifier = Modifier
                                 .focusRequester(headerRequesters[0])
@@ -211,6 +229,7 @@ fun SourcesHubScreen(
                         UniversalActionButton(
                             label = "Add M3U",
                             icon = Icons.Filled.Add,
+                            compact = !isTv,
                             onClick = { showAddM3uDialog = true },
                             modifier = Modifier
                                 .focusRequester(headerRequesters[1])
@@ -232,8 +251,9 @@ fun SourcesHubScreen(
                     }
                     item(key = "hdr-add-plugin") {
                         UniversalActionButton(
-                            label = "Add Plugin Repo",
+                            label = if (isTv) "Add Plugin Repo" else "Plugin Repo",
                             icon = Icons.Filled.Extension,
+                            compact = !isTv,
                             onClick = { showAddPluginDialog = true },
                             modifier = Modifier
                                 .focusRequester(headerRequesters[2])
@@ -356,7 +376,16 @@ fun SourcesHubScreen(
                 BuiltInSourceCard(
                     icon = Icons.Filled.Extension,
                     title = "Native Cloud Scrapers ($activeScraperCount/${scraperProviders.size})",
-                    subtitle = "Parallel HLS/DASH/MP4 providers with priority tiers, automatic retries, and per-provider controls below",
+                    subtitle = buildString {
+                        append("Parallel HLS/DASH/MP4 providers with priority tiers, automatic retries, and per-provider controls below")
+                        if (checkingScraperCount > 0) {
+                            append(" · checking $checkingScraperCount providers…")
+                        } else if (testedScraperCount > 0) {
+                            append(" · $healthyScraperCount/$testedScraperCount healthy")
+                        } else {
+                            append(" · health tags appear after a lookup")
+                        }
+                    },
                     badgeText = if (activeScraperCount > 0) "Active" else "All Off",
                     isHealthy = activeScraperCount > 0,
                 )
@@ -387,8 +416,8 @@ fun SourcesHubScreen(
                 )
                 BuiltInSourceCard(
                     icon = Icons.Filled.Language,
-                    title = "Web Embed & Saved Websites",
-                    subtitle = "$savedWebsiteCount saved websites + VIDsrc, SuperEmbed & VidNest WebView fallback players",
+                    title = "Web Players & Saved Websites",
+                    subtitle = "$savedWebsiteCount saved websites + VidNest, VIDsrc & SuperEmbed WebView fallback players",
                     badgeText = "Active",
                     isHealthy = true,
                     actionLabel = "Open Websites",
@@ -446,9 +475,22 @@ fun SourcesHubScreen(
                         letterSpacing = (-0.2).sp,
                     )
                     Text(
-                        text = "Priority providers resolve first; disabled providers are skipped for future lookups.",
+                        text = when {
+                            checkingScraperCount > 0 ->
+                                "Checking $checkingScraperCount providers on live fixed targets… ($healthyScraperCount/${testedScraperCount + checkingScraperCount} healthy so far)"
+                            testedScraperCount > 0 ->
+                                "Live probes test each provider's real chain ($healthyScraperCount/$testedScraperCount healthy)."
+                            else ->
+                                "Live probes test each provider's real chain on fixed targets."
+                        },
                         color = StreamFlowColors.Muted,
                         fontSize = 12.sp,
+                    )
+                    Text(
+                        text = "Network Error means DNS failed, the host was blocked, or the connection could not be made. Timed Out means the provider did not answer within its budget. Probes only record diagnostics — they never disable a provider or affect playback health.",
+                        color = StreamFlowColors.Muted.copy(alpha = 0.82f),
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
                     )
                 }
             }
@@ -456,6 +498,8 @@ fun SourcesHubScreen(
                 ScraperProviderCard(
                     provider = provider,
                     enabled = provider.id !in disabledScraperIds,
+                    health = scraperHealth[provider.id],
+                    checkingTarget = probingScrapers[provider.id],
                     onToggle = { enabled -> onToggleScraper(provider.id, enabled) },
                 )
             }
@@ -1162,8 +1206,11 @@ private fun DebridKeyDialog(
 private fun ScraperProviderCard(
     provider: ScraperProviderInfo,
     enabled: Boolean,
+    health: ProviderDiagnostics?,
+    checkingTarget: String?,
     onToggle: (Boolean) -> Unit,
 ) {
+    val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1172,7 +1219,7 @@ private fun ScraperProviderCard(
             .background(SourcesCardBg)
             .border(1.dp, SourcesCardBorder, SourcesCardShape)
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1184,6 +1231,7 @@ private fun ScraperProviderCard(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -1198,6 +1246,7 @@ private fun ScraperProviderCard(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     if (provider.isPriority) {
                         ScraperBadge("Priority", StreamFlowColors.Primary)
@@ -1233,14 +1282,140 @@ private fun ScraperProviderCard(
                     icon = if (enabled) Icons.Filled.CheckCircle else Icons.Filled.Add,
                     isPrimary = !enabled,
                     isHighlighted = enabled,
+                    compact = !isTv,
                     onClick = { onToggle(!enabled) },
                 )
             } else {
                 ScraperBadge("Key Needed", StreamFlowColors.Muted)
             }
         }
+        // Full-width health row keeps the badge and failure reason readable on 360 dp phones.
+        ScraperHealthRow(health, checkingTarget)
     }
 }
+
+@Composable
+private fun ScraperHealthRow(health: ProviderDiagnostics?, checkingTarget: String? = null) {
+    if (checkingTarget != null) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CircularProgressIndicator(
+                color = StreamFlowColors.Primary,
+                strokeWidth = 1.5.dp,
+                modifier = Modifier.size(12.dp),
+            )
+            ScraperBadge("Checking…", StreamFlowColors.Primary)
+            if (checkingTarget.isNotBlank()) {
+                Text(
+                    text = checkingTarget,
+                    color = StreamFlowColors.Muted,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    lineHeight = 15.sp,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        return
+    }
+    val label: String
+    val color: Color
+    when {
+        health == null -> {
+            label = "Not Tested"
+            color = StreamFlowColors.Muted
+        }
+        health.isCircuitOpen -> {
+            label = "Cooling Down"
+            color = StreamFlowColors.Danger
+        }
+        health.lastOutcome == ProviderOutcomeKind.SUCCESS -> {
+            label = "Healthy"
+            color = ScraperHealthyColor
+        }
+        health.lastOutcome == ProviderOutcomeKind.EMPTY -> {
+            label = "No Results"
+            color = StreamFlowColors.FavoriteGold
+        }
+        health.lastOutcome == ProviderOutcomeKind.SKIPPED -> {
+            label = "Skipped"
+            color = StreamFlowColors.Muted
+        }
+        health.lastOutcome == ProviderOutcomeKind.TIMEOUT -> {
+            label = "Timed Out"
+            color = StreamFlowColors.Danger
+        }
+        health.lastOutcome == ProviderOutcomeKind.HTTP_ERROR -> {
+            label = "HTTP Error"
+            color = StreamFlowColors.Danger
+        }
+        health.lastOutcome == ProviderOutcomeKind.NETWORK_ERROR -> {
+            label = "Network Error"
+            color = StreamFlowColors.Danger
+        }
+        else -> {
+            label = "Not Tested"
+            color = StreamFlowColors.Muted
+        }
+    }
+    val detail = health?.let { scraperHealthDetail(it) }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ScraperBadge(label, color)
+        if (!detail.isNullOrBlank()) {
+            Text(
+                text = detail,
+                color = StreamFlowColors.Muted,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+private fun scraperHealthDetail(health: ProviderDiagnostics): String? {
+    val latency = formatScraperLatency(health.lastLatencyMs)
+    fun cleanDetail(): String? = health.lastDetail
+        ?.lineSequence()
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.joinToString(" ")
+        ?.takeIf { it.isNotBlank() }
+    return when (health.lastOutcome) {
+        ProviderOutcomeKind.SUCCESS -> {
+            val unit = if (health.lastCandidateCount == 1) "link" else "links"
+            "${health.lastCandidateCount} $unit · $latency"
+        }
+        ProviderOutcomeKind.EMPTY -> "0 links · $latency"
+        ProviderOutcomeKind.SKIPPED -> cleanDetail()
+            ?.replace('-', ' ')
+            ?: "Not scheduled"
+        ProviderOutcomeKind.TIMEOUT -> listOfNotNull(
+            cleanDetail() ?: "No response",
+            latency.takeIf { health.lastLatencyMs > 0L },
+        ).joinToString(" · ")
+        ProviderOutcomeKind.HTTP_ERROR, ProviderOutcomeKind.NETWORK_ERROR -> {
+            listOfNotNull(
+                cleanDetail(),
+                latency.takeIf { health.lastLatencyMs > 0L },
+            ).joinToString(" · ").takeIf { it.isNotBlank() }
+        }
+        null -> null
+    }
+}
+
+private fun formatScraperLatency(ms: Long): String =
+    if (ms < 1_000L) "${ms.coerceAtLeast(0L)}ms"
+    else String.format(Locale.US, "%.1fs", ms / 1_000.0)
 
 @Composable
 private fun ScraperBadge(text: String, color: androidx.compose.ui.graphics.Color) {

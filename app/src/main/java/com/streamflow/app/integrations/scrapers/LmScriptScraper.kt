@@ -14,7 +14,13 @@ class LmScriptScraper(private val http: ScraperHttp) : NativeScraper {
 
     override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> =
         try {
-            withTimeoutOrNull(12_000L) { run(req) } ?: emptyList()
+            val result = withTimeoutOrNull(12_000L) { run(req) }
+            if (result == null) {
+                markScrapeFailure("LMScript timed out", timeout = true)
+                emptyList()
+            } else {
+                result
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -44,7 +50,7 @@ class LmScriptScraper(private val http: ScraperHttp) : NativeScraper {
                         quality = quality,
                         language = "English",
                         provider = "LMScript",
-                        type = if (url.contains(".mp4")) "mp4" else "hls",
+                        type = if (url.substringBefore('?').contains(".mp4", ignoreCase = true)) "mp4" else "hls",
                         headers = HEADERS
                     )
                 }

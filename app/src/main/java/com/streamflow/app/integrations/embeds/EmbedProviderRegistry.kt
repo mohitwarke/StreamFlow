@@ -11,6 +11,16 @@ import com.streamflow.app.integrations.core.StreamContent
 object EmbedProviderRegistry {
 
     val providers: List<EmbedProvider> = listOf(
+        // VidNest is listed first so it is the default Web Player in the movie/series Sources menu.
+        EmbedProvider(
+            id = "vidnest",
+            name = "VidNest",
+            movieTemplate = "https://vidnest.fun/movie/{id}",
+            tvTemplate = "https://vidnest.fun/tv/{id}/{s}/{e}",
+            supportedIds = setOf(ExternalIdType.TMDB),
+            subtitleStyle = SubtitleParamStyle.NONE,
+            renderMode = WebsiteRenderMode.LITE_WEB,
+        ),
         EmbedProvider(
             id = "vidsrc",
             name = "VIDsrc",
@@ -28,15 +38,6 @@ object EmbedProviderRegistry {
             tvTemplate = "https://multiembed.mov/?video_id={id}{tmdbFlag}&s={s}&e={e}",
             supportedIds = setOf(ExternalIdType.IMDB, ExternalIdType.TMDB),
             tmdbFlagParam = "&tmdb=1",
-            subtitleStyle = SubtitleParamStyle.NONE,
-            renderMode = WebsiteRenderMode.LITE_WEB,
-        ),
-        EmbedProvider(
-            id = "vidnest",
-            name = "VidNest",
-            movieTemplate = "https://vidnest.fun/movie/{id}",
-            tvTemplate = "https://vidnest.fun/tv/{id}/{s}/{e}",
-            supportedIds = setOf(ExternalIdType.TMDB),
             subtitleStyle = SubtitleParamStyle.NONE,
             renderMode = WebsiteRenderMode.LITE_WEB,
         ),

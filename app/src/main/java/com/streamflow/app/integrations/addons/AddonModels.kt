@@ -46,6 +46,8 @@ data class ResolvedStreamCandidate(
     val id: String,
     val sourceId: String,
     val sourceName: String,
+    /** Additional providers that returned the same URL and were merged into this candidate. */
+    val mergedSourceNames: List<String> = emptyList(),
     val title: String,
     val subtitle: String? = null,
     val url: String,
@@ -63,4 +65,13 @@ data class ResolvedStreamCandidate(
     val size: String? = null,
     val mimeType: String? = null,
     val hasMultiAudio: Boolean = false,
-)
+    val subtitleCount: Int = 0,
+) {
+    /** Primary provider plus any merged duplicate providers, for transparent source attribution. */
+    val displaySourceName: String
+        get() = (listOf(sourceName) + mergedSourceNames)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(" + ")
+}

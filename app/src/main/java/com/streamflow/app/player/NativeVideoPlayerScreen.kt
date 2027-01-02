@@ -1596,6 +1596,7 @@ private fun PlayerSourceOptionRow(
                 focusedScale = 1.02f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = 0.985f)
             .clip(shape)
             .background(bgColor)
             .border(
@@ -1603,7 +1604,6 @@ private fun PlayerSourceOptionRow(
                 color = if (isSelected && !isFocused) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.08f),
                 shape = shape,
             )
-            .tvClickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -1613,7 +1613,7 @@ private fun PlayerSourceOptionRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = candidate.sourceName,
+                text = candidate.displaySourceName,
                 color = titleColor,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1728,9 +1728,9 @@ private fun PlayerCompactPillButton(
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = 0.94f)
             .background(bgColor, PlayerPillShape)
             .border(1.dp, borderColor, PlayerPillShape)
-            .tvClickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1796,9 +1796,9 @@ private fun PlayerPrimaryButton(
                 focusedScale = 1.08f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = 0.92f)
             .background(containerColor, CircleShape)
-            .border(1.dp, borderColor, CircleShape)
-            .tvClickable(onClick = onClick),
+            .border(1.dp, borderColor, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

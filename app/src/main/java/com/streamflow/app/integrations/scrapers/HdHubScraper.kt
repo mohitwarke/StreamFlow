@@ -69,11 +69,14 @@ class HdHubScraper(private val http: ScraperHttp) : NativeScraper {
             .sortedBy { rank(it.n) }
             .take(MAX_CANDIDATES)
 
-        // All candidates probed concurrently; stop once enough are verified.
+        // Probe candidates concurrently, but keep the batch bounded so an outer timeout never discards
+        // every verified link: stop at 6 good links or after 10s and return whatever was already confirmed.
         val ok = parallelUntil<Cand, Cand>(
             items = cands,
-            timeoutMs = 12_000,
-            enough = { false }
+            timeoutMs = 7_000L,
+            maxConcurrency = 6,
+            enough = { it.size >= 6 },
+            overallTimeoutMs = 10_000L,
         ) { c ->
             val good = if (c.isHls) {
                 val r = http.fetch(c.url, c.headers, timeoutMs = 7_000, maxBytes = 4096)
@@ -152,6 +155,6 @@ class HdHubScraper(private val http: ScraperHttp) : NativeScraper {
 
     private companion object {
         const val BASE = "https://hdhub.thevolecitor.qzz.io/eyJ0b3Jib3giOiJ1bnNldCIsInF1YWxpdGllcyI6IjIxNjBwLDEwODBwLDcyMHAiLCJzb3J0IjoiZGVzYyJ9"
-        const val MAX_CANDIDATES = 80
+        const val MAX_CANDIDATES = 48
     }
 }

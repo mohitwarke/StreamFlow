@@ -118,6 +118,23 @@ class StreamScoringAndHealthTest {
     }
 
     @Test
+    fun capabilityTagsUsesHlsSubtitleCountWhenNoSidecarTracks() {
+        val candidate = ResolvedStreamCandidate(
+            id = "cap-2",
+            sourceId = "netmirror",
+            sourceName = "NetMirror",
+            title = "Breaking Bad S01E01 1080p Multi-Audio",
+            url = "https://cdn.example.com/master.m3u8",
+            qualityLabel = "1080p",
+            formatLabel = "HLS",
+            hasMultiAudio = true,
+            subtitleCount = 32,
+        )
+        val tags = StreamScoring.capabilityTags(candidate)
+        assertTrue("CC (32)" in tags)
+    }
+
+    @Test
     fun healthProbeSeparatesEntriesByHeadersAndCandidate() {
         val sharedUrl = "https://cdn.example.com/header-isolated.m3u8"
         val headersA = mapOf("Referer" to "https://site-a.example/")
@@ -149,6 +166,52 @@ class StreamScoringAndHealthTest {
             assertTrue(!SourceHealthProbe.isRecentlyFailed(sharedUrl, headersA))
             assertTrue(SourceHealthProbe.isKnownHealthy(candA))
             assertTrue(!SourceHealthProbe.isKnownHealthy(candB))
+        } finally {
+            SourceHealthProbe.markHealthy(sharedUrl, headersA)
+            SourceHealthProbe.markHealthy(sharedUrl, headersB)
+        }
+    }
+
+    @Test
+    fun healthProbeSeparatesOriginAndUserAgentVariants() {
+        val sharedUrl = "https://cdn.example.com/origin-isolated.m3u8"
+        val headersA = mapOf(
+            "Origin" to "https://site-a.example",
+            "User-Agent" to "UA-A",
+        )
+        val headersB = mapOf(
+            "Origin" to "https://site-b.example",
+            "User-Agent" to "UA-B",
+        )
+        val candA = ResolvedStreamCandidate(
+            id = "o-a",
+            sourceId = "s-a",
+            sourceName = "Site A",
+            title = "Site A 1080p",
+            url = sharedUrl,
+            originUrl = "https://site-a.example",
+            userAgent = "UA-A",
+        )
+        val candB = ResolvedStreamCandidate(
+            id = "o-b",
+            sourceId = "s-b",
+            sourceName = "Site B",
+            title = "Site B 1080p",
+            url = sharedUrl,
+            originUrl = "https://site-b.example",
+            userAgent = "UA-B",
+        )
+        try {
+            SourceHealthProbe.markFailed(sharedUrl, headersA)
+            assertTrue(SourceHealthProbe.isRecentlyFailed(sharedUrl, headersA))
+            assertTrue(SourceHealthProbe.isRecentlyFailed(candA))
+            assertFalse(SourceHealthProbe.isRecentlyFailed(sharedUrl, headersB))
+            assertFalse(SourceHealthProbe.isRecentlyFailed(candB))
+            assertFalse(SourceHealthProbe.isRecentlyFailed(sharedUrl))
+
+            SourceHealthProbe.markHealthy(candB)
+            assertTrue(SourceHealthProbe.isKnownHealthy(candB))
+            assertFalse(SourceHealthProbe.isKnownHealthy(candA))
         } finally {
             SourceHealthProbe.markHealthy(sharedUrl, headersA)
             SourceHealthProbe.markHealthy(sharedUrl, headersB)

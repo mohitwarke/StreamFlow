@@ -2,12 +2,18 @@ package com.streamflow.app.integrations.scrapers
 
 import com.streamflow.app.integrations.debrid.DebridConfig
 import com.streamflow.app.playback.PlaybackCompatibilityChecker
+import com.streamflow.app.playback.ProviderHealthTracker
+import com.streamflow.app.playback.ProviderOutcome
+import com.streamflow.app.playback.ProviderOutcomeKind
 import com.streamflow.app.playback.SourceResolver
 import com.streamflow.app.playback.StreamFormat
+import com.streamflow.app.testutil.TestHttpServer
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,12 +23,20 @@ class NativeScrapersTest {
     fun registryContainsExpectedPriorityOrder() {
         val providers = NativeScrapers.defaultProviders(ScraperHttp.shared)
         val ids = providers.map { it.id }
-        assertEquals(18, ids.size)
+        assertEquals(24, ids.size)
         assertEquals(ids.distinct().size, ids.size)
         assertEquals("streamflow-cncverse", ids.first())
         assertEquals("streamflow-hdhub", ids[1])
-        assertEquals("streamflow-moviebox", ids[2])
-        assertEquals("streamflow-anizone", ids[ids.size - 2])
+        assertEquals("streamflow-vidrock", ids[2])
+        assertEquals("streamflow-moviebox", ids[3])
+        assertEquals("streamflow-hdhub4u", ids[4])
+        assertTrue("streamflow-netmirror" !in ids)
+        assertEquals("streamflow-vidlink", ids[ids.size - 8])
+        assertEquals("streamflow-kickassanime", ids[ids.size - 7])
+        assertEquals("streamflow-megaplay", ids[ids.size - 6])
+        assertEquals("streamflow-anizone", ids[ids.size - 4])
+        assertEquals("streamflow-anikage", ids[ids.size - 3])
+        assertEquals("streamflow-archiveorg", ids[ids.size - 2])
         assertEquals(TORRENTIO_SCRAPER_ID, ids.last())
     }
 
@@ -30,7 +44,7 @@ class NativeScrapersTest {
     fun providerInfosExposeTierAnimeAndAvailabilityMetadata() {
         val scrapers = NativeScrapers()
         val infos = scrapers.providerInfos()
-        assertEquals(18, infos.size)
+        assertEquals(24, infos.size)
 
         val cnc = infos.first { it.id == "streamflow-cncverse" }
         assertTrue(cnc.isPriority)
@@ -39,9 +53,42 @@ class NativeScrapersTest {
         val hdhub = infos.first { it.id == "streamflow-hdhub" }
         assertTrue(hdhub.isPriority)
 
+        val vidrock = infos.first { it.id == "streamflow-vidrock" }
+        assertEquals("VidRock", vidrock.name)
+        assertTrue(vidrock.isAvailable)
+        assertTrue(!vidrock.isAnimeOnly)
+
+        assertTrue(infos.none { it.id == "streamflow-netmirror" })
+
         val anime = infos.first { it.id == "streamflow-animesalt" }
         assertTrue(anime.isAnimeOnly)
         assertTrue(anime.isAvailable)
+
+        val kickass = infos.first { it.id == "streamflow-kickassanime" }
+        assertEquals("KickAssAnime", kickass.name)
+        assertTrue(kickass.isAnimeOnly)
+        assertTrue(kickass.isAvailable)
+
+        val megaplay = infos.first { it.id == "streamflow-megaplay" }
+        assertEquals("MegaPlay", megaplay.name)
+        assertTrue(megaplay.isAnimeOnly)
+        assertTrue(megaplay.isAvailable)
+
+        val vidlink = infos.first { it.id == "streamflow-vidlink" }
+        assertEquals("VidLink", vidlink.name)
+        assertTrue(vidlink.isAvailable)
+        assertTrue(!vidlink.isAnimeOnly)
+
+        val anikage = infos.first { it.id == "streamflow-anikage" }
+        assertEquals("AniKage", anikage.name)
+        assertTrue(anikage.isAnimeOnly)
+        assertTrue(anikage.isAvailable)
+
+        val archive = infos.first { it.id == "streamflow-archiveorg" }
+        assertEquals("Internet Archive", archive.name)
+        assertTrue(archive.isAvailable)
+        assertTrue(!archive.isAnimeOnly)
+        assertTrue(!archive.isLastResort)
 
         val torrentio = infos.first { it.id == TORRENTIO_SCRAPER_ID }
         assertTrue(torrentio.isLastResort)
@@ -280,5 +327,213 @@ class NativeScrapersTest {
         assertTrue(httpOutcome is com.streamflow.app.playback.ProviderOutcome.HttpError)
         assertEquals(503, (httpOutcome as com.streamflow.app.playback.ProviderOutcome.HttpError).statusCode)
         assertTrue(netOutcome is com.streamflow.app.playback.ProviderOutcome.NetworkError)
+    }
+
+    @Test
+    fun perRequestSocketTimeoutIsClassifiedAsTimeoutOutcome() = runTest {
+        TestHttpServer().use { server ->
+            server.start()
+            server.route("/slow") { Thread.sleep(700) }
+            val http = ScraperHttp()
+            val slowScraper = object : NativeScraper {
+                override val id = "test-socket-timeout"
+                override val name = "StreamFlow - Timeout"
+                override val description = "timeout"
+                override val budgetMs = 2_000L
+                override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
+                    assertNull(http.fetch(server.url("/slow"), timeoutMs = 120))
+                    return emptyList()
+                }
+            }
+            val providers = NativeScrapers(providers = listOf(slowScraper))
+                .candidateProviders(ScrapeRequest("42", "movie", 1, 1))
+            val outcome = providers[0].fetchOutcome()
+            assertTrue("Expected Timeout but was $outcome", outcome is ProviderOutcome.Timeout)
+        }
+    }
+
+    @Test
+    fun stageFailureMarksMapToDetailedPlaybackOutcomes() = runTest {
+        val timeoutScraper = object : NativeScraper {
+            override val id = "test-detail-timeout"
+            override val name = "StreamFlow · Timeout"
+            override val description = "timeout"
+            override val budgetMs = 5_000L
+            override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
+                markScrapeFailure("helper timed out", timeout = true)
+                return emptyList()
+            }
+        }
+        val httpDetailScraper = object : NativeScraper {
+            override val id = "test-detail-http"
+            override val name = "StreamFlow · HTTP detail"
+            override val description = "http"
+            override val budgetMs = 5_000L
+            override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
+                markScrapeFailure("helper HTTP 429", httpCode = 429)
+                return emptyList()
+            }
+        }
+        val detailScraper = object : NativeScraper {
+            override val id = "test-detail-network"
+            override val name = "StreamFlow · Detail"
+            override val description = "detail"
+            override val budgetMs = 5_000L
+            override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
+                markScrapeFailure("helper malformed JSON")
+                return emptyList()
+            }
+        }
+        val providers = NativeScrapers(providers = listOf(timeoutScraper, httpDetailScraper, detailScraper))
+            .candidateProviders(ScrapeRequest("42", "movie", 1, 1))
+
+        assertEquals(ProviderOutcome.Timeout, providers[0].fetchOutcome())
+        val httpOutcome = providers[1].fetchOutcome()
+        assertTrue(httpOutcome is ProviderOutcome.HttpError)
+        assertEquals(429, (httpOutcome as ProviderOutcome.HttpError).statusCode)
+        assertEquals("helper HTTP 429", httpOutcome.message)
+        val detailOutcome = providers[2].fetchOutcome()
+        assertTrue(detailOutcome is ProviderOutcome.NetworkError)
+        assertEquals("helper malformed JSON", (detailOutcome as ProviderOutcome.NetworkError).message)
+    }
+
+    @Test
+    fun probeRunnerUsesFixedAnimeTargetsAndNeverMutatesBreakerState() = runTest {
+        val requests = ConcurrentHashMap<String, ScrapeRequest>()
+        val successScraper = object : NativeScraper {
+            override val id = "streamflow-animesalt"
+            override val name = "StreamFlow · Fake Anime"
+            override val description = "probe success"
+            override val budgetMs = 5_000L
+            override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
+                requests[id] = req
+                return listOf(
+                    ScraperResult(
+                        title = "Jujutsu Kaisen S01E01",
+                        url = "https://cdn.example.com/probe.m3u8",
+                        quality = "1080p",
+                        provider = "Fake Anime",
+                        type = "hls",
+                    ),
+                )
+            }
+        }
+        val timeoutScraper = object : NativeScraper {
+            override val id = "test-probe-timeout"
+            override val name = "StreamFlow · Probe Timeout"
+            override val description = "probe timeout"
+            override val budgetMs = 5_000L
+            override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
+                requests[id] = req
+                markScrapeFailure("upstream timed out", timeout = true)
+                return emptyList()
+            }
+        }
+
+        val tracker = ProviderHealthTracker(
+            failureThreshold = 2,
+            cooldownMs = 60_000L,
+            clock = { 1_000L },
+        )
+        tracker.recordFailure("streamflow-animesalt", nowMs = 1_000L)
+        tracker.recordFailure("test-probe-timeout", nowMs = 1_000L)
+        tracker.recordFailure("test-probe-timeout", nowMs = 1_000L)
+        assertTrue(tracker.isOpen("test-probe-timeout"))
+
+        val runner = ScraperProbeRunner(
+            nativeScrapers = NativeScrapers(providers = listOf(successScraper, timeoutScraper)),
+            healthTracker = tracker,
+        )
+        val results = runner.probeAll(debridConfig = DebridConfig.NONE, concurrency = 2)
+        assertEquals(2, results.size)
+
+        val success = results.first { it.providerId == "streamflow-animesalt" }
+        assertEquals(ProviderOutcomeKind.SUCCESS, success.outcomeKind)
+        assertEquals(1, success.linkCount)
+        assertEquals("Jujutsu Kaisen S01E01 (2020)", success.targetLabel)
+        assertEquals(ProviderOutcomeKind.SUCCESS, tracker.diagnosticsSnapshot("streamflow-animesalt")?.lastOutcome)
+
+        val timeout = results.first { it.providerId == "test-probe-timeout" }
+        assertEquals(ProviderOutcomeKind.TIMEOUT, timeout.outcomeKind)
+        assertEquals("upstream timed out", timeout.detail)
+        assertEquals(0, timeout.linkCount)
+        val timeoutDiag = tracker.diagnosticsSnapshot("test-probe-timeout")
+        assertEquals(ProviderOutcomeKind.TIMEOUT, timeoutDiag?.lastOutcome)
+        assertEquals("upstream timed out", timeoutDiag?.lastDetail)
+
+        val animeRequest = requests.getValue("streamflow-animesalt")
+        assertEquals("95479", animeRequest.tmdbId)
+        assertEquals("tv", animeRequest.mediaType)
+        assertEquals(1, animeRequest.season)
+        assertEquals(1, animeRequest.episode)
+        assertEquals("Jujutsu Kaisen", animeRequest.title)
+        assertEquals(2020, animeRequest.year)
+        assertTrue(animeRequest.bypassCache)
+        val timeoutRequest = requests.getValue("test-probe-timeout")
+        assertEquals("693134", timeoutRequest.tmdbId)
+        assertEquals("movie", timeoutRequest.mediaType)
+        assertTrue(timeoutRequest.bypassCache)
+        assertNull(tracker.diagnosticsSnapshot("test-probe-timeout")?.lastDetail?.takeIf { it.isBlank() })
+
+        // Probe diagnostics never reset or advance playback circuit-breaker state.
+        assertEquals(1, tracker.consecutiveFailures("streamflow-animesalt"))
+        assertEquals(2, tracker.consecutiveFailures("test-probe-timeout"))
+        assertTrue(tracker.isOpen("test-probe-timeout"))
+    }
+
+    @Test
+    fun probeRunnerSkipsTorrentioWithoutDebridAndUsesArchiveTarget() = runTest {
+        val torrentio = object : NativeScraper {
+            override val id = TORRENTIO_SCRAPER_ID
+            override val name = "StreamFlow · Torrentio"
+            override val description = "torrents"
+            override val budgetMs = 5_000L
+            override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> =
+                error("Torrentio probe should skip without debrid")
+        }
+        val archiveRequest = java.util.concurrent.atomic.AtomicReference<ScrapeRequest>()
+        val archive = object : NativeScraper {
+            override val id = "streamflow-archiveorg"
+            override val name = "StreamFlow · Internet Archive"
+            override val description = "archive"
+            override val budgetMs = 5_000L
+            override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
+                archiveRequest.set(req)
+                return listOf(
+                    ScraperResult(
+                        title = "5 Fingers",
+                        name = "Internet Archive · 1080p",
+                        url = "https://archive.org/download/five-fingers/5-fingers.mp4",
+                        quality = "1080p",
+                        provider = "Internet Archive",
+                        type = "mp4",
+                        mimeType = "video/mp4",
+                    ),
+                )
+            }
+        }
+        val tracker = ProviderHealthTracker()
+        val runner = ScraperProbeRunner(
+            nativeScrapers = NativeScrapers(providers = listOf(torrentio, archive)),
+            healthTracker = tracker,
+        )
+
+        val results = runner.probeAll(debridConfig = DebridConfig.NONE)
+        val torrentioResult = results.first { it.providerId == TORRENTIO_SCRAPER_ID }
+        assertEquals(ProviderOutcomeKind.SKIPPED, torrentioResult.outcomeKind)
+        assertEquals("Debrid not configured", torrentioResult.detail)
+        assertEquals("Dune: Part Two (2024)", torrentioResult.targetLabel)
+        assertEquals(0, tracker.consecutiveFailures(TORRENTIO_SCRAPER_ID))
+
+        val archiveResult = results.first { it.providerId == "streamflow-archiveorg" }
+        assertEquals(ProviderOutcomeKind.SUCCESS, archiveResult.outcomeKind)
+        assertEquals("5 Fingers (1952)", archiveResult.targetLabel)
+        assertEquals("59087", archiveRequest.get()?.tmdbId)
+        assertEquals("5 Fingers", archiveRequest.get()?.title)
+        assertEquals(1952, archiveRequest.get()?.year)
+        assertTrue(archiveRequest.get()?.bypassCache == true)
+        assertEquals("5 Fingers (1952)", ScraperProbeTargets.ARCHIVE.label)
+        assertEquals("95479", ScraperProbeTargets.ANIME.request.tmdbId)
+        assertEquals("693134", ScraperProbeTargets.DEFAULT.request.tmdbId)
     }
 }

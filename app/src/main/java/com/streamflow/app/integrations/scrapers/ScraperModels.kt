@@ -28,6 +28,8 @@ data class ScrapeRequest(
     val title: String = "",
     val year: Int? = null,
     val imdbId: String = "",
+    /** Direct Sources Hub probes set this so recent lookup caches cannot mask the live chain. */
+    val bypassCache: Boolean = false,
 ) {
     val isMovie: Boolean get() = mediaType == "movie"
 }
@@ -62,6 +64,7 @@ data class ScraperResult(
     val subtitles: List<ScraperSubtitle> = emptyList(),
     val audioDelayMs: Int? = null,
     val audioDelayLanguage: String? = null,
+    val subtitleCount: Int = 0,
 )
 
 /** One built-in native stream source (plain Kotlin HTTP + coroutines). */

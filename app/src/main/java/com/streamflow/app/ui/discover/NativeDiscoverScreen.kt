@@ -233,8 +233,8 @@ fun NativeDiscoverScreen(
         }
     }
 
-    // Thumbnail sizes stay unchanged (142dp TV / 118dp mobile).
-    val posterWidth: Dp = if (isTv) 142.dp else 118.dp
+    // Larger content-menu posters (154dp TV / 130dp mobile); decode, prefetch and skeleton sizes follow.
+    val posterWidth: Dp = if (isTv) 154.dp else 130.dp
     val posterHeight: Dp = posterWidth * 1.5f
     val density = LocalDensity.current
     val posterWidthPx = with(density) { posterWidth.roundToPx() }

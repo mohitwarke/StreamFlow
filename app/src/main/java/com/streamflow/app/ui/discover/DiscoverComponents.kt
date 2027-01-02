@@ -98,8 +98,11 @@ import com.streamflow.app.data.model.PlaybackProgress
 import com.streamflow.app.integrations.core.StreamContent
 import com.streamflow.app.integrations.providers.TmdbCatalogClient
 import com.streamflow.app.ui.components.AppleTvEaseOut
+import com.streamflow.app.ui.components.SkeletonStyle
 import com.streamflow.app.ui.components.UniversalIconButton
 import com.streamflow.app.ui.components.animatedFocusColor
+import com.streamflow.app.ui.components.rememberSkeletonStyle
+import com.streamflow.app.ui.components.skeletonFill
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.components.tvFocusEffect
 import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
@@ -235,19 +238,14 @@ internal fun AppleTvHeroBanner(
     val density = LocalDensity.current
     val screenHeightDp = configuration.screenHeightDp
     val hasBottomContent = bottomContent != null
-    val heroHeight = if (isTv) {
-        // Keep ~50% height when no Continue Watching row is blended in so the full
-        // Trending Today poster row sits cleanly above the bottom TV bezel.
-        (screenHeightDp * 0.50f).dp.coerceIn(262.dp, 290.dp)
-    } else {
-        (screenHeightDp * 0.38f).dp.coerceIn(230.dp, 300.dp)
-    }
+    val heroHeight = heroBannerHeight(isTv = isTv, screenHeightDp = screenHeightDp)
     // Right-size decoded hero bitmaps so mobile & low-RAM TVs avoid over-allocating GPU textures.
+    // Mobile allows up to 960x640 for the taller ~50% Hero; TV stays at 1280x720.
     val backdropWidthPx = with(density) { configuration.screenWidthDp.dp.roundToPx() }
         .coerceIn(480, if (isTv) 1280 else 960)
     val backdropHeightPx = with(density) {
         (if (hasBottomContent) heroHeight + 170.dp else heroHeight).roundToPx()
-    }.coerceIn(270, if (isTv) 720 else 540)
+    }.coerceIn(270, if (isTv) 720 else 640)
     // Reserve room for the floating top bar overlay so long Hero titles / metadata can
     // never climb underneath the filter pills; if content still needs more room, the
     // Box grows below `heroHeight` instead of overlapping the top bar.
@@ -580,13 +578,13 @@ private fun HeroDetailsAndControlsOverlay(
                         }
                     }
                     .tvFocusEffect(focused = playFocused, cornerRadius = 21.dp, focusedScale = 1.06f, ringWidth = 0.dp)
+                    .tvClickable(pressedScale = 0.95f) { onPlay(item) }
                     .background(playBg, HeroPlayShape)
                     .border(
                         width = 1.dp,
                         color = playBorder,
                         shape = HeroPlayShape,
                     )
-                    .tvClickable { onPlay(item) }
                     .padding(horizontal = if (isTv) 24.dp else 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -661,14 +659,16 @@ private fun HeroDetailsAndControlsOverlay(
                             focusedScale = 1.07f,
                             ringWidth = 0.dp,
                         )
+                        .tvClickable(pressedScale = 0.93f) {
+                            onGoToLogicalPage(if (safeIndex < itemCount - 1) safeIndex + 1 else 0)
+                        }
                         .clip(CircleShape)
                         .background(if (nextFocused) Color.White else HeroNextGlassBg)
                         .border(
                             width = 1.dp,
                             color = if (nextFocused) Color.Transparent else HeroNextGlassBorder,
                             shape = CircleShape,
-                        )
-                        .tvClickable { onGoToLogicalPage(if (safeIndex < itemCount - 1) safeIndex + 1 else 0) },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -714,9 +714,15 @@ private fun HeroDotsIndicator(
                 Box(
                     modifier = Modifier
                         .size(width = if (isActive) 18.dp else 6.dp, height = 5.dp)
+                        .then(
+                            if (!isTv) {
+                                Modifier.tvClickable(pressedScale = 0.88f) { onSelectPage(i) }
+                            } else {
+                                Modifier
+                            },
+                        )
                         .clip(HeroDotShape)
-                        .background(if (isActive) Color.White else HeroDotInactive)
-                        .then(if (!isTv) Modifier.tvClickable { onSelectPage(i) } else Modifier),
+                        .background(if (isActive) Color.White else HeroDotInactive),
                 )
             }
         }
@@ -898,8 +904,8 @@ internal fun SearchSuggestionsPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .onFocusChanged { focused = it.isFocused }
+                    .tvClickable(pressedScale = 0.985f) { onSelectSuggestion(item) }
                     .background(if (focused) Color.White.copy(alpha = 0.14f) else Color.Transparent)
-                    .tvClickable { onSelectSuggestion(item) }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1131,6 +1137,7 @@ private fun AppleTvGenreCard(
                 focusedScale = 1.065f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = 0.96f)
             .clip(GenreCardShape)
             .background(if (isFocused) ActiveGenreBrush else restBrush)
             .border(
@@ -1142,7 +1149,6 @@ private fun AppleTvGenreCard(
                 },
                 shape = GenreCardShape,
             )
-            .tvClickable(onClick = onClick)
             .padding(horizontal = if (isTv) 16.dp else 12.dp, vertical = if (isTv) 13.dp else 10.dp),
     ) {
         Row(
@@ -1264,9 +1270,9 @@ internal fun DiscoverFilterPill(
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = if (compact) 0.93f else 0.95f)
             .background(bgColor, PillShape)
             .border(1.dp, borderColor, PillShape)
-            .tvClickable(onClick = onClick)
             .padding(horizontal = if (compact) 10.dp else 14.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1281,17 +1287,28 @@ internal fun DiscoverFilterPill(
 }
 
 @Composable
-private fun DesktopSkeletonBox(width: Dp, height: Dp, radius: Dp) {
+private fun DesktopSkeletonBox(
+    width: Dp,
+    height: Dp,
+    radius: Dp,
+    skeletonStyle: SkeletonStyle,
+) {
     Box(
         modifier = Modifier
             .size(width = width, height = height)
             .clip(RoundedCornerShape(radius))
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.05f)),
-                ),
-            ),
+            .skeletonFill(style = skeletonStyle, cornerRadius = radius),
     )
+}
+
+/** Shared Hero height so the loading skeleton exactly matches [AppleTvHeroBanner]. */
+internal fun heroBannerHeight(isTv: Boolean, screenHeightDp: Int): Dp = if (isTv) {
+    // Keep ~50% height when no Continue Watching row is blended in so the full
+    // Trending Today poster row sits cleanly above the bottom TV bezel.
+    (screenHeightDp * 0.50f).dp.coerceIn(262.dp, 290.dp)
+} else {
+    // Mobile-first taller Hero (~50% of viewport, capped at 400 dp).
+    (screenHeightDp * 0.50f).dp.coerceIn(230.dp, 400.dp)
 }
 
 @Composable
@@ -1303,17 +1320,14 @@ internal fun HeroSkeletonBanner(
 ) {
     val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
     // Match AppleTvHeroBanner's no-Continue-Watching height to avoid a layout jump on load.
-    val heroHeight = if (isTv) {
-        (screenHeightDp * 0.50f).dp.coerceIn(262.dp, 290.dp)
-    } else {
-        (screenHeightDp * 0.38f).dp.coerceIn(230.dp, 300.dp)
-    }
+    val heroHeight = heroBannerHeight(isTv = isTv, screenHeightDp = screenHeightDp)
     val bgColor = StreamFlowColors.Background
     val skeletonBrush = remember(bgColor) {
         Brush.verticalGradient(
             listOf(StreamFlowColors.SurfaceVariant, StreamFlowColors.Surface, bgColor),
         )
     }
+    val skeletonStyle = rememberSkeletonStyle()
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1339,14 +1353,14 @@ internal fun HeroSkeletonBanner(
                     .width(if (isTv) 310.dp else 220.dp)
                     .height(if (isTv) 36.dp else 28.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.08f)),
+                    .skeletonFill(style = skeletonStyle, cornerRadius = 10.dp),
             )
             Box(
                 modifier = Modifier
                     .width(if (isTv) 200.dp else 150.dp)
                     .height(14.dp)
                     .clip(RoundedCornerShape(7.dp))
-                    .background(Color.White.copy(alpha = 0.05f)),
+                    .skeletonFill(style = skeletonStyle, cornerRadius = 7.dp),
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1358,7 +1372,7 @@ internal fun HeroSkeletonBanner(
                         .width(if (isTv) 104.dp else 88.dp)
                         .height(if (isTv) 42.dp else 38.dp)
                         .clip(HeroPlayShape)
-                        .background(Color.White.copy(alpha = 0.12f)),
+                        .skeletonFill(style = skeletonStyle, cornerRadius = 21.dp),
                 )
                 CircularProgressIndicator(
                     color = Color.White.copy(alpha = 0.5f),
@@ -1373,6 +1387,7 @@ internal fun HeroSkeletonBanner(
 @Composable
 internal fun DiscoverSkeleton(isTv: Boolean, posterWidth: Dp) {
     val posterHeight = posterWidth * 1.5f
+    val skeletonStyle = rememberSkeletonStyle()
     Column(
         modifier = Modifier.padding(horizontal = if (isTv) 66.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(if (isTv) 18.dp else 14.dp),
@@ -1384,14 +1399,19 @@ internal fun DiscoverSkeleton(isTv: Boolean, posterWidth: Dp) {
                     .width(if (isTv) 160.dp else 120.dp)
                     .height(18.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color.White.copy(alpha = 0.08f)),
+                    .skeletonFill(style = skeletonStyle, cornerRadius = 8.dp),
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 repeat(if (isTv) 6 else 3) {
-                    DesktopSkeletonBox(width = posterWidth, height = posterHeight, radius = 14.dp)
+                    DesktopSkeletonBox(
+                        width = posterWidth,
+                        height = posterHeight,
+                        radius = 14.dp,
+                        skeletonStyle = skeletonStyle,
+                    )
                 }
             }
         }
@@ -1568,9 +1588,9 @@ private fun ContinueWatchingCard(
                         .align(Alignment.TopEnd)
                         .padding(8.dp)
                         .size(24.dp)
+                        .tvClickable(onClick = onRemove, pressedScale = 0.86f)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .tvClickable(onClick = onRemove),
+                        .background(Color.Black.copy(alpha = 0.65f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(

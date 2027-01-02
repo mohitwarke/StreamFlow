@@ -7,17 +7,30 @@ import kotlinx.coroutines.withTimeoutOrNull
  * `<imdb>:<s>:<e>.json`). Streams are direct MKV files on Cloudflare Workers; the size is in the title. Non-remux
  * releases up to 20 GB come first, huge / remux files last.
  */
-class Addon111477Scraper(private val http: ScraperHttp) : NativeScraper {
+class Addon111477Scraper(
+    private val http: ScraperHttp,
+    baseUrl: String = DEFAULT_BASE,
+    private val tmdbBriefResolver: suspend (ScrapeRequest) -> TmdbBrief = { req ->
+        http.tmdbBrief(if (req.isMovie) "movie" else "tv", req.tmdbId)
+    },
+) : NativeScraper {
     override val id = "streamflow-111477"
     override val name = "StreamFlow · 111477"
     override val description = "111477 direct MKV files"
     override val budgetMs = 13_000L
 
+    private val base = baseUrl.trimEnd('/')
     private class Item(val url: String, val title: String, val gb: Double, val sizeText: String?, val remux: Boolean)
 
     override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> =
         try {
-            withTimeoutOrNull(12_000L) { run(req) } ?: emptyList()
+            val result = withTimeoutOrNull(12_000L) { run(req) }
+            if (result == null) {
+                markScrapeFailure("111477 timed out", timeout = true)
+                emptyList()
+            } else {
+                result
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -26,12 +39,12 @@ class Addon111477Scraper(private val http: ScraperHttp) : NativeScraper {
 
     private suspend fun run(req: ScrapeRequest): List<ScraperResult> {
         if (!Regex("^\\d+$").matches(req.tmdbId)) return emptyList()
-        val brief = http.tmdbBrief(if (req.isMovie) "movie" else "tv", req.tmdbId)
+        val brief = tmdbBriefResolver(req)
         val imdb = brief.imdbId
         if (!Regex("^tt\\d+$").matches(imdb)) return emptyList()
         val path = if (req.isMovie) "movie/$imdb.json" else "series/$imdb:${req.season}:${req.episode}.json"
         val r = http.fetch(
-            "https://st.111477.xyz/config/$CONFIG/stream/$path",
+            "$base/config/$CONFIG/stream/$path",
             mapOf("Accept" to "application/json", "User-Agent" to UA),
             timeoutMs = 9_000
         ) ?: return emptyList()
@@ -39,15 +52,25 @@ class Addon111477Scraper(private val http: ScraperHttp) : NativeScraper {
         val streams = runCatching { org.json.JSONObject(r.text).optJSONArray("streams") }.getOrNull() ?: return emptyList()
         val items = ArrayList<Item>()
         val seen = HashSet<String>()
+        var placeholdersSkipped = 0
         for (i in 0 until streams.length()) {
             val s = streams.optJSONObject(i) ?: continue
             val url = s.str("url") ?: continue
             if (!url.startsWith("http", true) || !seen.add(url)) continue
             val title = s.str("title").orEmpty().replace('\n', ' ')
+            // 111477 returns an HTML status link (e.g. "⛔ Spammy IP — .../slowdown") instead of
+            // streams when it rate-limits or blocks VPN/datacenter IPs. Never surface it as media.
+            if (is111477Placeholder(url, title)) {
+                placeholdersSkipped++
+                continue
+            }
             val m = SIZE.find(title)
             val value = m?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull() ?: 0.0
             val gb = if (m == null) 0.0 else if (m.groupValues[2].startsWith("G", true)) value else value / 1024.0
             items += Item(url, title, gb, m?.let { "${it.groupValues[1]} ${it.groupValues[2].uppercase()}" }, REMUX.containsMatchIn(title))
+        }
+        if (items.isEmpty() && placeholdersSkipped > 0) {
+            markScrapeFailure("111477 rate-limited this connection")
         }
         val preferred = items.filter { !it.remux && it.gb <= 20.0 }.sortedByDescending { it.gb }
         val rest = items.filter { it.remux || it.gb > 20.0 }.sortedBy { it.gb }
@@ -95,8 +118,17 @@ class Addon111477Scraper(private val http: ScraperHttp) : NativeScraper {
             }
             sb.toString()
         }
+        const val DEFAULT_BASE = "https://st.111477.xyz"
         val SIZE = Regex("\\[[^\\]]*?([0-9]+(?:[.,][0-9]+)?)\\s*(GB|MB)\\s*\\]", RegexOption.IGNORE_CASE)
         val REMUX = Regex("\\bremux\\b", RegexOption.IGNORE_CASE)
         const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36"
     }
+}
+
+/** True for 111477's non-media status/rate-limit placeholder links (e.g. "Spammy IP — /slowdown"). */
+internal fun is111477Placeholder(url: String, title: String): Boolean {
+    val text = title.lowercase()
+    if (Regex("spammy\\s*ip|/slowdown\\b").containsMatchIn(text)) return true
+    val path = runCatching { java.net.URI(url).path }.getOrNull()?.lowercase().orEmpty().trimEnd('/')
+    return path == "/slowdown" || path.endsWith("/slowdown")
 }

@@ -475,10 +475,10 @@ fun TvChipButton(
                 focusedScale = 1.05f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = 0.95f)
             .clip(shape)
             .background(containerColor)
             .border(1.dp, borderColor, shape)
-            .tvClickable(onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -530,10 +530,10 @@ fun TvActionButton(
                 focusedScale = 1.05f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = 0.94f)
             .clip(shape)
             .background(containerColor)
             .border(1.dp, borderColor, shape)
-            .tvClickable(onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -580,9 +580,9 @@ private fun TvModalMenuItem(
                 focusedScale = 1.02f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = 0.985f)
             .clip(shape)
             .background(containerColor)
-            .tvClickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

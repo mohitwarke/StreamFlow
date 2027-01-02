@@ -73,6 +73,7 @@ fun TvWebsiteCard(
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
+            .pressFeedback(interactionSource = interactionSource, pressedScale = 0.97f)
             .clip(TvCardShape)
             .background(
                 Brush.verticalGradient(
@@ -218,6 +219,7 @@ fun TvAddWebsiteCard(
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = 0.97f)
             .clip(TvCardShape)
             .background(
                 Brush.verticalGradient(listOf(bgTop, bgBottom)),
@@ -227,7 +229,6 @@ fun TvAddWebsiteCard(
                 color = borderColor,
                 shape = TvCardShape,
             )
-            .tvClickable(onClick = onClick)
             .padding(16.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,

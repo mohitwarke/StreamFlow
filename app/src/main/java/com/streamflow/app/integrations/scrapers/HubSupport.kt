@@ -298,9 +298,10 @@ internal suspend fun ScraperHttp.verifyAndMap(
     timeoutMs: Long = 9_000
 ): List<ScraperResult> {
     val ok = parallelUntil<HubCand, HubCand>(
-        items = cands.distinctBy { it.link.url }.take(12),
+        items = cands.distinctBy { it.link.url }.sortedBy { qualityRank(it.quality) }.take(12),
         timeoutMs = timeoutMs,
         maxConcurrency = 4,
+        overallTimeoutMs = timeoutMs,
     ) { c ->
         if (probeVideoStatus(c.link.url, c.link.headers, timeoutMs = (timeoutMs - 1_500).coerceAtLeast(2_000L)) == ScraperHttp.VideoProbeOutcome.ALIVE) {
             c
@@ -328,13 +329,22 @@ internal suspend fun ScraperHttp.verifyAndMap(
 /** True when the release title is for the requested title (+ year for movies, within one year). */
 internal fun titleMatches(candidate: String, title: String, year: String, isMovie: Boolean): Boolean {
     if (title.isBlank()) return false
-    val c = " " + normTitle(candidate) + " "
+    val normalizedCandidate = normTitle(candidate)
+    val c = " $normalizedCandidate "
     val t = normTitle(title)
-    val variants = linkedSetOf(t, t.removePrefix("the "))
-    if (!c.contains(" ${variants.first()} ") && variants.none { c.contains(" $it ") }) return false
+    val variants = linkedSetOf(t, t.removePrefix("the ")).filter { it.isNotEmpty() }
+    if (variants.none { c.contains(" $it ") }) return false
     if (isMovie && year.length == 4) {
-        val y = Regex("\\b(19|20)\\d\\d\\b").find(candidate)?.value?.toIntOrNull() ?: return true
-        if (Math.abs(y - year.toInt()) > 1) return false
+        val expectedYear = year.toIntOrNull() ?: return true
+        val titleYearNumbers = variants.flatMap { it.split(' ') }
+            .mapNotNull { it.toIntOrNull() }
+            .filter { it in 1900..2099 }
+            .toSet()
+        val candidateYears = Regex("(?<!\\d)(19|20)\\d{2}(?!\\d)").findAll(normalizedCandidate)
+            .mapNotNull { it.value.toIntOrNull() }
+            .filterNot { it in titleYearNumbers }
+            .toList()
+        if (candidateYears.isNotEmpty() && candidateYears.none { Math.abs(it - expectedYear) <= 1 }) return false
     }
     return true
 }

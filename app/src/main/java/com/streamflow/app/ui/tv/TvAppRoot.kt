@@ -93,6 +93,7 @@ import com.streamflow.app.ui.components.AppUpdateDialog
 import com.streamflow.app.ui.components.AppUpdateEffects
 import com.streamflow.app.ui.components.AppleTvEaseOut
 import com.streamflow.app.ui.components.StreamFlowBrandHeader
+import com.streamflow.app.ui.components.pressFeedback
 import com.streamflow.app.ui.discover.NativeContentDetailsScreen
 import com.streamflow.app.ui.discover.NativeDiscoverScreen
 import com.streamflow.app.ui.search.SearchScreen
@@ -136,6 +137,8 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
     val watchlist = uiState.watchlist
     val nativeSources = uiState.nativeSources
     val nativeScraperProviders = uiState.nativeScraperProviders
+    val scraperHealth = uiState.scraperHealth
+    val probingScrapers = uiState.probingScrapers
     val pluginState = uiState.pluginState
     val nativeCatalog = uiState.nativeCatalog
     val isLoadingCatalog = uiState.isLoadingCatalog
@@ -486,6 +489,9 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                         hasTmdbKey = preferences.hasTmdbApiKey,
                         savedWebsiteCount = websites.size,
                         scraperProviders = nativeScraperProviders,
+                        scraperHealth = scraperHealth,
+                        probingScrapers = probingScrapers,
+                        onProbeScrapers = { force -> viewModel.probeScrapers(force) },
                         disabledScraperIds = preferences.disabledScraperIds,
                         onToggleScraper = { id, enabled -> viewModel.setScraperEnabled(id, enabled) },
                         debridApiKeys = preferences.debridApiKeys,
@@ -661,7 +667,6 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                 NativeContentDetailsScreen(
                     content = content,
                     isInWatchlist = isSaved,
-                    savedWebsites = websites,
                     isOnline = isOnline,
                     isOverlayCovered = isDetailsCovered,
                     onPlay = {
@@ -798,16 +803,6 @@ fun TvAppRoot(updateDialogSignal: Int = 0) {
                             launchSingleTop = true
                             restoreState = true
                         }
-                    },
-                    onOpenWebsite = { site ->
-                        viewModel.recordVisit(site)
-                        activeBrowserRequest = BrowserLaunchRequest(
-                            websiteId = site.id,
-                            title = site.name,
-                            url = site.url,
-                            preferredUserAgent = site.preferredUserAgent,
-                            renderMode = site.renderMode,
-                        )
                     },
                     onToggleWatchlist = { viewModel.toggleWatchlist(content) },
                     onLoadRelated = { relatedSeed -> viewModel.fetchRelatedContent(relatedSeed) },
@@ -1265,6 +1260,7 @@ private fun TvSidebarItem(
         modifier = modifier
             .fillMaxWidth()
             .height(40.dp)
+            .pressFeedback(interactionSource = interactionSource, pressedScale = 0.96f)
             .clip(rowShape)
             .background(containerColor)
             .focusProperties { canFocus = false }

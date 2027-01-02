@@ -116,7 +116,7 @@ class EmbedUrlResolverTest {
         assertTrue(EmbedProviderRegistry.forContent(live).isEmpty())
         assertTrue(EmbedProviderRegistry.forContent(noId).isEmpty())
         assertEquals(
-            listOf("vidsrc", "superembed-std", "vidnest"),
+            listOf("vidnest", "vidsrc", "superembed-std"),
             EmbedProviderRegistry.forContent(movie).map { it.id },
         )
         assertEquals(

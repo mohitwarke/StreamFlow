@@ -100,32 +100,161 @@ class NativeScrapers(
                     }
                     // Let SourceResolver own the single outer timeout so hangs record Timeout properly.
                     val tracker = ScrapeErrorTracker()
-                    val results = try {
-                        withContext(tracker) {
-                            scraper.getStreams(request)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: IOException) {
-                        return ProviderOutcome.NetworkError(e.message)
-                    } catch (e: Exception) {
-                        return ProviderOutcome.NetworkError(e.message)
-                    }
-                    val playable = if (scraper.id == TORRENTIO_SCRAPER_ID) {
-                        if (debridReady) resolveTorrentio(results, request, debridConfig) else emptyList()
-                    } else {
-                        results
-                    }
+                    val run = runScraper(scraper, request, tracker)
+                    val playable = playableResults(scraper, request, run.results, debridConfig)
                     val mapped = playable
                         .mapNotNull { it.toResolvedCandidate(scraper, providerBoost) }
                         .take(MAX_RESULTS_PER_SCRAPER)
                     if (mapped.isNotEmpty()) return ProviderOutcome.Success(mapped)
-                    tracker.lastTransientHttpCode?.let { return ProviderOutcome.HttpError(it) }
-                    tracker.lastNetworkError?.let { return ProviderOutcome.NetworkError(it) }
+                    failureOutcome(tracker, run.exception)?.let { return it }
                     return if (request.tmdbId.isBlank()) ProviderOutcome.Skipped("no-tmdb-id") else ProviderOutcome.Empty
                 }
             }
         }
+    }
+
+    private data class ScraperRun(
+        val results: List<ScraperResult>,
+        val exception: ProviderOutcome? = null,
+    )
+
+    private suspend fun runScraper(
+        scraper: NativeScraper,
+        request: ScrapeRequest,
+        tracker: ScrapeErrorTracker,
+    ): ScraperRun = try {
+        val results = withContext(tracker) { scraper.getStreams(request) }
+        ScraperRun(results)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: IOException) {
+        ScraperRun(emptyList(), ProviderOutcome.NetworkError(e.message))
+    } catch (e: Exception) {
+        ScraperRun(emptyList(), ProviderOutcome.NetworkError(e.message))
+    }
+
+    private suspend fun playableResults(
+        scraper: NativeScraper,
+        request: ScrapeRequest,
+        results: List<ScraperResult>,
+        debridConfig: DebridConfig,
+    ): List<ScraperResult> = if (scraper.id == TORRENTIO_SCRAPER_ID) {
+        if (debridConfig.hasAnyKey) resolveTorrentio(results, request, debridConfig) else emptyList()
+    } else {
+        results
+    }
+
+    private fun failureOutcome(
+        tracker: ScrapeErrorTracker,
+        exceptionOutcome: ProviderOutcome? = null,
+    ): ProviderOutcome? {
+        if (tracker.lastTimeout) return ProviderOutcome.Timeout
+        val detail = tracker.lastDetail?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitHttp = tracker.lastHttpCode
+        if (detail != null && explicitHttp != null) return ProviderOutcome.HttpError(explicitHttp, detail)
+        if (detail != null) return ProviderOutcome.NetworkError(detail)
+        tracker.lastTransientHttpCode?.let { return ProviderOutcome.HttpError(it) }
+        tracker.lastNetworkError?.let { return ProviderOutcome.NetworkError(it) }
+        return exceptionOutcome
+    }
+
+    private fun failureDetail(outcome: ProviderOutcome, tracker: ScrapeErrorTracker): String? = when (outcome) {
+        ProviderOutcome.Timeout -> tracker.lastDetail?.trim()?.takeIf { it.isNotEmpty() } ?: "Timed out"
+        is ProviderOutcome.HttpError -> tracker.lastDetail?.trim()?.takeIf { it.isNotEmpty() }
+            ?: outcome.message?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "HTTP ${outcome.statusCode}"
+        is ProviderOutcome.NetworkError -> tracker.lastDetail?.trim()?.takeIf { it.isNotEmpty() }
+            ?: outcome.message?.trim()?.takeIf { it.isNotEmpty() }
+        is ProviderOutcome.Skipped -> outcome.reason
+        else -> null
+    }
+
+    /** Runs one direct smoke probe through the same scraper chain and classification as playback. */
+    internal suspend fun probeScraper(
+        scraper: NativeScraper,
+        debridConfig: DebridConfig = DebridConfig.NONE,
+    ): ScraperProbeResult {
+        val target = ScraperProbeTargets.forScraper(scraper)
+        val providerName = displayName(scraper)
+        if (scraper.id == TORRENTIO_SCRAPER_ID && !debridConfig.hasAnyKey) {
+            return ScraperProbeResult(
+                providerId = scraper.id,
+                providerName = providerName,
+                outcome = ProviderOutcome.Skipped("debrid-not-configured"),
+                latencyMs = 0L,
+                linkCount = 0,
+                detail = "Debrid not configured",
+                targetLabel = target.label,
+            )
+        }
+        val tracker = ScrapeErrorTracker()
+        val startedMs = System.currentTimeMillis()
+        val timeoutMs = scraper.budgetMs + EXTRA_OUTER_TIMEOUT_MS
+        val run = try {
+            withTimeoutOrNull(timeoutMs) {
+                runScraper(scraper, target.request, tracker)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        }
+        val latencyMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
+        if (run == null) {
+            val detail = tracker.lastDetail?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "Timed out after ${timeoutMs / 1000}s"
+            return ScraperProbeResult(
+                providerId = scraper.id,
+                providerName = providerName,
+                outcome = ProviderOutcome.Timeout,
+                latencyMs = latencyMs,
+                linkCount = 0,
+                detail = detail,
+                targetLabel = target.label,
+            )
+        }
+        val playable = try {
+            playableResults(scraper, target.request, run.results, debridConfig)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val detail = e.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Probe failed"
+            return ScraperProbeResult(
+                providerId = scraper.id,
+                providerName = providerName,
+                outcome = ProviderOutcome.NetworkError(detail),
+                latencyMs = latencyMs,
+                linkCount = 0,
+                detail = detail,
+                targetLabel = target.label,
+            )
+        }
+        val mapped = playable
+            .mapNotNull { it.toResolvedCandidate(scraper, 0) }
+            .take(MAX_RESULTS_PER_SCRAPER)
+        if (mapped.isNotEmpty()) {
+            return ScraperProbeResult(
+                providerId = scraper.id,
+                providerName = providerName,
+                outcome = ProviderOutcome.Success(mapped),
+                latencyMs = latencyMs,
+                linkCount = mapped.size,
+                detail = null,
+                targetLabel = target.label,
+            )
+        }
+        val failure = failureOutcome(tracker, run.exception) ?: ProviderOutcome.Empty
+        return ScraperProbeResult(
+            providerId = scraper.id,
+            providerName = providerName,
+            outcome = failure,
+            latencyMs = latencyMs,
+            linkCount = 0,
+            detail = failureDetail(failure, tracker),
+            targetLabel = target.label,
+        )
+    }
+
+    fun probeTargetLabels(): Map<String, String> = providers.associate { scraper ->
+        scraper.id to ScraperProbeTargets.forScraper(scraper).label
     }
 
     /** Metadata for the Sources Hub provider manager (priority order preserved). */
@@ -208,8 +337,9 @@ class NativeScrapers(
 
     companion object {
         private const val MAX_RESULTS_PER_SCRAPER = 24
-        private const val ANIME_CHECK_WAIT_MS = 2_000L
+        private const val ANIME_CHECK_WAIT_MS = 6_000L
         private const val DEBRID_RESOLUTION_BUDGET_MS = 12_500L
+        private const val EXTRA_OUTER_TIMEOUT_MS = 1_500L
 
         fun resultToCandidate(
             scraper: NativeScraper,
@@ -218,7 +348,13 @@ class NativeScrapers(
         ): ResolvedStreamCandidate? = result.toResolvedCandidate(scraper, providerBoost)
 
         val PRIORITY_IDS = setOf("streamflow-cncverse", "streamflow-hdhub")
-        val ANIME_ONLY_IDS = setOf("streamflow-animesalt", "streamflow-anizone")
+        val ANIME_ONLY_IDS = setOf(
+            "streamflow-animesalt",
+            "streamflow-anizone",
+            "streamflow-kickassanime",
+            "streamflow-anikage",
+            "streamflow-megaplay",
+        )
         val LAST_RESORT_IDS = setOf(TORRENTIO_SCRAPER_ID)
         val UNAVAILABLE_IDS = emptySet<String>()
         private val HASH_REGEX = Regex("^[0-9a-f]{40}$")
@@ -238,15 +374,21 @@ class NativeScrapers(
         private val QUALITY_4K = Regex("2160p|4k|uhd", RegexOption.IGNORE_CASE)
 
         /**
-         * Priority order: CNCVerse > HdHub > MovieBox > HDhub4u > 4KHDHub >
+         * Priority order: CNCVerse > HdHub > VidRock > MovieBox > HDhub4u > 4KHDHub >
          * VegaMovies > Hindmoviez > MoviesDrive > Punkflix > PurStream > 111477 > MoveNerds >
-         * 4Movies > LMScript > DesiFlix > AnimeSalt > AniZone.
+         * 4Movies > LMScript > DesiFlix > VidLink > KickAssAnime > MegaPlay > AnimeSalt > AniZone > AniKage >
+         * Internet Archive.
          * Torrentio is registered as a disabled-by-default last-resort provider resolved via configured debrid.
+         *
+         * NetMirror is intentionally disabled: its CDN currently serves an anti-abuse "too much traffic"
+         * placeholder clip instead of real content, so it would only surface unplayable links.
          */
         fun defaultProviders(http: ScraperHttp): List<NativeScraper> = listOf(
             CncVerseScraper(http),
             HdHubScraper(http),
+            VidRockScraper(http),
             MovieBoxScraper(http),
+            // NetMirrorScraper(http), // Disabled: CDN serves "too much traffic" placeholder video.
             Hdhub4uScraper(http),
             FourKHdHubScraper(http),
             VegaMoviesScraper(http),
@@ -259,8 +401,13 @@ class NativeScrapers(
             FourMoviesScraper(http),
             LmScriptScraper(http),
             DesiFlixScraper(http),
+            VidLinkScraper(http),
+            KickAssAnimeScraper(http),
+            MegaPlayScraper(http),
             AnimeSaltScraper(http),
             AniZoneScraper(http),
+            AniKageScraper(http),
+            ArchiveOrgScraper(http),
             TorrentioScraper(http),
         )
 
@@ -317,6 +464,7 @@ class NativeScrapers(
             val rawName = name
             val rawSize = size
             val hasMultiAudio = StreamScoring.detectMultiAudio(title, rawName, language)
+            val resultSubtitleCount = subtitleCount
             val subtitleParts = buildList {
                 if (hasMultiAudio) add("Multi-Audio")
                 rawName?.trim()?.takeIf { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }?.let(::add)
@@ -345,6 +493,7 @@ class NativeScrapers(
                 size = rawSize?.trim()?.takeIf { it.isNotEmpty() },
                 mimeType = hintMime,
                 hasMultiAudio = hasMultiAudio,
+                subtitleCount = resultSubtitleCount,
             )
         }
 

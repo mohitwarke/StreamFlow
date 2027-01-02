@@ -79,9 +79,18 @@ object StreamScoring {
             Regex("""\b(atmos|truehd)\b""", RegexOption.IGNORE_CASE).containsMatchIn(blob) -> tags.add("Atmos")
             Regex("""\b(5\.1|ddp?5\.1|eac3|ac3)\b""", RegexOption.IGNORE_CASE).containsMatchIn(blob) -> tags.add("5.1")
         }
-        when {
-            candidate.subtitleTracks.isNotEmpty() -> tags.add("CC (${candidate.subtitleTracks.size})")
-            Regex("""\b(esub|esubs|subtitles?|softsub)\b""", RegexOption.IGNORE_CASE).containsMatchIn(blob) -> tags.add("Subtitles")
+        val ccCount = if (candidate.subtitleCount > 0) {
+            candidate.subtitleCount
+        } else if (candidate.subtitleTracks.isNotEmpty()) {
+            candidate.subtitleTracks.size
+        } else {
+            0
+        }
+        if (ccCount > 0) {
+            tags.add("CC ($ccCount)")
+        }
+        if (Regex("""\b(esub|esubs|subtitles?|softsub)\b""", RegexOption.IGNORE_CASE).containsMatchIn(blob)) {
+            tags.add("Subtitles")
         }
         candidate.formatLabel?.takeIf { it.isNotBlank() }?.let(tags::add)
         return tags.distinct()
@@ -123,18 +132,31 @@ object SourceHealthProbe {
         }
     }
 
-    private fun cacheKey(candidate: ResolvedStreamCandidate): String = cacheKey(candidate.url, candidate.refererUrl, candidate.cookieHeader, candidate.extraHeaders)
+    private fun cacheKey(candidate: ResolvedStreamCandidate): String = cacheKey(
+        url = candidate.url,
+        referer = candidate.refererUrl,
+        cookie = candidate.cookieHeader,
+        extraHeaders = candidate.extraHeaders,
+        userAgent = candidate.userAgent,
+        origin = candidate.originUrl,
+    )
 
     private fun cacheKey(
         url: String,
         referer: String? = null,
         cookie: String? = null,
         extraHeaders: Map<String, String> = emptyMap(),
+        userAgent: String? = null,
+        origin: String? = null,
     ): String {
-        val hasHeaders = !referer.isNullOrBlank() || !cookie.isNullOrBlank() || extraHeaders.isNotEmpty()
+        val hasHeaders = !referer.isNullOrBlank() || !cookie.isNullOrBlank() ||
+            !userAgent.isNullOrBlank() || !origin.isNullOrBlank() || extraHeaders.isNotEmpty()
         if (!hasHeaders) return url
         val sig = buildString {
-            append(referer.orEmpty()); append('|'); append(cookie.orEmpty()); append('|')
+            append(referer.orEmpty()); append('|')
+            append(origin.orEmpty()); append('|')
+            append(userAgent.orEmpty()); append('|')
+            append(cookie.orEmpty()); append('|')
             extraHeaders.entries.sortedBy { it.key.lowercase() }.forEach { append(it.key.lowercase()); append('='); append(it.value); append(';') }
         }.hashCode()
         return "$url#$sig"
@@ -144,16 +166,26 @@ object SourceHealthProbe {
         if (headers.isEmpty()) return url
         var referer: String? = null
         var cookie: String? = null
+        var origin: String? = null
+        var userAgent: String? = null
         val extra = LinkedHashMap<String, String>()
         for ((k, v) in headers) {
             when {
                 k.equals("Referer", ignoreCase = true) -> referer = v
                 k.equals("Cookie", ignoreCase = true) -> cookie = v
-                k.equals("Origin", ignoreCase = true) || k.equals("User-Agent", ignoreCase = true) -> Unit
+                k.equals("Origin", ignoreCase = true) -> origin = v
+                k.equals("User-Agent", ignoreCase = true) -> userAgent = v
                 else -> extra[k] = v
             }
         }
-        return cacheKey(url, referer, cookie, extra)
+        return cacheKey(
+            url = url,
+            referer = referer,
+            cookie = cookie,
+            extraHeaders = extra,
+            userAgent = userAgent,
+            origin = origin,
+        )
     }
 
     fun markFailed(url: String) = markFailedKey(url)

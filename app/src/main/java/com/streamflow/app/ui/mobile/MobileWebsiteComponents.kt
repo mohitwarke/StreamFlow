@@ -65,6 +65,7 @@ import com.streamflow.app.data.model.WebsiteCategory
 import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.data.model.WebsiteRenderMode
 import com.streamflow.app.ui.components.WebsiteAvatarBadge
+import com.streamflow.app.ui.components.pressFeedback
 import com.streamflow.app.ui.components.tvClickable
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
@@ -98,10 +99,10 @@ fun MobilePillButton(
     Row(
         modifier = modifier
             .heightIn(min = 40.dp)
+            .tvClickable(onClick = onClick, pressedScale = 0.95f)
             .background(bg, shape)
             .border(1.dp, borderColor, shape)
             .clip(shape)
-            .tvClickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -149,10 +150,10 @@ fun MobileFilterPill(
     )
     Box(
         modifier = modifier
+            .tvClickable(onClick = onClick, pressedScale = 0.94f)
             .background(bgColor, shape)
             .border(1.dp, borderColor, shape)
             .clip(shape)
-            .tvClickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -242,6 +243,7 @@ fun MobileWebsiteCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .pressFeedback(interactionSource = interactionSource, pressedScale = 0.975f)
             .clip(shape)
             .background(
                 Brush.verticalGradient(

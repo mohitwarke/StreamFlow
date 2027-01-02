@@ -20,7 +20,7 @@ class AnimeSaltScraper(private val http: ScraperHttp) : NativeScraper {
 
     private class Card(val title: String, val url: String)
 
-    private class Hls(val url: String, val height: Int, val language: String?)
+    private class Hls(val url: String, val height: Int, val language: String?, val headers: Map<String, String>)
 
     override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> {
         if (!Regex("^\\d+$").matches(req.tmdbId)) return emptyList()
@@ -32,10 +32,8 @@ class AnimeSaltScraper(private val http: ScraperHttp) : NativeScraper {
             .map { normTitle(it) }.filter { it.isNotEmpty() }.distinct()
         val bases = domains.candidates("animesalt", "https://animesalt.cx").take(2)
         for (base in bases) {
-            val card = findCard(base, title, titles, req.isMovie) ?: run {
-                domains.markDead(base)
-                continue
-            }
+            // findCard marks a base dead only when the search endpoint never answered; a title miss is not a dead host.
+            val card = findCard(base, title, titles, req.isMovie) ?: continue
             val watchUrl = if (req.isMovie) card.url else episodeUrl(base, card.url, req) ?: continue
 
             val page = http.fetch(watchUrl, pageHeaders(base), timeoutMs = 7_000, maxBytes = 2 * 1024 * 1024)?.takeIf { it.ok }
@@ -58,7 +56,7 @@ class AnimeSaltScraper(private val http: ScraperHttp) : NativeScraper {
                     quality = quality,
                     provider = "AnimeSalt",
                     type = "hls",
-                    headers = hlsHeaders
+                    headers = stream.headers
                 )
             )
         }
@@ -188,7 +186,7 @@ class AnimeSaltScraper(private val http: ScraperHttp) : NativeScraper {
             }
             if (!master.ok || !master.text.trimStart().startsWith("#EXTM3U")) return null
             // master -> best variant -> first segment must answer, otherwise the link is dead
-            val info = http.probeHls(source, hlsHeaders, timeoutMs = 6_000)
+            val info = http.probeHls(source, mh, timeoutMs = 6_000)
             if (info != null && !info.playable) {
                 if (attempt == 0) {
                     delay(180)
@@ -197,7 +195,7 @@ class AnimeSaltScraper(private val http: ScraperHttp) : NativeScraper {
                 return null
             }
             val height = maxOf(info?.maxHeight ?: 0, Regex("RESOLUTION=\\d+x(\\d+)").findAll(master.text).mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull() ?: 0)
-            return Hls(source, height, audioLanguages(master.text))
+            return Hls(source, height, audioLanguages(master.text), mh.toMap())
         }
         return null
     }

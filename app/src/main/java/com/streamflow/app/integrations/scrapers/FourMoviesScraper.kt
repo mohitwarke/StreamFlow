@@ -14,7 +14,13 @@ class FourMoviesScraper(private val http: ScraperHttp) : NativeScraper {
 
     override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> =
         try {
-            withTimeoutOrNull(12_000L) { run(req) } ?: emptyList()
+            val result = withTimeoutOrNull(12_000L) { run(req) }
+            if (result == null) {
+                markScrapeFailure("4Movies timed out", timeout = true)
+                emptyList()
+            } else {
+                result
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -42,7 +48,7 @@ class FourMoviesScraper(private val http: ScraperHttp) : NativeScraper {
                 quality = quality,
                 language = language,
                 provider = "4Movies",
-                type = if (url.contains(".m3u8")) "hls" else "mp4",
+                type = if (url.substringBefore('?').contains(".m3u8", ignoreCase = true)) "hls" else "mp4",
                 headers = HEADERS
             )
         }

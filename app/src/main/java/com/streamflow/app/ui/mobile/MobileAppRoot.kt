@@ -113,6 +113,8 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
     val watchlist = uiState.watchlist
     val nativeSources = uiState.nativeSources
     val nativeScraperProviders = uiState.nativeScraperProviders
+    val scraperHealth = uiState.scraperHealth
+    val probingScrapers = uiState.probingScrapers
     val pluginState = uiState.pluginState
     val nativeCatalog = uiState.nativeCatalog
     val isLoadingCatalog = uiState.isLoadingCatalog
@@ -318,6 +320,9 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                     hasTmdbKey = preferences.hasTmdbApiKey,
                     savedWebsiteCount = websites.size,
                     scraperProviders = nativeScraperProviders,
+                    scraperHealth = scraperHealth,
+                    probingScrapers = probingScrapers,
+                    onProbeScrapers = { force -> viewModel.probeScrapers(force) },
                     disabledScraperIds = preferences.disabledScraperIds,
                     onToggleScraper = { id, enabled -> viewModel.setScraperEnabled(id, enabled) },
                     debridApiKeys = preferences.debridApiKeys,
@@ -464,7 +469,6 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                 NativeContentDetailsScreen(
                     content = content,
                     isInWatchlist = isSaved,
-                    savedWebsites = websites,
                     isOnline = isOnline,
                     isOverlayCovered = isDetailsCovered,
                     onPlay = {
@@ -601,16 +605,6 @@ fun MobileAppRoot(updateDialogSignal: Int = 0) {
                             launchSingleTop = true
                             restoreState = true
                         }
-                    },
-                    onOpenWebsite = { site ->
-                        viewModel.recordVisit(site)
-                        activeBrowserRequest = BrowserLaunchRequest(
-                            websiteId = site.id,
-                            title = site.name,
-                            url = site.url,
-                            preferredUserAgent = site.preferredUserAgent,
-                            renderMode = site.renderMode,
-                        )
                     },
                     onToggleWatchlist = { viewModel.toggleWatchlist(content) },
                     onLoadRelated = { relatedSeed -> viewModel.fetchRelatedContent(relatedSeed) },
@@ -926,9 +920,9 @@ private fun MobileTabBarItem(
     )
     Column(
         modifier = modifier
+            .tvClickable(onClick = onClick, pressedScale = 0.94f)
             .clip(RoundedCornerShape(24.dp))
             .background(bgColor)
-            .tvClickable(onClick = onClick)
             .padding(vertical = 7.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),

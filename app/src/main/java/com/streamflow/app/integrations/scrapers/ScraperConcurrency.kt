@@ -8,17 +8,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Runs [block] for every item concurrently (bounded to [maxConcurrency]), each under its own [timeoutMs].
  * Non-null results are collected in completion order; as soon as [enough] says the collected list is sufficient
- * (or everything settled) the remaining work is cancelled and the list returned.
+ * (or everything settled) the remaining work is cancelled and the list returned. When [overallTimeoutMs] is set,
+ * collection stops at that deadline and returns any results already verified instead of dropping the whole batch.
  */
 suspend fun <T, R : Any> parallelUntil(
     items: List<T>,
     timeoutMs: Long,
     maxConcurrency: Int = 6,
     enough: (List<R>) -> Boolean = { false },
+    overallTimeoutMs: Long? = null,
     block: suspend (T) -> R?,
 ): List<R> {
     if (items.isEmpty()) return emptyList()
@@ -42,10 +45,17 @@ suspend fun <T, R : Any> parallelUntil(
             }
         }
         val got = ArrayList<R>()
-        for (i in items.indices) {
-            val r = channel.receive()
-            if (r != null) got += r
-            if (enough(got)) break
+        suspend fun collect() {
+            for (i in items.indices) {
+                val r = channel.receive()
+                if (r != null) got += r
+                if (enough(got)) break
+            }
+        }
+        if (overallTimeoutMs != null) {
+            withTimeoutOrNull(overallTimeoutMs) { collect() }
+        } else {
+            collect()
         }
         jobs.forEach { it.cancel() }
         got

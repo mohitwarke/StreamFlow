@@ -1,6 +1,8 @@
 package com.streamflow.app.ui.components
 
 import android.view.KeyEvent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,12 +20,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -47,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
+import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
 import kotlinx.coroutines.delay
@@ -75,13 +81,16 @@ fun UniversalActionButton(
     isHighlighted: Boolean = false,
     isLoading: Boolean = false,
     expandable: Boolean = false,
+    compact: Boolean = false,
+    badge: String? = null,
+    status: String? = null,
 ) {
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
     var isFocused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
-    val isActive = isFocused || isHovered || (expandable && isPressed)
+    val isActive = isFocused || isHovered || isPressed
     val isExpanded = !expandable || isActive
 
     val showSolidWhite = isActive || (!isTv && isPrimary)
@@ -120,14 +129,18 @@ fun UniversalActionButton(
 
     Row(
         modifier = modifier
-            .heightIn(min = 44.dp)
+            .heightIn(min = if (compact) 36.dp else 44.dp)
             .onFocusChanged { isFocused = it.isFocused }
             .hoverable(interactionSource)
             .tvFocusEffect(
                 focused = isActive,
-                cornerRadius = 24.dp,
+                cornerRadius = if (compact) 18.dp else 24.dp,
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
+            )
+            .pressFeedback(
+                interactionSource = interactionSource,
+                pressedScale = if (compact) 0.94f else 0.96f,
             )
             .background(containerColor, PillCapsuleShape)
             .border(1.dp, borderColor, PillCapsuleShape)
@@ -137,34 +150,75 @@ fun UniversalActionButton(
                 onClick = onClick,
             )
             .padding(
-                horizontal = if (expandable) 12.dp else 18.dp,
-                vertical = 10.dp,
+                horizontal = if (compact) 8.dp else if (expandable) 12.dp else 18.dp,
+                vertical = if (compact) 6.dp else 10.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp),
     ) {
         if (isLoading) {
             CircularProgressIndicator(
                 color = contentColor,
                 strokeWidth = 2.dp,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(if (compact) 14.dp else 18.dp),
             )
         } else if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = contentColor,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(if (compact) 16.dp else 20.dp),
             )
         }
         if (isExpanded) {
             Text(
                 text = label,
                 color = contentColor,
-                style = StreamFlowType.button,
+                style = if (compact) {
+                    StreamFlowType.button.copy(fontSize = 12.sp, lineHeight = 15.sp)
+                } else {
+                    StreamFlowType.button
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (badge != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(PillCapsuleShape)
+                        .background(contentColor.copy(alpha = if (showSolidWhite) 0.14f else 0.18f))
+                        .padding(
+                            horizontal = if (compact) 5.dp else 7.dp,
+                            vertical = if (compact) 1.dp else 2.dp,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = badge,
+                        color = contentColor,
+                        style = StreamFlowType.button.copy(
+                            fontSize = if (compact) 10.sp else 11.sp,
+                            lineHeight = if (compact) 12.sp else 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (status != null) {
+                Text(
+                    text = status,
+                    color = contentColor.copy(alpha = 0.76f),
+                    style = StreamFlowType.button.copy(
+                        fontSize = if (compact) 11.sp else 12.sp,
+                        lineHeight = if (compact) 14.sp else 15.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = if (compact) 112.dp else 220.dp),
+                )
+            }
         }
     }
 }
@@ -178,9 +232,27 @@ fun UniversalIconButton(
     isPrimary: Boolean = false,
     size: Dp = 44.dp,
     iconSize: Dp = 21.dp,
+    popKey: Any? = null,
 ) {
     val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
+    val motionEnabled = LocalScreenTransitionsEnabled.current
     var isFocused by remember { mutableStateOf(false) }
+    val iconPop = remember { Animatable(1f) }
+    var lastPopKey by remember { mutableStateOf(popKey) }
+    LaunchedEffect(popKey, motionEnabled) {
+        if (lastPopKey != popKey) {
+            lastPopKey = popKey
+            if (motionEnabled) {
+                iconPop.snapTo(0.72f)
+                iconPop.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.48f, stiffness = 520f),
+                )
+            } else {
+                iconPop.snapTo(1f)
+            }
+        }
+    }
 
     val showSolidWhite = isFocused || (!isTv && isPrimary)
     val colorSpec = tween<Color>(durationMillis = 135, easing = AppleTvEaseOut)
@@ -224,16 +296,21 @@ fun UniversalIconButton(
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = 0.94f)
             .background(containerColor, CircleShape)
-            .border(1.dp, borderColor, CircleShape)
-            .tvClickable(onClick = onClick),
+            .border(1.dp, borderColor, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = contentColor,
-            modifier = Modifier.size(iconSize),
+            modifier = Modifier
+                .size(iconSize)
+                .graphicsLayer {
+                    scaleX = iconPop.value
+                    scaleY = iconPop.value
+                },
         )
     }
 }
@@ -286,6 +363,7 @@ fun UniversalRepeatableIconButton(
                 focusedScale = 1.06f,
                 ringWidth = 0.dp,
             )
+            .pressScale(pressed = isPressed, pressedScale = 0.94f)
             .background(containerColor, CircleShape)
             .border(1.dp, borderColor, CircleShape)
             .focusable()
@@ -367,9 +445,9 @@ fun UniversalDialogRow(
                 focusedScale = 1.02f,
                 ringWidth = 0.dp,
             )
+            .tvClickable(onClick = onClick, pressedScale = 0.98f)
             .clip(RoundedCornerShape(14.dp))
             .background(containerColor)
-            .tvClickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {

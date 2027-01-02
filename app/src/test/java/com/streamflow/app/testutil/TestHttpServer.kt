@@ -88,7 +88,7 @@ class TestHttpServer : Closeable {
                     ""
                 }
 
-                val exchange = TestExchange(method, path, headers, body, id)
+                val exchange = TestExchange(method, rawTarget, path, headers, body, id)
                 val handler = routes[path]
                 if (handler == null) {
                     exchange.respond(404, "not found", "text/plain")
@@ -130,6 +130,7 @@ class TestHttpServer : Closeable {
 
 class TestExchange(
     val method: String,
+    val rawTarget: String,
     val path: String,
     val headers: Map<String, String>,
     val requestBody: String,

@@ -1,5 +1,6 @@
 package com.streamflow.app.integrations.scrapers
 
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 enum class AudioKind { ORIGINAL, DUB, SUB, DUAL, MULTI, UNKNOWN }
@@ -49,6 +50,35 @@ object ScraperLanguage {
         "^\\s*[:\\-]?\\s*(?:sub(?:title)?s?|subbed|captions?|e-?subs?|hardsubs?|softsubs?)\\b",
         RegexOption.IGNORE_CASE,
     )
+
+    private val SUBTITLE_NAME_TO_CODE = mapOf(
+        "english" to "en", "spanish" to "es", "french" to "fr", "german" to "de",
+        "italian" to "it", "portuguese" to "pt", "portuguese (br)" to "pt", "russian" to "ru",
+        "japanese" to "ja", "korean" to "ko", "chinese" to "zh", "hindi" to "hi",
+        "arabic" to "ar", "vietnamese" to "vi", "indonesian" to "id", "filipino" to "tl",
+        "tagalog" to "tl", "turkish" to "tr", "polish" to "pl", "dutch" to "nl",
+        "swedish" to "sv", "thai" to "th", "greek" to "el", "hebrew" to "he",
+        "romanian" to "ro", "hungarian" to "hu", "czech" to "cs", "ukrainian" to "uk",
+        "danish" to "da", "finnish" to "fi", "norwegian" to "no", "bulgarian" to "bg",
+        "croatian" to "hr", "serbian" to "sr", "slovak" to "sk", "slovenian" to "sl",
+        "catalan" to "ca", "malay" to "ms", "tamil" to "ta", "telugu" to "te",
+        "bengali" to "bn", "malayalam" to "ml", "kannada" to "kn", "marathi" to "mr",
+        "gujarati" to "gu", "punjabi" to "pa", "urdu" to "ur", "persian" to "fa",
+        "farsi" to "fa", "swahili" to "sw", "afrikaans" to "af", "lithuanian" to "lt",
+        "latvian" to "lv", "estonian" to "et",
+    )
+    private val SUBTITLE_CODE_RX = Regex("^[a-z]{2,3}(?:[-_][a-z]{2,4})?$")
+
+    /** Maps a caption label (full language name or ISO code) to a short ISO-639 code. */
+    fun subtitleLanguageCode(raw: String?): String? {
+        val key = raw?.trim()?.lowercase(Locale.US)?.replace('_', '-') ?: return null
+        if (key.isEmpty()) return null
+        SUBTITLE_NAME_TO_CODE[key]?.let { return it }
+        val base = key.substringBefore('(').substringBefore('[').trim()
+        SUBTITLE_NAME_TO_CODE[base]?.let { return it }
+        if (SUBTITLE_CODE_RX.matches(key)) return key.substringBefore('-')
+        return null
+    }
 
     private val detectCache = ConcurrentHashMap<String, AudioInfo>()
 

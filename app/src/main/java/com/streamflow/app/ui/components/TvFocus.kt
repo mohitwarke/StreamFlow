@@ -5,15 +5,23 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -21,6 +29,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.streamflow.app.core.common.DeviceFormFactor
@@ -126,17 +139,93 @@ fun Modifier.tvFocusEffect(
     }
 }
 
-/** Clickable without the Material ripple, matching tvOS's clean focus/press states. */
+/**
+ * Smooth GPU-only press dip shared by touch and D-pad clicks. Uses a spring-out release so quick
+ * taps and TV remote OK presses still visibly recoil without triggering layout recomposition.
+ */
+@Composable
+fun Modifier.pressScale(
+    pressed: Boolean,
+    pressedScale: Float = 0.96f,
+): Modifier {
+    val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        // Fast dip on press, then a springy release: phones get a tiny overshoot, TV stays
+        // critically damped so repeated D-pad OK presses never feel bouncy.
+        animationSpec = if (pressed) {
+            tween(durationMillis = 80, easing = FastOutSlowInEasing)
+        } else {
+            spring(
+                dampingRatio = if (isTv) Spring.DampingRatioNoBouncy else 0.58f,
+                stiffness = if (isTv) Spring.StiffnessMedium else 620f,
+            )
+        },
+        label = "pressScale",
+    )
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/**
+ * Press feedback backed by an existing [InteractionSource]. Apply this modifier BEFORE any
+ * background/clip/border modifiers so the whole button (not just its label) dips smoothly.
+ */
+@Composable
+fun Modifier.pressFeedback(
+    interactionSource: InteractionSource,
+    enabled: Boolean = true,
+    pressedScale: Float = 0.96f,
+): Modifier {
+    val isPressed by interactionSource.collectIsPressedAsState()
+    var isFocused by remember { mutableStateOf(false) }
+    var keyPressed by remember { mutableStateOf(false) }
+    val confirmKeyPressed = this
+        .onFocusChanged { state ->
+            isFocused = state.isFocused
+            if (!state.isFocused) keyPressed = false
+        }
+        .onPreviewKeyEvent { event ->
+            if (!enabled || !isFocused) return@onPreviewKeyEvent false
+            val confirmKey = event.key == Key.Enter ||
+                event.key == Key.NumPadEnter ||
+                event.key == Key.DirectionCenter ||
+                event.key == Key.Spacebar
+            if (confirmKey) {
+                when (event.type) {
+                    KeyEventType.KeyDown -> keyPressed = true
+                    KeyEventType.KeyUp -> keyPressed = false
+                    else -> Unit
+                }
+            }
+            // Never consume the event; clickable / parent focus handlers still receive it.
+            false
+        }
+    return confirmKeyPressed.pressScale(
+        pressed = enabled && (isPressed || keyPressed),
+        pressedScale = pressedScale,
+    )
+}
+
+/**
+ * Clickable without the Material ripple, matching tvOS's clean focus/press states.
+ * Apply before background/border modifiers so [pressFeedback] wraps the complete control.
+ */
 @Composable
 fun Modifier.tvClickable(
     enabled: Boolean = true,
+    pressedScale: Float = 0.96f,
     onClick: () -> Unit,
 ): Modifier {
     val interactionSource = remember { MutableInteractionSource() }
-    return this.clickable(
-        interactionSource = interactionSource,
-        indication = null,
-        enabled = enabled,
-        onClick = onClick,
-    )
+    return this
+        .pressFeedback(interactionSource = interactionSource, enabled = enabled, pressedScale = pressedScale)
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            onClick = onClick,
+        )
 }

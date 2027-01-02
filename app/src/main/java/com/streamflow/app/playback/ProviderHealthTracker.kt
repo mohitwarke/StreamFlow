@@ -37,6 +37,7 @@ data class ProviderDiagnostics(
     val consecutiveFailures: Int,
     val isCircuitOpen: Boolean,
     val recentOutcomes: List<ProviderDiagnosticEntry>,
+    val lastDetail: String? = null,
 )
 
 /**
@@ -70,6 +71,7 @@ class ProviderHealthTracker(
         var emptyCount: Int = 0
         var timeoutCount: Int = 0
         var errorCount: Int = 0
+        var lastDetail: String? = null
         val recent: ArrayDeque<ProviderDiagnosticEntry> = ArrayDeque(MAX_RECENT_OUTCOMES)
     }
 
@@ -181,12 +183,14 @@ class ProviderHealthTracker(
         latencyMs: Long,
         candidateCount: Int,
         nowMs: Long = clock(),
+        detail: String? = null,
     ) {
         val bucket = diagnostics.computeIfAbsent(providerId) { DiagBucket() }
         synchronized(bucket) {
             bucket.lastOutcome = outcome
             bucket.lastLatencyMs = latencyMs.coerceAtLeast(0L)
             bucket.lastCandidateCount = candidateCount.coerceAtLeast(0)
+            bucket.lastDetail = detail?.trim()?.takeIf { it.isNotEmpty() }
             when (outcome) {
                 ProviderOutcomeKind.SUCCESS -> bucket.successCount++
                 ProviderOutcomeKind.EMPTY, ProviderOutcomeKind.SKIPPED -> bucket.emptyCount++
@@ -220,6 +224,7 @@ class ProviderHealthTracker(
                 consecutiveFailures = consecutiveFailures(providerId),
                 isCircuitOpen = isOpen(providerId, nowMs),
                 recentOutcomes = bucket.recent.toList(),
+                lastDetail = bucket.lastDetail,
             )
         }
     }
@@ -231,6 +236,11 @@ class ProviderHealthTracker(
 
     fun reset() {
         states.clear()
+        diagnostics.clear()
+    }
+
+    /** Clears health diagnostics while preserving playback circuit-breaker state. */
+    fun clearDiagnostics() {
         diagnostics.clear()
     }
 

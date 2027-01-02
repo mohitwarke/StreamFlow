@@ -15,7 +15,13 @@ class PunkflixScraper(private val http: ScraperHttp) : NativeScraper {
 
     override suspend fun getStreams(req: ScrapeRequest): List<ScraperResult> =
         try {
-            withTimeoutOrNull(12_000L) { run(req) } ?: emptyList()
+            val result = withTimeoutOrNull(12_000L) { run(req) }
+            if (result == null) {
+                markScrapeFailure("Punkflix timed out", timeout = true)
+                emptyList()
+            } else {
+                result
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {

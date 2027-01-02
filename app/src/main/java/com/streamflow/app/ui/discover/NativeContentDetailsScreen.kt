@@ -1,15 +1,16 @@
 package com.streamflow.app.ui.discover
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,8 +23,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -50,6 +53,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -62,7 +67,6 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.streamflow.app.core.common.DeviceFormFactor
 import com.streamflow.app.core.common.LocalDeviceFormFactor
-import com.streamflow.app.data.model.WebsiteItem
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
 import com.streamflow.app.integrations.core.ContentType
 import com.streamflow.app.integrations.core.StreamContent
@@ -71,9 +75,11 @@ import com.streamflow.app.integrations.embeds.EmbedProviderRegistry
 import com.streamflow.app.integrations.providers.TmdbContentDetails
 import com.streamflow.app.integrations.providers.TmdbEpisodeDetails
 import com.streamflow.app.playback.SourceResolutionUpdate
+import com.streamflow.app.ui.components.AppleTvEaseOut
 import com.streamflow.app.ui.components.OfflineStatusBanner
 import com.streamflow.app.ui.components.UniversalActionButton
 import com.streamflow.app.ui.components.UniversalIconButton
+import com.streamflow.app.ui.theme.LocalScreenTransitionsEnabled
 import com.streamflow.app.ui.theme.StreamFlowColors
 import com.streamflow.app.ui.theme.StreamFlowType
 import java.util.Locale
@@ -92,15 +98,13 @@ private val DetailsHorizontalScrim = Brush.horizontalGradient(
     ),
 )
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NativeContentDetailsScreen(
     content: StreamContent,
     isInWatchlist: Boolean,
-    savedWebsites: List<WebsiteItem>,
     onPlay: () -> Unit,
     onWatchTrailer: () -> Unit,
-    onOpenWebsite: (WebsiteItem) -> Unit,
     onToggleWatchlist: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -118,10 +122,28 @@ fun NativeContentDetailsScreen(
     isOverlayCovered: Boolean = false,
 ) {
     val context = LocalContext.current
+    val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
+    val transitionsEnabled = LocalScreenTransitionsEnabled.current
+    val heroEntrance = remember(content.id, transitionsEnabled) {
+        Animatable(if (transitionsEnabled) 0f else 1f)
+    }
+    LaunchedEffect(content.id, transitionsEnabled) {
+        if (!transitionsEnabled) {
+            heroEntrance.snapTo(1f)
+        } else {
+            heroEntrance.snapTo(0f)
+            heroEntrance.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = if (isTv) 150 else 230,
+                    easing = AppleTvEaseOut,
+                ),
+            )
+        }
+    }
     val primaryFocusRequester = remember { FocusRequester() }
     val sourcesButtonFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
-    val isTv = LocalDeviceFormFactor.current == DeviceFormFactor.TV
 
     var isSourcesDrawerOpen by remember(content.id) { mutableStateOf(false) }
     var isInfoDialogOpen by remember(content.id) { mutableStateOf(false) }
@@ -306,8 +328,10 @@ fun NativeContentDetailsScreen(
     // Cap decoded Details backdrop to 1280x720 (saves ~4.5 MB/title vs 1080p on 32 MB TV Coil cache).
     val heroWidthPx = with(heroDensity) { configuration.screenWidthDp.dp.roundToPx() }.coerceIn(640, 1280)
     val heroHeightPx = with(heroDensity) { configuration.screenHeightDp.dp.roundToPx() }.coerceIn(360, 720)
-    val relatedCols = if (isTv) 6 else 3
-    val relatedPosterWidth = if (isTv) 142.dp else 118.dp
+    // Larger "You May Also Like" posters inside the Details content menu: 5 columns on TV
+    // (~165 dp cards) and 2 on phones (~159 dp cards) instead of the old 6/3 grid.
+    val relatedCols = if (isTv) 5 else 2
+    val relatedPosterWidth = if (isTv) 168.dp else 160.dp
     val relatedPosterWidthPx = with(heroDensity) { relatedPosterWidth.roundToPx() }
     val relatedPosterHeightPx = with(heroDensity) { (relatedPosterWidth * 1.5f).roundToPx() }
     val relatedRows = remember(relatedItems, relatedCols) { relatedItems.chunked(relatedCols) }
@@ -485,27 +509,39 @@ fun NativeContentDetailsScreen(
         }
     }
 
-    val primaryPlayLabel = when {
-        isPendingPlay && waitCapReached && streamUpdate.candidates.isEmpty() -> "Tap to Skip to Embed…"
-        isPendingPlay -> if (streamUpdate.totalSources > 0) {
-            "Checking (${streamUpdate.completedSources}/${streamUpdate.totalSources}) • Skip"
-        } else {
-            "Finding Best Source • Skip"
-        }
-        isPreparingPlayback -> "Verifying Stream…"
-        isSeriesLike && topCandidate != null -> buildString {
-            append("Play S${selectedSeason}E${selectedEpisode}")
-            topCandidate.qualityLabel?.let { append(" • $it") }
-            if (topCandidate.hasMultiAudio) append(" • Multi-Audio")
-        }
-        isSeriesLike -> "Play S${selectedSeason}E${selectedEpisode}"
-        topCandidate != null -> buildString {
-            append("Play")
-            topCandidate.qualityLabel?.let { append(" • $it") }
-            if (topCandidate.hasMultiAudio) append(" • Multi-Audio")
-        }
-        else -> "Play"
-    }
+    val bestKnownQuality = bestKnownQualityLabel(
+        streamUpdate.candidates.asSequence().map { it.qualityLabel },
+    )
+    val primaryPlayButton = buildPlayButtonContent(
+        isSeriesLike = isSeriesLike,
+        season = selectedSeason,
+        episode = selectedEpisode,
+        isPendingPlay = isPendingPlay,
+        isPreparingPlayback = isPreparingPlayback,
+        waitCapReached = waitCapReached,
+        candidateCount = streamUpdate.candidates.size,
+        completedSources = streamUpdate.completedSources,
+        totalSources = streamUpdate.totalSources,
+        qualityLabel = bestKnownQuality,
+        hasMultiAudio = topCandidate?.hasMultiAudio == true,
+        compact = false,
+    )
+    // Compact phone variant keeps the same single-row actions as TV without dropping the episode cue
+    // or the discovered quality badge; secondary text is shortened first.
+    val compactPrimaryPlayButton = buildPlayButtonContent(
+        isSeriesLike = isSeriesLike,
+        season = selectedSeason,
+        episode = selectedEpisode,
+        isPendingPlay = isPendingPlay,
+        isPreparingPlayback = isPreparingPlayback,
+        waitCapReached = waitCapReached,
+        candidateCount = streamUpdate.candidates.size,
+        completedSources = streamUpdate.completedSources,
+        totalSources = streamUpdate.totalSources,
+        qualityLabel = bestKnownQuality,
+        hasMultiAudio = topCandidate?.hasMultiAudio == true,
+        compact = true,
+    )
 
     val detailsBringIntoViewSpec = if (isTv) TvDetailsBringIntoViewSpec else LocalBringIntoViewSpec.current
     Box(modifier = modifier.fillMaxSize()) {
@@ -523,6 +559,16 @@ fun NativeContentDetailsScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                // Fluid Details arrival: TV gets a quick alpha fade; phones also settle from a
+                // subtle 1.018x backdrop scale. GPU-only (no layout or content recomposition).
+                .graphicsLayer {
+                    val progress = heroEntrance.value
+                    alpha = 0.82f + 0.18f * progress
+                    val scale = if (isTv) 1f else 1.018f - 0.018f * progress
+                    scaleX = scale
+                    scaleY = scale
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                }
                 .heightIn(min = if (isTv) 380.dp else 300.dp)
                 .background(StreamFlowColors.SurfaceVariant),
         ) {
@@ -667,10 +713,12 @@ fun NativeContentDetailsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         UniversalActionButton(
-                            label = primaryPlayLabel,
+                            label = primaryPlayButton.label,
+                            badge = primaryPlayButton.qualityBadge,
+                            status = primaryPlayButton.status,
                             icon = Icons.Filled.PlayArrow,
                             isPrimary = true,
-                            isLoading = isPlayBusy,
+                            isLoading = primaryPlayButton.showSpinner,
                             onClick = primaryPlayAction,
                             modifier = Modifier.focusRequester(primaryFocusRequester),
                         )
@@ -687,6 +735,7 @@ fun NativeContentDetailsScreen(
                         UniversalIconButton(
                             icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                             contentDescription = if (isInWatchlist) "Saved to Watchlist" else "Add to Watchlist",
+                            popKey = isInWatchlist,
                             onClick = onToggleWatchlist,
                         )
                         if (effectiveContent.tmdbId != null) {
@@ -707,20 +756,25 @@ fun NativeContentDetailsScreen(
                         )
                     }
                 } else {
-                    // Keep exact v0.17.4 mobile buttons and full Play label, wrapping cleanly with FlowRow
-                    // so narrow phones never clip Watchlist / Trailer / Info off the right edge.
-                    FlowRow(
+                    // Same single-row layout as TV, compacted to fit 360 dp phones. A horizontal
+                    // scroll safety net keeps every action reachable during long pending labels.
+                    val mobileActionScrollState = rememberScrollState()
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(mobileActionScrollState)
                             .padding(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         UniversalActionButton(
-                            label = primaryPlayLabel,
+                            label = compactPrimaryPlayButton.label,
+                            badge = compactPrimaryPlayButton.qualityBadge,
+                            status = compactPrimaryPlayButton.status,
                             icon = Icons.Filled.PlayArrow,
                             isPrimary = true,
-                            isLoading = isPlayBusy,
+                            isLoading = compactPrimaryPlayButton.showSpinner,
+                            compact = true,
                             onClick = primaryPlayAction,
                             modifier = Modifier.focusRequester(primaryFocusRequester),
                         )
@@ -728,36 +782,39 @@ fun NativeContentDetailsScreen(
                             label = sourcesLabel,
                             icon = Icons.AutoMirrored.Filled.List,
                             isHighlighted = isSourcesDrawerOpen,
+                            compact = true,
                             onClick = {
                                 hasOpenedSourcesDrawer = true
                                 isSourcesDrawerOpen = true
                             },
                             modifier = Modifier.focusRequester(sourcesButtonFocusRequester),
                         )
-                        UniversalActionButton(
-                            label = if (isInWatchlist) "Saved" else "Watchlist",
+                        UniversalIconButton(
                             icon = if (isInWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                            isHighlighted = isInWatchlist,
+                            contentDescription = if (isInWatchlist) "Saved to Watchlist" else "Add to Watchlist",
+                            popKey = isInWatchlist,
+                            size = 36.dp,
+                            iconSize = 16.dp,
                             onClick = onToggleWatchlist,
-                            expandable = true,
                         )
                         if (effectiveContent.tmdbId != null) {
-                            UniversalActionButton(
-                                label = "Trailer",
+                            UniversalIconButton(
                                 icon = Icons.Filled.SmartDisplay,
+                                contentDescription = "Watch Trailer",
+                                size = 36.dp,
+                                iconSize = 16.dp,
                                 onClick = onWatchTrailer,
-                                expandable = true,
                             )
                         }
-                        UniversalActionButton(
-                            label = "Info",
+                        UniversalIconButton(
                             icon = Icons.Filled.Info,
-                            isHighlighted = isInfoDialogOpen,
+                            contentDescription = "Info",
+                            size = 36.dp,
+                            iconSize = 16.dp,
                             onClick = {
                                 hasOpenedInfoDialog = true
                                 isInfoDialogOpen = true
                             },
-                            expandable = true,
                             modifier = Modifier.focusRequester(infoButtonFocusRequester),
                         )
                     }
@@ -921,8 +978,6 @@ fun NativeContentDetailsScreen(
             streamUpdate = streamUpdate,
             selectedFilter = selectedStreamFilter,
             embedProviders = embedProviders,
-            savedWebsites = savedWebsites,
-            hasDirectStream = hasDirectStream,
             onSelectFilter = { selectedStreamFilter = it },
             onRefreshStreams = { resolveNonce++ },
             onOpenSourcesHub = onOpenSources?.let { hub ->
@@ -938,10 +993,6 @@ fun NativeContentDetailsScreen(
             onLaunchEmbed = { provider ->
                 isSourcesDrawerOpen = false
                 onLaunchEmbed(provider, selectedSeason, selectedEpisode)
-            },
-            onOpenWebsite = { site ->
-                isSourcesDrawerOpen = false
-                onOpenWebsite(site)
             },
             onDismiss = { isSourcesDrawerOpen = false },
         )

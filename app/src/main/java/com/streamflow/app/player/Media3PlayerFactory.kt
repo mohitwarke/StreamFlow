@@ -161,7 +161,7 @@ object Media3PlayerFactory {
         val mediaItemBuilder = MediaItem.Builder()
             .setUri(stream.url)
             .setSubtitleConfigurations(remoteConfigs + localConfigs)
-        stream.mimeType?.trim()?.takeIf { it.isNotEmpty() }?.let { mime ->
+        Media3MimeTypes.resolveForMedia3(stream.url, stream.mimeType)?.let { mime ->
             mediaItemBuilder.setMimeType(mime)
         }
         return mediaItemBuilder.build()

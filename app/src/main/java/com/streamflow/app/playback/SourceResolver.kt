@@ -2,6 +2,7 @@ package com.streamflow.app.playback
 
 import com.streamflow.app.integrations.addons.ResolvedStreamCandidate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.joinAll
@@ -84,6 +85,7 @@ class SourceResolver(
     private val maxPluginConcurrency: Int = DEFAULT_MAX_PLUGIN_CONCURRENCY,
     private val health: ProviderHealthTracker = ProviderHealthTracker(),
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val providerStaggerMs: Long = DEFAULT_PROVIDER_STAGGER_MS,
 ) {
     fun resolve(providers: List<StreamCandidateProvider>): Flow<SourceResolutionUpdate> = channelFlow {
         if (providers.isEmpty()) {
@@ -174,6 +176,7 @@ class SourceResolver(
                         latencyMs,
                         0,
                         nowMs,
+                        detail = outcome.reason,
                     )
                 }
                 ProviderOutcome.Timeout -> {
@@ -203,6 +206,7 @@ class SourceResolver(
                         latencyMs,
                         0,
                         nowMs,
+                        detail = outcome.message?.takeIf { it.isNotBlank() } ?: "HTTP ${outcome.statusCode}",
                     )
                 }
                 is ProviderOutcome.NetworkError -> {
@@ -213,6 +217,7 @@ class SourceResolver(
                         latencyMs,
                         0,
                         nowMs,
+                        detail = outcome.message?.takeIf { it.isNotBlank() },
                     )
                 }
             }
@@ -276,9 +281,13 @@ class SourceResolver(
         val retryMutex = Mutex()
 
         val completedOutcomes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-        val firstPassJobs = regular.map { provider ->
+        val firstPassJobs = regular.mapIndexed { index, provider ->
             launch {
                 try {
+                    // Stagger regular provider starts slightly (in sorted priority order) so a burst of
+                    // parallel requests does not trigger provider rate limits (e.g. CNCVerse HTTP 429).
+                    // The delay sits outside the provider's own timeout budget.
+                    if (index > 0 && providerStaggerMs > 0L) delay(index * providerStaggerMs)
                     val pool = if (provider.isPlugin) pluginSemaphore else mainSemaphore
                     val outcome = execute(provider, pool)
                     completedOutcomes.add(provider.providerId)
@@ -356,7 +365,16 @@ class SourceResolver(
             putAll(secondary.extraHeaders)
             putAll(primary.extraHeaders)
         }
+        val mergedSourceNames = (
+            listOf(primary.sourceName) + primary.mergedSourceNames +
+                listOf(secondary.sourceName) + secondary.mergedSourceNames
+            )
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .filterNot { it == primary.sourceName.trim() }
         return primary.copy(
+            mergedSourceNames = mergedSourceNames,
             refererUrl = primary.refererUrl ?: secondary.refererUrl,
             originUrl = primary.originUrl ?: secondary.originUrl,
             cookieHeader = primary.cookieHeader ?: secondary.cookieHeader,
@@ -375,6 +393,7 @@ class SourceResolver(
         const val DEFAULT_MAX_PLUGIN_CONCURRENCY = 2
         const val MAX_RETRIES_AT_ONCE = 2
         const val RETRY_LIMIT_MS = 10_000L
+        const val DEFAULT_PROVIDER_STAGGER_MS = 30L
         private const val MAX_RESULTS = 40
     }
 }
